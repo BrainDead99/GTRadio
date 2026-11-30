@@ -7,4 +7,12 @@
     <color name="red_800">#ee0000</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+    <color name="hu_window_bg">#090D14</color>
+    <color name="hu_toolbar_bg">#0D1420</color>
+    <color name="hu_surface">#101724</color>
+    <color name="hu_card_surface">#141E2E</color>
+    <color name="hu_text_primary">#F8FAFC</color>
+    <color name="hu_text_secondary">#94A3B8</color>
+    <color name="hu_accent">#2DD4BF</color>
+    <color name="hu_accent_secondary">#38BDF8</color>
 </resources>
