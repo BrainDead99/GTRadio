@@ -75,6 +75,7 @@ import kotlin.math.abs
     private var isStationActive = false
 
     override fun stop() {
+        RadioTelemetryBridge.updateDjDucking(false)
         if (!isStationActive) return
         isStationActive = false
         if (mediaSource == null) {
@@ -92,6 +93,7 @@ import kotlin.math.abs
             return
         }
 
+        RadioTelemetryBridge.updateDjDucking(false)
         isStationActive = true
         _playing = true
         player.radioPlaybackState = GTRadioPlayer.RadioState.PLAYING

@@ -114,56 +114,108 @@
             android:layout_weight="1"
             android:background="@drawable/bg_head_unit_card"
             android:gravity="center_vertical"
-            android:orientation="vertical"
+            android:orientation="horizontal"
             android:paddingHorizontal="12dp"
             android:paddingVertical="6dp">
 
             <LinearLayout
-                android:layout_width="match_parent"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:orientation="vertical">
 
                 <TextView
                     android:id="@+id/skinClockTime"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:fontFamily="monospace"
+                    android:includeFontPadding="false"
                     android:text="12:00"
                     android:textColor="#F8FAFC"
-                    android:textSize="20sp"
+                    android:textSize="19sp"
                     android:textStyle="bold" />
 
-                <Space
-                    android:layout_width="0dp"
-                    android:layout_height="1dp"
-                    android:layout_weight="1" />
+                <TextView
+                    android:id="@+id/skinClockBucket"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:ellipsize="end"
+                    android:includeFontPadding="false"
+                    android:letterSpacing="0.06"
+                    android:maxLines="1"
+                    android:text="AFTERNOON"
+                    android:textColor="#94A3B8"
+                    android:textSize="9.5sp"
+                    android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/skinClockModeTag"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
                     android:background="@drawable/bg_head_unit_badge"
-                    android:paddingHorizontal="6dp"
-                    android:paddingVertical="2dp"
+                    android:includeFontPadding="false"
+                    android:paddingHorizontal="5dp"
+                    android:paddingVertical="1.5dp"
                     android:text="IN-GAME"
                     android:textColor="#38BDF8"
-                    android:textSize="9sp"
+                    android:textSize="8.5sp"
                     android:textStyle="bold" />
             </LinearLayout>
 
-            <TextView
-                android:id="@+id/skinClockBucket"
-                android:layout_width="match_parent"
+            <View
+                android:id="@+id/skinClockDivider"
+                android:layout_width="1dp"
+                android:layout_height="match_parent"
+                android:layout_marginHorizontal="10dp"
+                android:layout_marginVertical="4dp"
+                android:background="#1F2E44"
+                android:visibility="gone" />
+
+            <LinearLayout
+                android:id="@+id/skinClockStationInfo"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:ellipsize="end"
-                android:letterSpacing="0.08"
-                android:maxLines="1"
-                android:text="AFTERNOON"
-                android:textColor="#94A3B8"
-                android:textSize="10sp"
-                android:textStyle="bold" />
+                android:layout_weight="1"
+                android:gravity="center_vertical"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/skinClockGenre"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="marquee"
+                    android:focusable="true"
+                    android:focusableInTouchMode="true"
+                    android:includeFontPadding="false"
+                    android:letterSpacing="0.05"
+                    android:marqueeRepeatLimit="marquee_forever"
+                    android:scrollHorizontally="true"
+                    android:singleLine="true"
+                    android:textColor="#2DD4BF"
+                    android:textSize="9.5sp"
+                    android:textStyle="bold"
+                    tools:text="CLASSIC ROCK" />
+
+                <TextView
+                    android:id="@+id/skinClockDjHost"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:ellipsize="marquee"
+                    android:focusable="true"
+                    android:focusableInTouchMode="true"
+                    android:includeFontPadding="false"
+                    android:marqueeRepeatLimit="marquee_forever"
+                    android:scrollHorizontally="true"
+                    android:singleLine="true"
+                    android:textColor="#E2E8F0"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold"
+                    tools:text="DJ • Tommy Smith" />
+            </LinearLayout>
         </LinearLayout>
 
         <LinearLayout
@@ -188,6 +240,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:background="@drawable/bg_head_unit_badge"
+                    android:includeFontPadding="false"
                     android:paddingHorizontal="7dp"
                     android:paddingVertical="2dp"
                     android:text="STANDBY"
@@ -205,6 +258,8 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:fontFamily="monospace"
+                    android:includeFontPadding="false"
+                    android:maxLines="1"
                     android:text="44.1 kHz STEREO"
                     android:textColor="#64748B"
                     android:textSize="9sp" />
@@ -225,18 +280,43 @@
                     android:src="@drawable/ic_weather_sun_24"
                     tools:ignore="ContentDescription" />
 
-                <TextView
-                    android:id="@+id/skinWeatherLabel"
+                <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="6dp"
                     android:layout_weight="1"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:text="Weather Now: Clear"
-                    android:textColor="#E2E8F0"
-                    android:textSize="11sp"
-                    android:textStyle="bold" />
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/skinWeatherHeader"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="marquee"
+                        android:focusable="true"
+                        android:focusableInTouchMode="true"
+                        android:includeFontPadding="false"
+                        android:letterSpacing="0.05"
+                        android:marqueeRepeatLimit="marquee_forever"
+                        android:scrollHorizontally="true"
+                        android:singleLine="true"
+                        android:textColor="#94A3B8"
+                        android:textSize="8sp"
+                        android:textStyle="bold"
+                        tools:text="WEATHER IN LOS SANTOS" />
+
+                    <TextView
+                        android:id="@+id/skinWeatherLabel"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="1dp"
+                        android:ellipsize="end"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="Sunny"
+                        android:textColor="#E2E8F0"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>

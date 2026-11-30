@@ -10,10 +10,11 @@ import android.graphics.Shader
 import android.util.AttributeSet
 import android.view.View
 import com.sc.gtradio.media.core.RadioTelemetryBridge
+import kotlin.math.abs
 
 /**
- * Zero-allocation 16-band audio spectrum visualizer with cyan-to-teal gradient,
- * subtle glow, and falling peak-hold caps.
+ * Zero-allocation adaptive-density 32-band perceptual FFT spectrum visualizer
+ * with cyan-to-teal gradient, subtle halo, and gravity-decayed floating peak-hold caps.
  */
 class SpectrumVisualizerView @JvmOverloads constructor(
     context: Context,
@@ -21,13 +22,26 @@ class SpectrumVisualizerView @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
 
-    private val bandCount = RadioTelemetryBridge.SPECTRUM_BANDS
-    private val rawBands = FloatArray(bandCount)
-    private val rawMeters = FloatArray(RadioTelemetryBridge.METER_COUNT)
-    private val displayBands = FloatArray(bandCount)
-    private val peakCaps = FloatArray(bandCount)
-    private val peakHoldFrames = IntArray(bandCount)
+    companion object {
+        private const val MAX_BANDS = RadioTelemetryBridge.SPECTRUM_BANDS
+        private const val MIN_BARS = 18
+        private const val BASELINE_LEVEL = 0.03f
+        private const val ATTACK_ALPHA = 0.48f
+        private const val RELEASE_ALPHA = 0.14f
+        private const val PEAK_HOLD_FRAMES = 9
+        private const val PEAK_GRAVITY_ACCEL = 0.0020f
+        private const val PEAK_GRAVITY_MAX = 0.030f
+    }
 
+    private val rawBands = FloatArray(MAX_BANDS)
+    private val rawMeters = FloatArray(RadioTelemetryBridge.METER_COUNT)
+    private val resampledTargets = FloatArray(MAX_BANDS)
+    private val displayBands = FloatArray(MAX_BANDS) { BASELINE_LEVEL }
+    private val peakCaps = FloatArray(MAX_BANDS) { BASELINE_LEVEL }
+    private val peakHoldFrames = IntArray(MAX_BANDS)
+    private val peakVelocities = FloatArray(MAX_BANDS)
+
+    private var activeBarCount = MAX_BANDS
     private var isRegisteredConsumer = false
     private var isPlaybackActive = false
     private var lastGradientHeight = -1
@@ -100,23 +114,31 @@ class SpectrumVisualizerView @JvmOverloads constructor(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        val density = resources.displayMetrics.density
+        val availW = (w - paddingLeft - paddingRight).toFloat().coerceAtLeast(1f)
+        val targetBarW = 4.5f * density
+        val targetGap = 2.75f * density
+        activeBarCount = ((availW + targetGap) / (targetBarW + targetGap))
+            .toInt()
+            .coerceIn(MIN_BARS, MAX_BANDS)
+
         if (h > 0 && h != lastGradientHeight) {
             lastGradientHeight = h
             val hf = h.toFloat()
             barPaint.shader = LinearGradient(
                 0f, hf, 0f, 0f,
                 intArrayOf(
-                    Color.parseColor("#0EA5E9"),
+                    Color.parseColor("#0284C7"),
                     Color.parseColor("#2DD4BF"),
-                    Color.parseColor("#5EEAD4")
+                    Color.parseColor("#99F6E4")
                 ),
-                floatArrayOf(0f, 0.65f, 1f),
+                floatArrayOf(0f, 0.58f, 1f),
                 Shader.TileMode.CLAMP
             )
             glowPaint.shader = LinearGradient(
                 0f, hf, 0f, 0f,
-                Color.parseColor("#220EA5E9"),
-                Color.parseColor("#442DD4BF"),
+                Color.parseColor("#180284C7"),
+                Color.parseColor("#342DD4BF"),
                 Shader.TileMode.CLAMP
             )
         }
@@ -135,61 +157,99 @@ class SpectrumVisualizerView @JvmOverloads constructor(
         val availW = (w - padL - padR).coerceAtLeast(1f)
         val availH = (h - padT - padB).coerceAtLeast(4f)
         val bottomY = h - padB
+        val barCount = activeBarCount.coerceIn(MIN_BARS, MAX_BANDS)
 
         val hasLiveFrame = isPlaybackActive && RadioTelemetryBridge.readVisualizerFrame(rawBands, rawMeters)
+        if (hasLiveFrame) {
+            if (barCount == MAX_BANDS) {
+                for (i in 0 until MAX_BANDS) {
+                    resampledTargets[i] = rawBands[i]
+                }
+            } else {
+                val scale = (MAX_BANDS - 1).toFloat() / (barCount - 1).coerceAtLeast(1).toFloat()
+                for (i in 0 until barCount) {
+                    val pos = i * scale
+                    val lo = pos.toInt().coerceIn(0, MAX_BANDS - 1)
+                    val hi = (lo + 1).coerceAtMost(MAX_BANDS - 1)
+                    val frac = pos - lo
+                    resampledTargets[i] = rawBands[lo] + (rawBands[hi] - rawBands[lo]) * frac
+                }
+            }
+        }
 
         var needsNextFrame = isPlaybackActive
-        for (i in 0 until bandCount) {
-            val target = if (hasLiveFrame) rawBands[i].coerceIn(0.04f, 1f) else 0.04f
+        for (i in 0 until barCount) {
+            val target = if (hasLiveFrame) resampledTargets[i].coerceIn(BASELINE_LEVEL, 1f) else BASELINE_LEVEL
             val cur = displayBands[i]
-            val next = if (target > cur) {
-                cur + (target - cur) * 0.55f
+            var next = if (target > cur) {
+                cur + (target - cur) * ATTACK_ALPHA
             } else {
-                (cur * 0.84f).coerceAtLeast(0.04f)
+                cur + (target - cur) * RELEASE_ALPHA
+            }
+            if (!hasLiveFrame && abs(next - BASELINE_LEVEL) < 0.0025f) {
+                next = BASELINE_LEVEL
+            } else if (next > BASELINE_LEVEL + 0.0025f) {
+                needsNextFrame = true
             }
             displayBands[i] = next
-            if (next > 0.045f) needsNextFrame = true
 
             if (next >= peakCaps[i]) {
                 peakCaps[i] = next
-                peakHoldFrames[i] = 10
+                peakHoldFrames[i] = PEAK_HOLD_FRAMES
+                peakVelocities[i] = 0f
             } else if (peakHoldFrames[i] > 0) {
                 peakHoldFrames[i]--
                 needsNextFrame = true
-            } else if (peakCaps[i] > 0.05f) {
-                peakCaps[i] = (peakCaps[i] - 0.018f).coerceAtLeast(next)
-                needsNextFrame = true
+            } else if (peakCaps[i] > BASELINE_LEVEL + 0.003f) {
+                val vel = (peakVelocities[i] + PEAK_GRAVITY_ACCEL).coerceAtMost(PEAK_GRAVITY_MAX)
+                peakVelocities[i] = vel
+                val decayed = (peakCaps[i] - vel).coerceAtLeast(next)
+                peakCaps[i] = decayed
+                if (decayed > BASELINE_LEVEL + 0.003f) {
+                    needsNextFrame = true
+                }
+            } else {
+                peakCaps[i] = BASELINE_LEVEL
+                peakVelocities[i] = 0f
             }
         }
 
         val density = resources.displayMetrics.density
-        val gap = (4f * density).coerceAtMost(availW / (bandCount * 2.5f))
-        val barW = ((availW - gap * (bandCount - 1)) / bandCount.toFloat()).coerceAtLeast(2f)
-        val cornerR = (barW * 0.35f).coerceAtLeast(2f)
-        val capH = (2f * density).coerceAtLeast(2f)
+        val gap = (availW / barCount.toFloat() * 0.36f).coerceIn(2.5f * density, 5.5f * density)
+        val barW = ((availW - gap * (barCount - 1)) / barCount.toFloat()).coerceAtLeast(2f * density)
+        val cornerR = (barW * 0.40f).coerceAtLeast(1.5f * density)
+        val capH = (1.75f * density).coerceIn(1.5f * density, 2.25f * density)
+        val maxUsableH = (availH - capH - 2f * density).coerceAtLeast(3f * density)
 
-        // Subtle baseline track
-        baselinePaint.alpha = 180
+        // Minimal baseline track
+        baselinePaint.alpha = 185
         canvas.drawRect(padL, bottomY - density, padL + availW, bottomY, baselinePaint)
 
-        for (i in 0 until bandCount) {
+        for (i in 0 until barCount) {
             val left = padL + i * (barW + gap)
             val right = left + barW
-            val barH = (displayBands[i] * (availH - capH - 2f * density)).coerceAtLeast(3f * density)
+            val barH = (displayBands[i] * maxUsableH).coerceAtLeast(2f * density)
             val top = bottomY - barH
 
-            // Glow halo behind bar
-            glowRect.set(left - 1.5f * density, (top - 2f * density).coerceAtLeast(padT), right + 1.5f * density, bottomY)
-            canvas.drawRoundRect(glowRect, cornerR, cornerR, glowPaint)
+            // Subtle glow halo behind active bar
+            if (displayBands[i] > BASELINE_LEVEL + 0.02f) {
+                glowRect.set(
+                    (left - 1.25f * density).coerceAtLeast(padL),
+                    (top - 1.5f * density).coerceAtLeast(padT),
+                    (right + 1.25f * density).coerceAtMost(padL + availW),
+                    bottomY
+                )
+                canvas.drawRoundRect(glowRect, cornerR, cornerR, glowPaint)
+            }
 
-            // Main bar
+            // Main rounded slim bar
             barRect.set(left, top, right, bottomY)
             canvas.drawRoundRect(barRect, cornerR, cornerR, barPaint)
 
-            // Peak-hold cap
+            // Thin floating peak-hold cap
             val capVal = peakCaps[i]
-            if (capVal > 0.06f) {
-                val capBottom = (bottomY - capVal * (availH - capH - 2f * density)).coerceIn(padT + capH, bottomY - capH)
+            if (capVal > BASELINE_LEVEL + 0.025f) {
+                val capBottom = (bottomY - capVal * maxUsableH).coerceIn(padT + capH, bottomY - capH)
                 capRect.set(left, capBottom - capH, right, capBottom)
                 canvas.drawRoundRect(capRect, cornerR * 0.5f, cornerR * 0.5f, capPaint)
             }

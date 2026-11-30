@@ -1,0 +1,207 @@
+package com.sc.gtradio.media.core
+
+import android.content.Context
+import com.sc.gtradio.common.GTRadioLogger
+import com.sc.gtradio.media.SeriesEra
+import com.sc.gtradio.media.TimeOfDayBucket
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.util.Locale
+
+data class StationInfoEntry(
+    val stationKey: String,
+    val genre: String,
+    val djHost: String,
+    val altSchedule: Map<String, String>
+)
+
+data class ResolvedStationInfo(
+    val genre: String,
+    val djHost: String
+)
+
+/**
+ * Loads bundled `metadata/station_info.tsv` and resolves concise Genre + DJ/Host metadata
+ * with case-insensitive normalized key matching and show/time-of-day schedule resolution.
+ */
+object StationInfoRepository {
+    private const val ASSET_PATH = "metadata/station_info.tsv"
+
+    @Volatile
+    private var loaded = false
+    private val entries = HashMap<String, StationInfoEntry>(192)
+    private val strippedEntries = HashMap<String, StationInfoEntry>(192)
+
+    private val frequencyStripRegex = Regex("""\b\d+(?:\.\d+)?\b""")
+    private val nonAlnumRegex = Regex("""[^a-z0-9]+""")
+    private val sepWordsRegex = Regex("""(?:\bfm\b|\bam\b|\bradio\b)""")
+
+    @Synchronized
+    fun ensureLoaded(context: Context) {
+        if (loaded && entries.isNotEmpty()) return
+        loaded = true
+        try {
+            context.applicationContext.assets.open(ASSET_PATH).use { stream ->
+                BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+                    reader.readLine() // skip header
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isBlank()) continue
+                        val parts = line.split('\t')
+                        if (parts.size < 3) continue
+                        val rawKey = parts[0].trim()
+                        val genre = parts[1].trim()
+                        val djHost = parts[2].trim()
+                        val rawSchedule = parts.getOrNull(3)?.trim().orEmpty()
+                        if (rawKey.isEmpty() || genre.isEmpty() || djHost.isEmpty()) continue
+
+                        val scheduleMap = parseSchedule(rawSchedule)
+                        val entry = StationInfoEntry(rawKey, genre, djHost, scheduleMap)
+
+                        val colonIdx = rawKey.indexOf(':')
+                        if (colonIdx > 0) {
+                            val prefix = rawKey.substring(0, colonIdx).lowercase(Locale.ROOT)
+                            val body = rawKey.substring(colonIdx + 1)
+                            val normBody = normalizeKey(body)
+                            entries["$prefix:$normBody"] = entry
+                            val strippedBody = stripFrequencyKey(body)
+                            if (strippedBody.isNotEmpty()) {
+                                strippedEntries.putIfAbsent("$prefix:$strippedBody", entry)
+                            }
+                        } else {
+                            val norm = normalizeKey(rawKey)
+                            entries[norm] = entry
+                            val noExt = rawKey.substringBeforeLast('.')
+                            if (noExt != rawKey) {
+                                entries.putIfAbsent(normalizeKey(noExt), entry)
+                            }
+                            val stripped = stripFrequencyKey(rawKey)
+                            if (stripped.isNotEmpty()) {
+                                strippedEntries.putIfAbsent(stripped, entry)
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            GTRadioLogger.log("StationInfoRepository: Failed to load $ASSET_PATH", e)
+        }
+    }
+
+    fun lookup(
+        context: Context,
+        stationName: String?,
+        era: SeriesEra? = null,
+        seriesHint: String? = null,
+        currentTrackTitle: String? = null,
+        currentTrackArtist: String? = null,
+        timeBucket: TimeOfDayBucket? = null,
+        isTalkStation: Boolean = false
+    ): ResolvedStationInfo? {
+        val rawName = stationName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        ensureLoaded(context)
+
+        val normName = normalizeKey(rawName)
+        val strippedName = stripFrequencyKey(rawName)
+        val prefix = resolvePrefix(era, seriesHint)
+
+        val entry = findEntry(prefix, normName, strippedName) ?: return null
+        val host = resolveHost(entry, currentTrackTitle, currentTrackArtist, timeBucket, isTalkStation)
+        return ResolvedStationInfo(genre = entry.genre, djHost = host)
+    }
+
+    private fun findEntry(prefix: String?, normName: String, strippedName: String): StationInfoEntry? {
+        if (prefix != null) {
+            entries["$prefix:$normName"]?.let { return it }
+            if (strippedName.isNotEmpty()) {
+                entries["$prefix:$strippedName"]?.let { return it }
+                strippedEntries["$prefix:$strippedName"]?.let { return it }
+            }
+        }
+        entries[normName]?.let { return it }
+        if (strippedName.isNotEmpty()) {
+            entries[strippedName]?.let { return it }
+            strippedEntries[strippedName]?.let { return it }
+        }
+        return null
+    }
+
+    private fun resolveHost(
+        entry: StationInfoEntry,
+        trackTitle: String?,
+        trackArtist: String?,
+        timeBucket: TimeOfDayBucket?,
+        isTalkStation: Boolean
+    ): String {
+        val schedule = entry.altSchedule
+        if (schedule.isEmpty()) return entry.djHost
+
+        val titleUpper = trackTitle?.uppercase(Locale.ROOT).orEmpty()
+        val artistUpper = trackArtist?.uppercase(Locale.ROOT).orEmpty()
+        if (titleUpper.isNotEmpty() || artistUpper.isNotEmpty()) {
+            for ((token, host) in schedule) {
+                if (isBucketKey(token)) continue
+                if (titleUpper.contains(token) || artistUpper.contains(token)) {
+                    return host
+                }
+            }
+        }
+
+        if (timeBucket != null) {
+            schedule[timeBucket.name]?.let { return it }
+        }
+        if (isTalkStation && !trackArtist.isNullOrBlank()) {
+            val cleaned = trackArtist.trim()
+            if (!cleaned.equals("WCTR", ignoreCase = true) && !cleaned.equals("WCTR Talk Radio", ignoreCase = true)) {
+                return cleaned
+            }
+        }
+        return entry.djHost
+    }
+
+    private fun isBucketKey(token: String): Boolean {
+        return token == "MORNING" || token == "AFTERNOON" || token == "EVENING" || token == "NIGHT" || token == "GENERAL"
+    }
+
+    private fun parseSchedule(raw: String): Map<String, String> {
+        if (raw.isEmpty()) return emptyMap()
+        val map = LinkedHashMap<String, String>()
+        for (pair in raw.split('|')) {
+            val eq = pair.indexOf('=')
+            if (eq <= 0) continue
+            val k = pair.substring(0, eq).trim().uppercase(Locale.ROOT)
+            val v = pair.substring(eq + 1).trim()
+            if (k.isNotEmpty() && v.isNotEmpty()) {
+                map[k] = v
+            }
+        }
+        return map
+    }
+
+    private fun resolvePrefix(era: SeriesEra?, seriesHint: String?): String? {
+        return when (era) {
+            SeriesEra.GEN2 -> "gen2"
+            SeriesEra.GEN3_RPF7 -> "gen3_rpf7"
+            SeriesEra.GEN3_RPF3 -> "gen3_rpf3"
+            null -> {
+                val hint = seriesHint?.uppercase(Locale.ROOT).orEmpty()
+                when {
+                    hint.contains("VICE CITY STORIES") || hint.contains("VCS") -> "gen1_vcs"
+                    hint.contains("LIBERTY CITY STORIES") || hint.contains("LCS") -> "gen1_lcs"
+                    hint.contains("III") || hint.contains("3") -> "gen1_iii"
+                    else -> null
+                }
+            }
+        }
+    }
+
+    private fun normalizeKey(raw: String): String {
+        return nonAlnumRegex.replace(raw.lowercase(Locale.ROOT), "_").trim('_')
+    }
+
+    private fun stripFrequencyKey(raw: String): String {
+        val noFreq = frequencyStripRegex.replace(raw.lowercase(Locale.ROOT), " ")
+        val noTag = sepWordsRegex.replace(noFreq, " ")
+        return nonAlnumRegex.replace(noTag, "_").trim('_')
+    }
+}

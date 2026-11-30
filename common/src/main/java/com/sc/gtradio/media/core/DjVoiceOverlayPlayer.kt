@@ -186,6 +186,7 @@ class DjVoiceOverlayPlayer(private val context: Context) {
      * Prevents leaked audio on station switches, stop, or Tracklist mode entry.
      */
     fun stopOverlay() {
+        RadioTelemetryBridge.updateDjDucking(false)
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post { stopOverlay() }
             return

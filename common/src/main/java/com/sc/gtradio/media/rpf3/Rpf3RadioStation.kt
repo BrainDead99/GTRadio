@@ -1745,6 +1745,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
         seamlessPreparePrevSavedMixAbsMs = null
         val currentGen = playGeneration.incrementAndGet()
         GTRadioLogger.log("Rpf3RadioStation[$stationTitle]: play() called (gen=$currentGen)")
+        RadioTelemetryBridge.updateDjDucking(false)
         isStationActive = true
         _playing = true
         player.radioPlaybackState = GTRadioPlayer.RadioState.PLAYING

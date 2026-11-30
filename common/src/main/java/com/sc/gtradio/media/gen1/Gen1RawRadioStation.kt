@@ -639,6 +639,7 @@ class Gen1RawRadioStation(
     }
 
     override fun stop() {
+        RadioTelemetryBridge.updateDjDucking(false)
         seamlessPrepareJob?.cancel()
         seamlessPrepareJob = null
         if (!isStationActive) {
@@ -672,6 +673,7 @@ class Gen1RawRadioStation(
         seamlessPrepareJob = null
         val token = playGeneration.incrementAndGet()
         GTRadioLogger.log("Gen1RawRadioStation[$stationTitle]: play() called (file=$fileName, isXorAdf=$isXorAdf, token=$token)")
+        RadioTelemetryBridge.updateDjDucking(false)
         isStationActive = true
         _playing = true
         activeCueKey = "__INIT__"

@@ -28,6 +28,7 @@ import com.sc.gtradio.media.TimeOfDayBucket
 import com.sc.gtradio.media.WeatherState
 import com.sc.gtradio.media.core.RadioHardwareTelemetry
 import com.sc.gtradio.media.core.RadioSegmentType
+import com.sc.gtradio.media.core.StationInfoRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -56,6 +57,10 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
     private var lastTelemetry: RadioHardwareTelemetry = RadioHardwareTelemetry()
     private var lastIsPlaying: Boolean = false
     private var lastActiveStationId: String? = null
+    private var lastActiveStationName: String? = null
+    private var lastTrackTitle: String? = null
+    private var lastTrackArtist: String? = null
+    private var lastSeriesTitle: String = ""
     private var lastScrolledStationId: String? = null
     private var basePadH: Int = 0
     private var basePadTop: Int = 0
@@ -78,8 +83,12 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
         basePadTop = b.skinRoot.paddingTop
         basePadBottom = b.skinRoot.paddingBottom
 
+        lastSeriesTitle = seriesTitle
         b.skinSeriesTitle.text = seriesTitle.ifBlank { ctx.getString(R.string.app_name) }
         b.skinTrackTitle.isSelected = true
+        b.skinClockGenre.isSelected = true
+        b.skinClockDjHost.isSelected = true
+        b.skinWeatherHeader.isSelected = true
         b.skinHeaderSubtitle.text = "RADIO"
 
         b.skinBackButton.setOnClickListener { callbacks.onBackClicked() }
@@ -151,6 +160,8 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
         val ctx = appContext ?: return
         lastIsPlaying = isPlaying
         lastActiveStationId = activeStationId
+        lastTrackTitle = title
+        lastTrackArtist = artist
 
         b.skinVisualizer.setPlaybackActive(isPlaying)
 
@@ -165,6 +176,12 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
         val resolvedStationName = activeStationName?.takeIf { it.isNotBlank() }
             ?: stations.find { it.mediaId == activeStationId }?.mediaMetadata?.title?.toString()
             ?: if (isPlaying) "ON AIR" else "SELECT STATION"
+        lastActiveStationName = if (isPlaying || !lastTelemetry.activeStationId.isNullOrBlank()) {
+            activeStationName?.takeIf { it.isNotBlank() }
+                ?: stations.find { it.mediaId == activeStationId }?.mediaMetadata?.title?.toString()
+        } else {
+            null
+        }
         b.skinStationName.text = resolvedStationName.uppercase(Locale.ROOT)
 
         if (isPlaying && !title.isNullOrBlank()) {
@@ -215,16 +232,19 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
         }
 
         renderTelemetry(ctx, b, lastTelemetry, isPlaying)
+        renderClockAndWeather(ctx, b)
     }
 
     override fun updateTelemetry(telemetry: RadioHardwareTelemetry) {
         val eraChanged = lastTelemetry.era != telemetry.era
         val weatherChanged = lastTelemetry.plannedWeatherState != telemetry.plannedWeatherState
+        val stationOrTalkChanged = lastTelemetry.activeStationId != telemetry.activeStationId ||
+            lastTelemetry.isTalkStation != telemetry.isTalkStation
         lastTelemetry = telemetry
         val b = binding ?: return
         val ctx = appContext ?: return
         renderTelemetry(ctx, b, telemetry, lastIsPlaying)
-        if (eraChanged || weatherChanged) {
+        if (eraChanged || weatherChanged || stationOrTalkChanged) {
             renderClockAndWeather(ctx, b)
         }
     }
@@ -301,20 +321,71 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
             TimeOfDayBucket.GENERAL -> "DAYTIME"
         }
 
+        val isStationActive = lastIsPlaying || !lastTelemetry.activeStationId.isNullOrBlank()
+        val stationNameForInfo = if (isStationActive) {
+            lastActiveStationName?.takeIf { it.isNotBlank() }
+                ?: stations.find { it.mediaId == (lastTelemetry.activeStationId ?: lastActiveStationId) }
+                    ?.mediaMetadata?.title?.toString()
+        } else {
+            null
+        }
+        val stationInfo = if (!stationNameForInfo.isNullOrBlank()) {
+            StationInfoRepository.lookup(
+                context = ctx,
+                stationName = stationNameForInfo,
+                era = era,
+                seriesHint = lastSeriesTitle,
+                currentTrackTitle = lastTrackTitle,
+                currentTrackArtist = lastTrackArtist,
+                timeBucket = clock.bucket,
+                isTalkStation = lastTelemetry.isTalkStation
+            )
+        } else {
+            null
+        }
+        if (stationInfo != null) {
+            b.skinClockDivider.visibility = View.VISIBLE
+            b.skinClockStationInfo.visibility = View.VISIBLE
+            b.skinClockGenre.text = stationInfo.genre
+            b.skinClockGenre.isSelected = true
+            val rolePrefix = if (lastTelemetry.isTalkStation) "HOST" else "DJ"
+            b.skinClockDjHost.text = "$rolePrefix • ${stationInfo.djHost}"
+            b.skinClockDjHost.isSelected = true
+        } else {
+            b.skinClockDivider.visibility = View.GONE
+            b.skinClockStationInfo.visibility = View.GONE
+        }
+
         if (era != null) {
             b.skinWeatherRow.visibility = View.VISIBLE
             val weather = lastTelemetry.plannedWeatherState
                 ?: BroadcastAtmosphereClock.getWeather(ctx, era)
-            val (iconRes, label) = when (weather) {
-                WeatherState.SUN -> R.drawable.ic_weather_sun_24 to "Clear"
-                WeatherState.CLOUD -> R.drawable.ic_weather_cloud_24 to "Cloudy"
-                WeatherState.FOG -> R.drawable.ic_weather_fog_24 to "Fog"
-                WeatherState.RAIN -> R.drawable.ic_weather_rain_24 to "Rain"
-                WeatherState.STORM -> R.drawable.ic_weather_storm_24 to "Storm"
-                WeatherState.WIND -> R.drawable.ic_weather_wind_24 to "Windy"
+            val isNight = clock.bucket == TimeOfDayBucket.NIGHT
+            val cityHeader = when (era) {
+                com.sc.gtradio.media.SeriesEra.GEN2 -> "WEATHER IN SAN ANDREAS"
+                com.sc.gtradio.media.SeriesEra.GEN3_RPF3 -> "WEATHER IN LIBERTY CITY"
+                com.sc.gtradio.media.SeriesEra.GEN3_RPF7 -> "WEATHER IN LOS SANTOS"
+            }
+            b.skinWeatherHeader.text = cityHeader
+
+            val (iconRes, label, tintHex) = when (weather) {
+                WeatherState.SUN -> if (isNight) {
+                    Triple(R.drawable.ic_weather_moon, "Clear", "#93C5FD")
+                } else {
+                    Triple(R.drawable.ic_weather_sun_24, "Sunny", "#FBBF24")
+                }
+                WeatherState.CLOUD -> Triple(R.drawable.ic_weather_cloud_24, "Cloudy", "#93C5FD")
+                WeatherState.FOG -> Triple(R.drawable.ic_weather_fog_24, "Foggy", "#93C5FD")
+                WeatherState.RAIN -> Triple(R.drawable.ic_weather_rain_24, "Rain", "#38BDF8")
+                WeatherState.STORM -> Triple(R.drawable.ic_weather_storm_24, "Storm", "#A78BFA")
+                WeatherState.WIND -> Triple(R.drawable.ic_weather_wind_24, "Windy", "#2DD4BF")
             }
             b.skinWeatherIcon.setImageResource(iconRes)
-            b.skinWeatherLabel.text = "Weather Now: $label"
+            ImageViewCompat.setImageTintList(
+                b.skinWeatherIcon,
+                ColorStateList.valueOf(Color.parseColor(tintHex))
+            )
+            b.skinWeatherLabel.text = label
         } else {
             b.skinWeatherRow.visibility = View.GONE
         }
@@ -338,13 +409,12 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
         val (badgeText, badgeColor) = when {
             !isPlaying -> "STANDBY" to Color.parseColor("#94A3B8")
             telemetry.isDjDucking -> "DJ LIVE" to Color.parseColor("#2DD4BF")
-            telemetry.cueType == "TRACKLIST" -> "TRACKLIST" to Color.parseColor("#2DD4BF")
-            telemetry.segmentType == RadioSegmentType.Commercial -> "AD BREAK" to Color.parseColor("#FBBF24")
-            telemetry.segmentType == RadioSegmentType.NewsReport -> "NEWS" to Color.parseColor("#38BDF8")
             telemetry.segmentType == RadioSegmentType.WeatherReport -> "WEATHER" to Color.parseColor("#38BDF8")
+            telemetry.segmentType == RadioSegmentType.NewsReport -> "NEWS" to Color.parseColor("#38BDF8")
+            telemetry.segmentType == RadioSegmentType.Commercial -> "AD BREAK" to Color.parseColor("#FBBF24")
             telemetry.isTalkStation || telemetry.cueType == "TALK" -> "TALK" to Color.parseColor("#A78BFA")
-            telemetry.segmentType == RadioSegmentType.Announcer ||
-                telemetry.segmentType == RadioSegmentType.DJChatter -> "DJ / ID" to Color.parseColor("#38BDF8")
+            telemetry.segmentType == RadioSegmentType.DJChatter ||
+                telemetry.segmentType == RadioSegmentType.Announcer -> "DJ LIVE" to Color.parseColor("#2DD4BF")
             else -> "ON AIR" to Color.parseColor("#F43F5E")
         }
         b.skinSegmentBadge.text = badgeText

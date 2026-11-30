@@ -1383,6 +1383,7 @@ open class GTRadioMusicService : MediaLibraryService() {
             durationMs = durationMs
         )
         radioPlayer.updateSessionMetadata(meta)
+        RadioTelemetryBridge.updateDjDucking(false)
         RadioTelemetryBridge.updatePlannedWeather(null)
         RadioTelemetryBridge.updateBroadcastState(
             era = null,

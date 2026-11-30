@@ -304,7 +304,7 @@ class GTRadioPlayer(val exoPlayer: ExoPlayer) : ForwardingPlayer(exoPlayer) {
         duckRampJob = null
         musicDuckGain = 1.0f
         applyEffectiveVolume()
-        RadioTelemetryBridge.updateDjDucking(djVoiceOverlayPlayer?.isPlaying == true)
+        RadioTelemetryBridge.updateDjDucking(false)
     }
 
     suspend fun fadeSwitchGain(targetGain: Float, durationMs: Long) {
@@ -353,9 +353,9 @@ class GTRadioPlayer(val exoPlayer: ExoPlayer) : ForwardingPlayer(exoPlayer) {
     }
 
     fun resetForStationSwitch(keepFadeMuted: Boolean = false) {
+        djVoiceOverlayPlayer?.stopOverlay()
         resetMusicDuckGain()
         setSwitchFadeGainImmediate(if (keepFadeMuted) 0f else 1.0f)
-        djVoiceOverlayPlayer?.stopOverlay()
         cleanTrackListener?.let {
             exoPlayer.removeListener(it)
             cleanTrackListener = null
@@ -429,8 +429,8 @@ class GTRadioPlayer(val exoPlayer: ExoPlayer) : ForwardingPlayer(exoPlayer) {
         if (exoPlayer.playbackState != Player.STATE_IDLE) {
             super.stop()
         }
-        resetMusicDuckGain()
         djVoiceOverlayPlayer?.stopOverlay()
+        resetMusicDuckGain()
         notifyPlaybackStateChanged()
     }
 

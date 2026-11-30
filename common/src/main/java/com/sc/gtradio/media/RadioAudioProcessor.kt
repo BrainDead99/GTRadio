@@ -62,8 +62,8 @@ class RadioAudioProcessor(context: Context) : BaseAudioProcessor() {
 
     private var activeSampleRate = 44100
 
-    // Pre-allocated zero-allocation FFT visualizer state (512-sample mono ring -> 16 log bands)
-    private val fftSize = 512
+    // Pre-allocated zero-allocation FFT visualizer state (1024-sample mono ring -> 32 log bands)
+    private val fftSize = 1024
     private val fftMask = fftSize - 1
     private val bandCount = RadioTelemetryBridge.SPECTRUM_BANDS
     private val vizRing = FloatArray(fftSize)
@@ -75,6 +75,7 @@ class RadioAudioProcessor(context: Context) : BaseAudioProcessor() {
     private val fftIm = FloatArray(fftSize)
     private val bandBinStart = IntArray(bandCount)
     private val bandBinEnd = IntArray(bandCount)
+    private val bandCenterBin = FloatArray(bandCount)
     private val smoothedBands = FloatArray(bandCount)
     private var vizRingPos = 0
     private var vizSamplesSinceEmit = 0
@@ -93,7 +94,7 @@ class RadioAudioProcessor(context: Context) : BaseAudioProcessor() {
     }
 
     private fun initFftTables() {
-        val logN = 9 // log2(512)
+        val logN = 10 // log2(1024)
         for (i in 0 until fftSize) {
             hannWindow[i] = (0.5 * (1.0 - cos(2.0 * PI * i / (fftSize - 1)))).toFloat()
             var rev = 0
@@ -115,8 +116,8 @@ class RadioAudioProcessor(context: Context) : BaseAudioProcessor() {
         val fs = sampleRate.toDouble().coerceAtLeast(8000.0)
         vizHopSamples = (sampleRate / 60).coerceIn(256, 2048)
         val nyquist = fs * 0.5
-        val fMin = 60.0
-        val fMax = minOf(14000.0, nyquist * 0.92).coerceAtLeast(fMin * 2.0)
+        val fMin = 55.0
+        val fMax = minOf(15000.0, nyquist * 0.92).coerceAtLeast(fMin * 2.0)
         val maxBin = (fftSize / 2) - 1
         val binHz = fs / fftSize.toDouble()
         for (b in 0 until bandCount) {
@@ -124,10 +125,12 @@ class RadioAudioProcessor(context: Context) : BaseAudioProcessor() {
             val t1 = (b + 1).toDouble() / bandCount.toDouble()
             val edge0 = fMin * (fMax / fMin).pow(t0)
             val edge1 = fMin * (fMax / fMin).pow(t1)
+            val centerHz = sqrt(edge0 * edge1)
             val start = (edge0 / binHz).toInt().coerceIn(1, maxBin)
             val end = (edge1 / binHz).toInt().coerceIn(start, maxBin)
             bandBinStart[b] = start
             bandBinEnd[b] = end
+            bandCenterBin[b] = (centerHz / binHz).toFloat().coerceIn(1f, maxBin.toFloat())
         }
     }
 
@@ -443,22 +446,53 @@ class RadioAudioProcessor(context: Context) : BaseAudioProcessor() {
         }
 
         val scaleNorm = 2.0f / fftSize.toFloat()
+        val maxBin = (fftSize / 2) - 1
         for (b in 0 until bandCount) {
             val bStart = bandBinStart[b]
             val bEnd = bandBinEnd[b]
-            var energySum = 0f
-            var count = 0
-            for (bin in bStart..bEnd) {
-                val re = fftRe[bin] * scaleNorm
-                val im = fftIm[bin] * scaleNorm
-                energySum += re * re + im * im
-                count++
+            val bandMag: Float
+            if (bStart == bEnd) {
+                // Smoothly interpolate fractional center bin so low-frequency bands stay distinct
+                val center = bandCenterBin[b]
+                val lo = center.toInt().coerceIn(1, maxBin)
+                val hi = (lo + 1).coerceAtMost(maxBin)
+                val frac = (center - lo).coerceIn(0f, 1f)
+                val reLo = fftRe[lo] * scaleNorm
+                val imLo = fftIm[lo] * scaleNorm
+                val magLo = sqrt(reLo * reLo + imLo * imLo)
+                val reHi = fftRe[hi] * scaleNorm
+                val imHi = fftIm[hi] * scaleNorm
+                val magHi = sqrt(reHi * reHi + imHi * imHi)
+                bandMag = magLo + (magHi - magLo) * frac
+            } else {
+                var energySum = 0f
+                var peakMag = 0f
+                var count = 0
+                for (bin in bStart..bEnd) {
+                    val re = fftRe[bin] * scaleNorm
+                    val im = fftIm[bin] * scaleNorm
+                    val magSq = re * re + im * im
+                    energySum += magSq
+                    val mag = sqrt(magSq)
+                    if (mag > peakMag) peakMag = mag
+                    count++
+                }
+                val rmsMag = if (count > 0) sqrt(energySum / count.toFloat()) else 0f
+                bandMag = 0.65f * rmsMag + 0.35f * peakMag
             }
-            val rmsMag = if (count > 0) sqrt(energySum / count.toFloat()) else 0f
-            val db = 20f * log10(rmsMag + 1e-6f)
-            val norm = ((db + 58f) / 48f).coerceIn(0f, 1f)
+
+            // Convert to dB with gentle perceptual high-frequency tilt (+0.42 dB/band)
+            val rawDb = 20f * log10(bandMag + 1e-6f)
+            val tiltedDb = rawDb + b * 0.42f
+            val linear = ((tiltedDb + 54f) / 50f).coerceIn(0f, 1.50f)
+            val norm = if (linear <= 0.80f) {
+                linear
+            } else {
+                val excess = linear - 0.80f
+                (0.80f + 0.20f * (excess / (excess + 0.20f))).coerceIn(0f, 1f)
+            }
             val prev = smoothedBands[b]
-            val alpha = if (norm > prev) 0.65f else 0.28f
+            val alpha = if (norm > prev) 0.62f else 0.26f
             smoothedBands[b] = prev + alpha * (norm - prev)
         }
 
@@ -466,7 +500,7 @@ class RadioAudioProcessor(context: Context) : BaseAudioProcessor() {
         val rmsL = sqrt(vizSumSqL / count).coerceIn(0f, 1f)
         val rmsR = sqrt(vizSumSqR / count).coerceIn(0f, 1f)
         RadioTelemetryBridge.publishVisualizerFrame(
-            bands16 = smoothedBands,
+            bands = smoothedBands,
             rmsL = rmsL,
             rmsR = rmsR,
             peakL = vizPeakL.coerceIn(0f, 1f),

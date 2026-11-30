@@ -4,9 +4,12 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.widget.ScrollView
 import android.widget.TextView
@@ -80,6 +83,17 @@ class SettingsActivity : AppCompatActivity() {
 
     class SettingsFragment : PreferenceFragmentCompat() {
         private var isScanning = false
+        private val mainHandler = Handler(Looper.getMainLooper())
+        private val skinPrefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == BuiltInSkin.PREF_KEY) {
+                val act = activity ?: return@OnSharedPreferenceChangeListener
+                mainHandler.post {
+                    if (!act.isFinishing && !act.isDestroyed) {
+                        act.recreate()
+                    }
+                }
+            }
+        }
 
         private val contract = object : ActivityResultContracts.OpenDocumentTree() {
             override fun createIntent(context: Context, input: Uri?): Intent {
@@ -251,10 +265,6 @@ class SettingsActivity : AppCompatActivity() {
                     val label = listPref.entry ?: BuiltInSkin.CLASSIC.displayName
                     "$label — Matching Dynamic Themes automatically override the built-in skin on the Radio screen when Dynamic Theme is enabled."
                 }
-                pref.setOnPreferenceChangeListener { _, _ ->
-                    view?.post { activity?.recreate() }
-                    true
-                }
             }
 
             val pathPref = findPreference<Preference>(getString(R.string.radio_folders_uri_key))
@@ -350,10 +360,18 @@ class SettingsActivity : AppCompatActivity() {
 
         override fun onResume() {
             super.onResume()
+            PreferenceManager.getDefaultSharedPreferences(requireContext())
+                .registerOnSharedPreferenceChangeListener(skinPrefListener)
             val clearArtPref = findPreference<Preference>("clear_album_art_cache")
             if (clearArtPref != null) {
                 updateClearArtSummary(clearArtPref)
             }
+        }
+
+        override fun onPause() {
+            PreferenceManager.getDefaultSharedPreferences(requireContext())
+                .unregisterOnSharedPreferenceChangeListener(skinPrefListener)
+            super.onPause()
         }
 
         private fun showDiagnosticLogsDialog() {

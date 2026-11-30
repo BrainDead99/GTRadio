@@ -1705,6 +1705,7 @@ data class Rpf7ClipRef(
         seamlessPreparePrevSavedMixAbsMs = null
         val currentGen = playGeneration.incrementAndGet()
         GTRadioLogger.log("Rpf7RadioStation[$stationTitle]: play() called (gen=$currentGen)")
+        RadioTelemetryBridge.updateDjDucking(false)
         isStationActive = true
         _playing = true
         player.radioPlaybackState = GTRadioPlayer.RadioState.PLAYING

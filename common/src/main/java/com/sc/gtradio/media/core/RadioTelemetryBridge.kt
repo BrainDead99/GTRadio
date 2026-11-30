@@ -26,7 +26,7 @@ data class RadioHardwareTelemetry(
  * and `:app` UI skins. Avoids Media3 `setSessionExtras()` Binder IPC overhead.
  */
 object RadioTelemetryBridge {
-    const val SPECTRUM_BANDS = 16
+    const val SPECTRUM_BANDS = 32
     const val METER_COUNT = 4
     private const val SLOT_COUNT = 4
     private const val STALE_TIMEOUT_MS = 400L
@@ -135,7 +135,7 @@ object RadioTelemetryBridge {
      * Performs zero allocations and acquires zero locks.
      */
     fun publishVisualizerFrame(
-        bands16: FloatArray,
+        bands: FloatArray,
         rmsL: Float,
         rmsR: Float,
         peakL: Float,
@@ -143,9 +143,9 @@ object RadioTelemetryBridge {
     ) {
         val nextSlot = (publishedSlot.get() + 1) and (SLOT_COUNT - 1)
         val dstBands = slotBands[nextSlot]
-        val count = minOf(SPECTRUM_BANDS, bands16.size)
+        val count = minOf(SPECTRUM_BANDS, bands.size)
         for (i in 0 until count) {
-            dstBands[i] = bands16[i]
+            dstBands[i] = bands[i]
         }
         val dstMeters = slotMeters[nextSlot]
         dstMeters[0] = rmsL
@@ -160,7 +160,7 @@ object RadioTelemetryBridge {
      * Copies the latest published visualizer frame into caller-provided pre-allocated arrays.
      * Returns `false` if no consumer is active or the latest frame is stale (> 400ms).
      */
-    fun readVisualizerFrame(outBands16: FloatArray, outMeters4: FloatArray): Boolean {
+    fun readVisualizerFrame(outBands: FloatArray, outMeters4: FloatArray): Boolean {
         if (!isVisualizerActive) return false
         val idx = publishedSlot.get()
         val ts = slotTimestampsMs[idx]
@@ -168,9 +168,9 @@ object RadioTelemetryBridge {
             return false
         }
         val srcBands = slotBands[idx]
-        val bandCount = minOf(SPECTRUM_BANDS, outBands16.size)
+        val bandCount = minOf(SPECTRUM_BANDS, outBands.size)
         for (i in 0 until bandCount) {
-            outBands16[i] = srcBands[i]
+            outBands[i] = srcBands[i]
         }
         val srcMeters = slotMeters[idx]
         val meterCount = minOf(METER_COUNT, outMeters4.size)

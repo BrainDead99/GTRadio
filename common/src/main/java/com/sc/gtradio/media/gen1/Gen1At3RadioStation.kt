@@ -184,6 +184,7 @@ class Gen1At3RadioStation(
     private var isStationActive = false
 
     override fun stop() {
+        RadioTelemetryBridge.updateDjDucking(false)
         if (!isStationActive) return
         isStationActive = false
         _playing = false
@@ -203,6 +204,7 @@ class Gen1At3RadioStation(
 
     override fun play() {
         GTRadioLogger.log("Gen1At3RadioStation[$stationTitle]: play() called (file=${archive.fileName})")
+        RadioTelemetryBridge.updateDjDucking(false)
         isStationActive = true
         archive.ensureHeaderParsed()
         _playing = true

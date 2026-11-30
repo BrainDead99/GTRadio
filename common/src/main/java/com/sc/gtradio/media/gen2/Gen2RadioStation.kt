@@ -109,6 +109,7 @@ import java.util.*
     private var currentSongMainUri: Uri? = null
     private var currentSongFolderName: String = ""
     private var currentSongWindowIndices: Set<Int> = emptySet()
+    private var currentSongWindowSegmentTypes: List<RadioSegmentType> = emptyList()
     private var lastStoppedTimeMs: Long = 0L
     private var stoppedWindowIndex: Int = 0
     private var stoppedPositionMs: Long = 0L
@@ -281,15 +282,21 @@ import java.util.*
     private var isStationActive = false
 
     private fun updateMetadataForWindowIndex(winIdx: Int) {
-        val isMainSongWindow = lastSegment == RadioSegmentType.Song &&
-            currentSongMainUri != null &&
-            winIdx in currentSongWindowIndices &&
-            currentSegmentUris.getOrNull(winIdx) == currentSongMainUri
         val effectiveSeg = if (lastSegment == RadioSegmentType.Song && currentSongMainUri != null) {
-            if (isMainSongWindow) RadioSegmentType.Song else RadioSegmentType.DJChatter
+            currentSongWindowSegmentTypes.getOrNull(winIdx)
+                ?: if (currentSegmentUris.getOrNull(winIdx) == currentSongMainUri) {
+                    if (isWctr && currentSongFolderName.contains("News", ignoreCase = true)) {
+                        RadioSegmentType.NewsReport
+                    } else {
+                        RadioSegmentType.Song
+                    }
+                } else {
+                    RadioSegmentType.DJChatter
+                }
         } else {
             lastSegment
         }
+        RadioTelemetryBridge.updateDjDucking(false)
         RadioTelemetryBridge.updatePlannedWeather(if (effectiveSeg == RadioSegmentType.WeatherReport) pendingPlannedWeather else null)
         RadioTelemetryBridge.updateBroadcastState(
             era = SeriesEra.GEN2,
@@ -465,6 +472,7 @@ import java.util.*
         if (!isStationActive) return
         isStationActive = false
         _playing = false
+        RadioTelemetryBridge.updateDjDucking(false)
         lastStoppedTimeMs = System.currentTimeMillis()
         stoppedWindowIndex = player.exoPlayer.currentMediaItemIndex.coerceAtLeast(0)
         stoppedPositionMs = player.exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -481,6 +489,7 @@ import java.util.*
     }
 
     override fun play() {
+        RadioTelemetryBridge.updateDjDucking(false)
         isStationActive = true
         _playing = true
         player.radioPlaybackState = GTRadioPlayer.RadioState.PLAYING
@@ -541,7 +550,6 @@ import java.util.*
         if (!_playing) return
         pickNextSegment()
         if (currentSegmentUris.isNotEmpty()) {
-            refreshCurrentSegmentMetadata()
             startPlayback(currentSegmentUris, 0, 0L)
         }
     }
@@ -621,6 +629,7 @@ import java.util.*
         interludeChainCount += 1
         currentSongMainUri = null
         currentSongWindowIndices = emptySet()
+        currentSongWindowSegmentTypes = emptyList()
         currentSegmentUris = listOf(announcerQueue.next())
         return true
     }
@@ -633,6 +642,7 @@ import java.util.*
         interludeChainCount += 1
         currentSongMainUri = null
         currentSongWindowIndices = emptySet()
+        currentSongWindowSegmentTypes = emptyList()
         currentSegmentUris = listOf(uri)
         return true
     }
@@ -651,6 +661,7 @@ import java.util.*
         interludeChainCount += 1
         currentSongMainUri = null
         currentSongWindowIndices = emptySet()
+        currentSongWindowSegmentTypes = emptyList()
         currentSegmentUris = list
         return true
     }
@@ -666,31 +677,54 @@ import java.util.*
         val song = songQueue.next()
         val mainUri = song.mainSongUri ?: return false
 
+        val isDjIntro: Boolean
         val introToUse = if (requireDjIntro && song.djIntroUris.isNotEmpty()) {
+            isDjIntro = true
             song.djIntroUris[rng.nextInt(song.djIntroUris.size)]
         } else if (rng.nextInt(100) < 65 && song.djIntroUris.isNotEmpty()) {
+            isDjIntro = true
             song.djIntroUris[rng.nextInt(song.djIntroUris.size)]
         } else {
+            isDjIntro = false
             song.mainIntroUri
         }
 
+        val isDjOutro: Boolean
         val outroToUse = if (requireDjOutro && song.djOutroUris.isNotEmpty()) {
+            isDjOutro = true
             song.djOutroUris[rng.nextInt(song.djOutroUris.size)]
         } else if (rng.nextInt(100) < 60 && song.djOutroUris.isNotEmpty()) {
+            isDjOutro = true
             song.djOutroUris[rng.nextInt(song.djOutroUris.size)]
         } else {
+            isDjOutro = false
             song.mainOutroUri
         }
 
+        val mainSegType = if (isWctr && song.folderName.contains("News", ignoreCase = true)) {
+            RadioSegmentType.NewsReport
+        } else {
+            RadioSegmentType.Song
+        }
+
         val list = ArrayList<Uri>(3)
-        if (introToUse != null) list.add(introToUse)
+        val segTypes = ArrayList<RadioSegmentType>(3)
+        if (introToUse != null) {
+            list.add(introToUse)
+            segTypes.add(if (isDjIntro) RadioSegmentType.DJChatter else mainSegType)
+        }
         list.add(mainUri)
-        if (outroToUse != null) list.add(outroToUse)
+        segTypes.add(mainSegType)
+        if (outroToUse != null) {
+            list.add(outroToUse)
+            segTypes.add(if (isDjOutro) RadioSegmentType.DJChatter else mainSegType)
+        }
 
         currentSongMainUri = mainUri
         currentSongFolderName = song.folderName
         currentSegmentUris = list
         currentSongWindowIndices = list.indices.toSet()
+        currentSongWindowSegmentTypes = segTypes
         return true
     }
 

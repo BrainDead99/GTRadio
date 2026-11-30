@@ -1,0 +1,221 @@
+station_key	genre	dj_host	alt_schedule
+gen1_iii:head_radio	POP / SOFT ROCK	Michael Hunt	
+gen1_iii:lips_106	POP / R&B	Andee	
+gen1_iii:double_clef_fm	CLASSICAL OPERA	Morgan Merryweather	
+gen1_iii:k_jah	DUB / REGGAE	Horace "The Pacifist" Walsh	
+gen1_iii:rise_fm	TRANCE / DANCE	Andre The Accelerator	
+msx_fm	DRUM & BASS	MC Codebreaker & DJ Timecode	
+game_radio_fm	UNDERGROUND HIP-HOP	Stretch Armstrong & Lord Sear	
+flashback_95_6	80s POP / SYNTH	Toni	
+chatterbox_fm	TALK RADIO	Lazlow	
+head.wav	POP / SOFT ROCK	Michael Hunt	
+lips.wav	POP / R&B	Andee	
+class.wav	CLASSICAL OPERA	Morgan Merryweather	
+kjah.wav	DUB / REGGAE	Horace "The Pacifist" Walsh	
+rise.wav	TRANCE / DANCE	Andre The Accelerator	
+msx.wav	DRUM & BASS	MC Codebreaker & DJ Timecode	
+game.wav	UNDERGROUND HIP-HOP	Stretch Armstrong & Lord Sear	
+flash.wav	80s POP / SYNTH	Toni	
+chat.wav	TALK RADIO	Lazlow	
+v_rock	80s HARD ROCK / METAL	Lazlow	
+wave_103	NEW WAVE / SYNTH-POP	Adam First & Trish Camden	
+emotion_98_3	POWER BALLADS	Fernando Martinez	
+flash_fm	80s POP / NEW WAVE	Toni	
+wildstyle_pirate_radio	OLD SCHOOL HIP-HOP	Mr. Magic	
+wildstyle	OLD SCHOOL HIP-HOP	Mr. Magic	
+fever_105	DISCO / SOUL / FUNK	Oliver "Ladykiller" Biscuit	
+radio_espantoso	LATIN JAZZ / MAMBO	Pepe	
+k_chat	CELEBRITY TALK RADIO	Amy Sheckenhausen	JEZZ=Amy Sheckenhausen & Jezz Torrent|MICHAELA=Amy Sheckenhausen & Michaela|FLANNERDY=Amy Sheckenhausen & Pat Flannerdy|GETHSEMANEE=Amy Sheckenhausen & Gethsemanee|BJ SMITH=Amy Sheckenhausen & BJ Smith|CLAUDE=Amy Sheckenhausen & Claude Maginot|THOR=Amy Sheckenhausen & Thor|MORNING=Amy Sheckenhausen|AFTERNOON=Amy Sheckenhausen & Jezz Torrent|EVENING=Amy Sheckenhausen & Pat Flannerdy|NIGHT=Amy Sheckenhausen & Thor
+vcpr	PUBLIC TALK RADIO	Maurice Chavez	PRESSING ISSUES=Maurice Chavez|MORNING=Maurice Chavez|AFTERNOON=Maurice Chavez & Jonathan Freeloader|EVENING=Maurice Chavez & Michelle Montanius|NIGHT=Maurice Chavez
+vrock.adf	80s HARD ROCK / METAL	Lazlow	
+wave.adf	NEW WAVE / SYNTH-POP	Adam First & Trish Camden	
+emotion.adf	POWER BALLADS	Fernando Martinez	
+flash.adf	80s POP / NEW WAVE	Toni	
+wild.adf	OLD SCHOOL HIP-HOP	Mr. Magic	
+fever.adf	DISCO / SOUL / FUNK	Oliver "Ladykiller" Biscuit	
+espant.adf	LATIN JAZZ / MAMBO	Pepe	
+kchat.adf	CELEBRITY TALK RADIO	Amy Sheckenhausen	
+vcpr.adf	PUBLIC TALK RADIO	Maurice Chavez	
+gen1_lcs:head_radio	POP / SOFT ROCK	Michael Hunt	
+gen1_lcs:lips_106	POP	Cliff Lane & Andee	
+gen1_lcs:double_clef_fm	CLASSICAL / OPERA	Sergio Boccino	
+gen1_lcs:k_jah	DANCEHALL / REGGAE	Natalie Walsh Davis	
+gen1_lcs:rise_fm	HOUSE / DANCE	Boy Sanchez	
+msx_98	DRUM & BASS	MC Codebreaker & DJ Timecode	
+flashback_fm	ITALO-DISCO	Reni Wassulmaier	
+the_liberty_jam	EAST COAST HIP-HOP	DJ Clue	
+radio_del_mundo	WORLD / EASTERN	Panja Gavaskar	
+lcfr	TALK RADIO	Lazlow, Nurse Bob & Crow	HEARTLAND=Nurse Bob|ELECTRON=Crow|CHATTERBOX=Lazlow|COQ=Richard Goblin|MORNING=Nurse Bob|AFTERNOON=Lazlow|EVENING=Crow|NIGHT=Richard Goblin
+head.at3	POP / SOFT ROCK	Michael Hunt	
+lips.at3	POP	Cliff Lane & Andee	
+double.at3	CLASSICAL / OPERA	Sergio Boccino	
+kjah.at3	DANCEHALL / REGGAE	Natalie Walsh Davis	
+rise.at3	HOUSE / DANCE	Boy Sanchez	
+msx.at3	DRUM & BASS	MC Codebreaker & DJ Timecode	
+flash.at3	ITALO-DISCO	Reni Wassulmaier	
+lcj.at3	EAST COAST HIP-HOP	DJ Clue	
+mundo.at3	WORLD / EASTERN	Panja Gavaskar	
+lcfr.at3	TALK RADIO	Lazlow, Nurse Bob & Crow	
+gen1_vcs:v_rock	80s HARD ROCK / METAL	Couzin Ed & Lazlow	
+gen1_vcs:wave_103	NEW WAVE / SYNTH-POP	Adam First & Trish Camden	
+gen1_vcs:emotion_98_3	POWER BALLADS	Lionel Makepeace	
+gen1_vcs:flash_fm	80s POP / NEW WAVE	Teri & Toni	
+fresh_105_fm	OLD SCHOOL HIP-HOP	Luke	
+paradise_fm	DISCO / POST-DISCO	Leslie "Big Lez"	
+vcfl	SOUL / R&B	Tina Jane	
+gen1_vcs:radio_espantoso	LATIN JAZZ / SALSA	Hector Hernandez	
+gen1_vcs:vcpr	PUBLIC TALK RADIO	Maurice Chavez	
+vrock.at3	80s HARD ROCK / METAL	Couzin Ed & Lazlow	
+wave_eu.at3	NEW WAVE / SYNTH-POP	Adam First & Trish Camden	
+wave.at3	NEW WAVE / SYNTH-POP	Adam First & Trish Camden	
+emotion.at3	POWER BALLADS	Lionel Makepeace	
+fresh.at3	OLD SCHOOL HIP-HOP	Luke	
+paradise.at3	DISCO / POST-DISCO	Leslie "Big Lez"	
+vcfl.at3	SOUL / R&B	Tina Jane	
+espant.at3	LATIN JAZZ / SALSA	Hector Hernandez	
+vcpr.at3	PUBLIC TALK RADIO	Maurice Chavez	
+head_radio	POP / SOFT ROCK	Michael Hunt	
+lips_106	POP / R&B	Andee	
+double_clef_fm	CLASSICAL OPERA	Morgan Merryweather	
+rise_fm	TRANCE / DANCE	Andre The Accelerator	
+playback_fm	EAST COAST HIP-HOP	Forth Right MC	
+k_rose	COUNTRY	Mary-Beth Maybell	
+krose	COUNTRY	Mary-Beth Maybell	
+k_dst	CLASSIC ROCK	Tommy "The Nightmare" Smith	
+bounce_fm	FUNK / SOUL	The Funktipus	
+sf_ur	HOUSE / ELECTRONIC	Hans Oberlander	
+sfur	HOUSE / ELECTRONIC	Hans Oberlander	
+gen2:radio_los_santos	WEST COAST HIP-HOP	Julio G	
+radio_x	ALTERNATIVE ROCK	Sage	
+csr_103_9	NEW JACK SWING / R&B	Philip "PM" Michaels	
+csr	NEW JACK SWING / R&B	Philip "PM" Michaels	
+gen2:k_jah	DUB / REGGAE	Marshall Peters & Johnny Lawton	
+k_jah_west	DUB / REGGAE	Marshall Peters & Johnny Lawton	
+k_jah	DUB / REGGAE	Horace "The Pacifist" Walsh	
+master_sounds_98_3	RARE GROOVE / FUNK	Johnny "The Love Giant" Parkinson	
+master_sounds	RARE GROOVE / FUNK	Johnny "The Love Giant" Parkinson	
+gen2:wctr	TALK RADIO	Lazlow	AREA 53=Marvin Trill|ENTERTAINING AMERICA=Lazlow|GARDENING=Maurice|I SAY=Peyton & Mary Phillips|LONELY HEARTS=Christy MacDonald|TIGHT END=Derrick Thackery|WILD TRAVELER=James Pedeaston|NEWS=WCTR News|MORNING=Marvin Trill|AFTERNOON=Lazlow|EVENING=Christy MacDonald|NIGHT=James Pedeaston
+wctr	TALK RADIO	Lazlow	AREA 53=Marvin Trill|ENTERTAINING AMERICA=Lazlow|GARDENING=Maurice|I SAY=Peyton & Mary Phillips|LONELY HEARTS=Christy MacDonald|TIGHT END=Derrick Thackery|WILD TRAVELER=James Pedeaston|NEWS=WCTR News|MORNING=Marvin Trill|AFTERNOON=Lazlow|EVENING=Christy MacDonald|NIGHT=James Pedeaston
+ch	EAST COAST HIP-HOP	Forth Right MC	
+co	COUNTRY	Mary-Beth Maybell	
+cr	CLASSIC ROCK	Tommy "The Nightmare" Smith	
+ds	FUNK / SOUL	The Funktipus	
+hc	HOUSE / ELECTRONIC	Hans Oberlander	
+mh	WEST COAST HIP-HOP	Julio G	
+mr	ALTERNATIVE ROCK	Sage	
+nj	NEW JACK SWING / R&B	Philip "PM" Michaels	
+re	DUB / REGGAE	Marshall Peters & Johnny Lawton	
+rg	RARE GROOVE / FUNK	Johnny "The Love Giant" Parkinson	
+tk	TALK RADIO	Lazlow	AREA 53=Marvin Trill|ENTERTAINING AMERICA=Lazlow|GARDENING=Maurice|I SAY=Peyton & Mary Phillips|LONELY HEARTS=Christy MacDonald|TIGHT END=Derrick Thackery|WILD TRAVELER=James Pedeaston|NEWS=WCTR News|MORNING=Marvin Trill|AFTERNOON=Lazlow|EVENING=Christy MacDonald|NIGHT=James Pedeaston
+if99_international_funk	AFROBEAT / FUNK	Femi Kuti	
+if99	AFROBEAT / FUNK	Femi Kuti	
+radio_afro_beat	AFROBEAT / FUNK	Femi Kuti	
+tuff_gong_radio	ROOTS REGGAE / DUB	Carl Bradshaw	
+radio_babylon	ROOTS REGGAE / DUB	Carl Bradshaw	
+the_beat_102_7	HIP-HOP / RAP	Mister Cee & DJ Green Lantern	FLEX=Funkmaster Flex|STATIK=Statik Selektah
+radio_beat_95	HIP-HOP / RAP	Mister Cee & DJ Green Lantern	FLEX=Funkmaster Flex|STATIK=Statik Selektah
+massive_b_soundsystem_96_9	DANCEHALL / REGGAE	Bobby Konders	
+massive_b	DANCEHALL / REGGAE	Bobby Konders	
+radio_bobby_konders	DANCEHALL / REGGAE	Bobby Konders	
+the_journey	AMBIENT / ELECTRONIC	Computer Voice	
+radio_classical_ambient	AMBIENT / ELECTRONIC	Computer Voice	
+electro_choc	ELECTRO / HOUSE	François K	CROOKERS=Crookers
+radio_dance_mix	ELECTRO / HOUSE	François K	CROOKERS=Crookers
+radio_broker	INDIE / DANCE ROCK	Juliette Lewis	
+radio_dance_rock	INDIE / DANCE ROCK	Juliette Lewis	
+fusion_fm	JAZZ FUSION	Roy Ayers	
+radio_fusion_fm	JAZZ FUSION	Roy Ayers	
+liberty_city_hardcore	HARDCORE PUNK / METAL	Jimmy Gestapo	CAVALERA=Max Cavalera|EXTREME METAL=Max Cavalera
+lchc	HARDCORE PUNK / METAL	Jimmy Gestapo	CAVALERA=Max Cavalera|EXTREME METAL=Max Cavalera
+radio_hardcore	HARDCORE PUNK / METAL	Jimmy Gestapo	CAVALERA=Max Cavalera|EXTREME METAL=Max Cavalera
+jnr_jazz_nation_radio_108_5	CLASSIC JAZZ	Roy Haynes	
+jnr	CLASSIC JAZZ	Roy Haynes	
+radio_jazz_nation	CLASSIC JAZZ	Roy Haynes	
+k109_the_studio	DISCO	Karl Lagerfeld	
+radio_k109_the_studio	DISCO	Karl Lagerfeld	
+integrity_2_0	TALK RADIO	Lazlow	JORGE=Lazlow & Jorge
+radio_lazlow	TALK RADIO	Lazlow	JORGE=Lazlow & Jorge
+liberty_rock_radio_97_8	CLASSIC ROCK	Iggy Pop	
+liberty_rock_radio	CLASSIC ROCK	Iggy Pop	
+radio_liberty_rock	CLASSIC ROCK	Iggy Pop	
+classics_104_1	GOLDEN AGE HIP-HOP	DJ Premier	
+radio_ny_classics	GOLDEN AGE HIP-HOP	DJ Premier	
+public_liberty_radio	TALK RADIO	Ryan McFallon	PACEMAKER=Ryan McFallon|INTELLIGENT AGENDA=Mike Riley|SEANCE=Beatrix Fontaine|SÉANCE=Beatrix Fontaine|MORNING=Ryan McFallon|AFTERNOON=Mike Riley|EVENING=Beatrix Fontaine|NIGHT=Beatrix Fontaine
+plr	TALK RADIO	Ryan McFallon	PACEMAKER=Ryan McFallon|INTELLIGENT AGENDA=Mike Riley|SEANCE=Beatrix Fontaine|SÉANCE=Beatrix Fontaine|MORNING=Ryan McFallon|AFTERNOON=Mike Riley|EVENING=Beatrix Fontaine|NIGHT=Beatrix Fontaine
+radio_plr	TALK RADIO	Ryan McFallon	PACEMAKER=Ryan McFallon|INTELLIGENT AGENDA=Mike Riley|SEANCE=Beatrix Fontaine|SÉANCE=Beatrix Fontaine|MORNING=Ryan McFallon|AFTERNOON=Mike Riley|EVENING=Beatrix Fontaine|NIGHT=Beatrix Fontaine
+san_juan_sounds	LATIN / REGGAETON	Daddy Yankee	HENRY SANTOS=Henry Santos Jeter
+radio_san_juan_sounds	LATIN / REGGAETON	Daddy Yankee	HENRY SANTOS=Henry Santos Jeter
+the_vibe_98_8	SOUL / R&B	Vaughn Harper	
+radio_the_vibe	SOUL / R&B	Vaughn Harper	
+vladivostok_fm	EASTERN EUROPEAN / DANCE	Ruslana	OAKENFOLD=Paul Oakenfold|CLUB MIX=Paul Oakenfold
+radio_vladivostok	EASTERN EUROPEAN / DANCE	Ruslana	OAKENFOLD=Paul Oakenfold|CLUB MIX=Paul Oakenfold
+wktt_talk_radio	CONSERVATIVE TALK	Richard Bastion	JUST OR UNJUST=Judge Grady|FIZZ=Jane Labrador & Marcel|RICHARD BASTION=Richard Bastion|MARTIN SERIOUS=Martin Serious|CONSPIRE=John Smith|MORNING=Richard Bastion|AFTERNOON=Judge Grady|EVENING=Martin Serious|NIGHT=John Smith
+wktt	CONSERVATIVE TALK	Richard Bastion	JUST OR UNJUST=Judge Grady|FIZZ=Jane Labrador & Marcel|RICHARD BASTION=Richard Bastion|MARTIN SERIOUS=Martin Serious|CONSPIRE=John Smith|MORNING=Richard Bastion|AFTERNOON=Judge Grady|EVENING=Martin Serious|NIGHT=John Smith
+radio_wktt	CONSERVATIVE TALK	Richard Bastion	JUST OR UNJUST=Judge Grady|FIZZ=Jane Labrador & Marcel|RICHARD BASTION=Richard Bastion|MARTIN SERIOUS=Martin Serious|CONSPIRE=John Smith|MORNING=Richard Bastion|AFTERNOON=Judge Grady|EVENING=Martin Serious|NIGHT=John Smith
+vice_city_fm	80s POP / SYNTH	Fernando Martinez	
+radio_vcfm	80s POP / SYNTH	Fernando Martinez	
+radio_vice	80s POP / SYNTH	Fernando Martinez	
+ramjam_fm	REGGAE / DANCEHALL	David Rodigan	
+radio_ramjamfm	REGGAE / DANCEHALL	David Rodigan	
+radio_ramjam	REGGAE / DANCEHALL	David Rodigan	
+self_actualization_fm	NEW AGE / AMBIENT	Audrey	
+radio_meditation	NEW AGE / AMBIENT	Audrey	
+radio_self	NEW AGE / AMBIENT	Audrey	
+los_santos_rock_radio	CLASSIC ROCK	Kenny Loggins	
+radio_01_class_rock	CLASSIC ROCK	Kenny Loggins	
+non_stop_pop_fm	POP / DANCE-POP	Cara Delevingne	
+radio_02_pop	POP / DANCE-POP	Cara Delevingne	
+gen3_rpf7:radio_los_santos	HIP-HOP / RAP	Big Boy	
+radio_los_santos	HIP-HOP / RAP	Big Boy	
+radio_03_hiphop_new	HIP-HOP / RAP	Big Boy	
+channel_x	PUNK ROCK	Keith Morris	
+radio_04_punk	PUNK ROCK	Keith Morris	
+west_coast_talk_radio	TALK RADIO	Lazlow & Dr. Ray De Angelo Harris	CHAKRA=Dr. Ray De Angelo Harris|CHATTERSPHERE=Lazlow & Michele Makes|FERNANDO=Fernando Martinez|MORNING=Dr. Ray De Angelo Harris|AFTERNOON=Lazlow & Michele Makes|EVENING=Fernando Martinez|NIGHT=Dr. Ray De Angelo Harris
+radio_05_talk_01	TALK RADIO	Lazlow & Dr. Ray De Angelo Harris	CHAKRA=Dr. Ray De Angelo Harris|CHATTERSPHERE=Lazlow & Michele Makes|FERNANDO=Fernando Martinez|MORNING=Dr. Ray De Angelo Harris|AFTERNOON=Lazlow & Michele Makes|EVENING=Fernando Martinez|NIGHT=Dr. Ray De Angelo Harris
+rebel_radio	OUTLAW COUNTRY	Jesco White	
+radio_06_country	OUTLAW COUNTRY	Jesco White	
+soulwax_fm	ELECTRO / TECHNO	Soulwax	
+radio_07_dance_01	ELECTRO / TECHNO	Soulwax	
+east_los_fm	MEXICAN ELECTRONICA	Don Cheto & Camilo Lara	
+radio_08_mexican	MEXICAN ELECTRONICA	Don Cheto & Camilo Lara	
+west_coast_classics	90s WEST COAST HIP-HOP	DJ Pooh	
+radio_09_hiphop_old	90s WEST COAST HIP-HOP	DJ Pooh	
+blaine_county_radio	TALK RADIO	Duane Earl	COMMUNITY HOUR=Ronald Jakowski|BEYOND INSEMINATION=Duane Earl|BLESS YOUR HEART=Bobby June|MORNING=Duane Earl|AFTERNOON=Ronald Jakowski|EVENING=Bobby June|NIGHT=Ronald Jakowski
+bcr	TALK RADIO	Duane Earl	COMMUNITY HOUR=Ronald Jakowski|BEYOND INSEMINATION=Duane Earl|BLESS YOUR HEART=Bobby June|MORNING=Duane Earl|AFTERNOON=Ronald Jakowski|EVENING=Bobby June|NIGHT=Ronald Jakowski
+radio_11_talk_02	TALK RADIO	Duane Earl	COMMUNITY HOUR=Ronald Jakowski|BEYOND INSEMINATION=Duane Earl|BLESS YOUR HEART=Bobby June|MORNING=Duane Earl|AFTERNOON=Ronald Jakowski|EVENING=Bobby June|NIGHT=Ronald Jakowski
+blue_ark	REGGAE / DANCEHALL	Lee "Scratch" Perry	
+the_blue_ark	REGGAE / DANCEHALL	Lee "Scratch" Perry	
+radio_12_reggae	REGGAE / DANCEHALL	Lee "Scratch" Perry	
+worldwide_fm	ECLECTIC / JAZZ / BEATS	Gilles Peterson	
+radio_13_jazz	ECLECTIC / JAZZ / BEATS	Gilles Peterson	
+flylo_fm	ELECTRONIC / IDM / HIP-HOP	Flying Lotus	
+radio_14_dance_02	ELECTRONIC / IDM / HIP-HOP	Flying Lotus	
+the_lowdown_91_1	CLASSIC SOUL / MOTOWN	Pam Grier	
+radio_15_motown	CLASSIC SOUL / MOTOWN	Pam Grier	
+radio_mirror_park	INDIE / SYNTH-POP	Twin Shadow	
+radio_16_silverlake	INDIE / SYNTH-POP	Twin Shadow	
+space_103_2	FUNK / BOOGIE	Bootsy Collins	
+radio_17_funk	FUNK / BOOGIE	Bootsy Collins	
+vinewood_boulevard_radio	GARAGE / NOISE ROCK	Nate Williams & Stephen Pope	
+radio_18_90s_rock	GARAGE / NOISE ROCK	Nate Williams & Stephen Pope	
+the_lab	HIP-HOP / ELECTRONIC	The Alchemist & Oh No	
+radio_20_thelab	HIP-HOP / ELECTRONIC	The Alchemist & Oh No	
+blonded_los_santos_97_8_fm	R&B / EXPERIMENTAL	Frank Ocean	
+blonded_los_santos	R&B / EXPERIMENTAL	Frank Ocean	
+radio_21_dlc_xm17	R&B / EXPERIMENTAL	Frank Ocean	
+los_santos_underground_radio	TECHNO / HOUSE	Solomun	SOLOMUN=Solomun|TALE=Tale Of Us|DIXON=Dixon|MADONNA=The Black Madonna|MORNING=Dixon|AFTERNOON=Solomun|EVENING=Tale Of Us|NIGHT=The Black Madonna
+lsur	TECHNO / HOUSE	Solomun	SOLOMUN=Solomun|TALE=Tale Of Us|DIXON=Dixon|MADONNA=The Black Madonna|MORNING=Dixon|AFTERNOON=Solomun|EVENING=Tale Of Us|NIGHT=The Black Madonna
+radio_22_dlc_battle_mix1_radio	TECHNO / HOUSE	Solomun	SOLOMUN=Solomun|TALE=Tale Of Us|DIXON=Dixon|MADONNA=The Black Madonna|MORNING=Dixon|AFTERNOON=Solomun|EVENING=Tale Of Us|NIGHT=The Black Madonna
+ifruit_radio	HIP-HOP / UK RAP	Danny Brown & Skepta	
+radio_23_dlc_xm19_radio	HIP-HOP / UK RAP	Danny Brown & Skepta	
+still_slipping_los_santos	UK CLUB / ELECTRONIC	Joy Orbison	
+radio_27_dlc_prhei4	UK CLUB / ELECTRONIC	Joy Orbison	
+kult_fm_99_1	POST-PUNK / INDIE	Julian Casablancas	
+kult_fm	POST-PUNK / INDIE	Julian Casablancas	
+radio_34_dlc_hei4_kult	POST-PUNK / INDIE	Julian Casablancas	
+music_locker_radio	HOUSE / DISCO / TECHNO	Moodymann	KEINEMUSIK=Keinemusik|MOODYMANN=Moodymann|PALMS=Palms Trax|MORNING=Keinemusik|AFTERNOON=Palms Trax|EVENING=Moodymann|NIGHT=Keinemusik
+radio_35_dlc_hei4_mlr	HOUSE / DISCO / TECHNO	Moodymann	KEINEMUSIK=Keinemusik|MOODYMANN=Moodymann|PALMS=Palms Trax|MORNING=Keinemusik|AFTERNOON=Palms Trax|EVENING=Moodymann|NIGHT=Keinemusik
+media_player	CUSTOM MIXES	Various Artists	
+radio_36_audioplayer	CUSTOM MIXES	Various Artists	
+motomami_los_santos	LATIN POP / EXPERIMENTAL	ROSALÍA & Arca	
+radio_37_motomami	LATIN POP / EXPERIMENTAL	ROSALÍA & Arca	
