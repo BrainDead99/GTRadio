@@ -4,8 +4,10 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.view.View
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -18,6 +20,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.lifecycleScope
+import androidx.preference.ListPreference
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
 import androidx.preference.PreferenceManager
@@ -30,6 +33,8 @@ import com.sc.gtradio.media.rpf7.Rpf7MetadataRepository
 import com.sc.gtradio.media.rpf7.ImportResult
 import com.sc.gtradio.media.artwork.AlbumArtDownloader
 import com.sc.gtradio.media.gen2.Gen2MetadataRepository
+import com.sc.gtradio.skins.BuiltInSkin
+import com.sc.gtradio.skins.SkinStyleTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -37,11 +42,28 @@ import java.util.Locale
 
 class SettingsActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        val skinTokens = SkinStyleTokens.fromPrefsOrNull(this)
+        if (skinTokens != null) {
+            setTheme(skinTokens.settingsThemeOverlayRes)
+        }
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         setContentView(R.layout.settings_activity)
 
-        ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.settings)) { v, insets ->
+        val settingsRoot = findViewById<View>(R.id.settings)
+        if (skinTokens != null) {
+            window.decorView.setBackgroundColor(skinTokens.windowBg)
+            settingsRoot.setBackgroundColor(skinTokens.windowBg)
+            @Suppress("DEPRECATION")
+            window.statusBarColor = skinTokens.statusBarColor
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = skinTokens.navBarColor
+            val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+            insetsController.isAppearanceLightStatusBars = skinTokens.lightStatusBar
+            supportActionBar?.setBackgroundDrawable(ColorDrawable(skinTokens.toolbarBg))
+        }
+
+        ViewCompat.setOnApplyWindowInsetsListener(settingsRoot) { v, insets ->
             val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             v.updatePadding(top = systemBars.top, bottom = systemBars.bottom)
             insets
@@ -222,6 +244,18 @@ class SettingsActivity : AppCompatActivity() {
 
         override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
             setPreferencesFromResource(R.xml.root_preferences, rootKey)
+
+            val builtInSkinPref = findPreference<ListPreference>(BuiltInSkin.PREF_KEY)
+            builtInSkinPref?.let { pref ->
+                pref.summaryProvider = Preference.SummaryProvider<ListPreference> { listPref ->
+                    val label = listPref.entry ?: BuiltInSkin.CLASSIC.displayName
+                    "$label — Matching Dynamic Themes automatically override the built-in skin on the Radio screen when Dynamic Theme is enabled."
+                }
+                pref.setOnPreferenceChangeListener { _, _ ->
+                    view?.post { activity?.recreate() }
+                    true
+                }
+            }
 
             val pathPref = findPreference<Preference>(getString(R.string.radio_folders_uri_key))
             pathPref?.setOnPreferenceClickListener {

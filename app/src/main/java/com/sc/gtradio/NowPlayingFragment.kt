@@ -1,15 +1,18 @@
 package com.sc.gtradio
 
+import android.content.res.ColorStateList
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.core.widget.ImageViewCompat
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.Observer
 import androidx.media3.common.MediaMetadata
 import com.sc.gtradio.databinding.FragmentNowplayingBinding
 import com.sc.gtradio.media.*
 import com.sc.gtradio.media.core.TracklistContract
+import com.sc.gtradio.skins.SkinStyleTokens
 import com.sc.gtradio.utils.InjectorUtils
 
 class NowPlayingFragment : Fragment() {
@@ -66,10 +69,12 @@ class NowPlayingFragment : Fragment() {
 
         binding.stationTitle.text = getString(R.string.nothing_playing)
         binding.stationAlbum.visibility = View.GONE
+        applySkinTokens()
     }
 
     override fun onResume() {
         super.onResume()
+        applySkinTokens()
         val conn = musicServiceConnection
         if (conn != null && _binding != null) {
             val state = conn.playbackState.value ?: EMPTY_PLAYBACK_STATE
@@ -77,6 +82,20 @@ class NowPlayingFragment : Fragment() {
             playbackState = state
             updateState(state, meta)
         }
+    }
+
+    private fun applySkinTokens() {
+        val ctx = context ?: return
+        val b = _binding ?: return
+        val tokens = SkinStyleTokens.fromPrefsOrNull(ctx) ?: return
+
+        b.nowPlayingRoot.setBackgroundColor(tokens.miniBarSurface)
+        b.topDivider.setBackgroundColor(tokens.dividerColor)
+        b.stationTitle.setTextColor(tokens.textPrimary)
+        b.stationAlbum.setTextColor(tokens.textSecondary)
+        ImageViewCompat.setImageTintList(b.previousButton, ColorStateList.valueOf(tokens.iconTint))
+        ImageViewCompat.setImageTintList(b.playStopButton, ColorStateList.valueOf(tokens.accentColor))
+        ImageViewCompat.setImageTintList(b.nextButton, ColorStateList.valueOf(tokens.iconTint))
     }
 
     override fun onDestroyView() {

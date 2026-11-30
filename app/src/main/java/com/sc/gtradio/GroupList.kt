@@ -3,6 +3,7 @@ package com.sc.gtradio
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.res.ColorStateList
 import android.net.Uri
 import android.os.Bundle
 import android.view.LayoutInflater
@@ -17,17 +18,20 @@ import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.card.MaterialCardView
 import com.sc.gtradio.common.DynamicThemeManager
 import com.sc.gtradio.common.GTRadioLogger
 import com.sc.gtradio.databinding.FragmentGrouplistBinding
 import com.sc.gtradio.databinding.FragmentStationgroupitemBinding
 import com.sc.gtradio.media.MusicServiceConnection
 import com.sc.gtradio.media.SubscriptionCallback
+import com.sc.gtradio.skins.SkinStyleTokens
 import com.sc.gtradio.utils.InjectorUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 class GroupList : Fragment() {
     private var _binding: FragmentGrouplistBinding? = null
@@ -159,6 +163,7 @@ class GroupList : Fragment() {
         }
         binding.stationList.layoutManager = LinearLayoutManager(context)
         binding.stationList.adapter = listAdapter
+        applySkinTokens()
         updateLibrarySelectedComponents()
     }
 
@@ -170,7 +175,24 @@ class GroupList : Fragment() {
 
     override fun onResume() {
         super.onResume()
+        applySkinTokens()
         updateLibrarySelectedComponents()
+    }
+
+    private fun applySkinTokens() {
+        val ctx = context ?: return
+        val b = _binding ?: return
+        val tokens = SkinStyleTokens.fromPrefsOrNull(ctx)
+        listAdapter.updateSkinTokens(tokens)
+        if (tokens == null) return
+
+        b.root.setBackgroundColor(tokens.windowBg)
+        b.textviewNofolder.setTextColor(tokens.textPrimary)
+        b.textviewDisclaimer.setTextColor(tokens.textSecondary)
+        b.textviewNogroups.setTextColor(tokens.textSecondary)
+        b.buttonSelect.backgroundTintList = ColorStateList.valueOf(tokens.accentColor)
+        b.buttonSelect.setTextColor(tokens.windowBg)
+        b.groupLoadingProgress.indeterminateTintList = ColorStateList.valueOf(tokens.accentColor)
     }
 
     override fun onStop() {
@@ -222,6 +244,15 @@ class StationGroupMediaItemListAdapter(
     private val itemClickedListener: (MediaItem) -> Unit
 ) : ListAdapter<MediaItem, StationGroupViewHolder>(MediaItemDiffCallback) {
 
+    private var skinTokens: SkinStyleTokens? = null
+
+    fun updateSkinTokens(tokens: SkinStyleTokens?) {
+        if (skinTokens != tokens) {
+            skinTokens = tokens
+            notifyDataSetChanged()
+        }
+    }
+
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): StationGroupViewHolder {
         val inflater = LayoutInflater.from(parent.context)
         val binding = FragmentStationgroupitemBinding.inflate(inflater, parent, false)
@@ -233,6 +264,7 @@ class StationGroupMediaItemListAdapter(
         if (payloads.isEmpty()) {
             holder.item = mediaItem
             holder.titleView.text = mediaItem.mediaMetadata.title
+            holder.applySkinTokens(skinTokens)
             val artUri = mediaItem.mediaMetadata.artworkUri
             holder.groupArt.tag = artUri
             val cachedBmp = artUri?.let { DynamicThemeManager.getCachedBitmap(it, 512) }
@@ -267,11 +299,22 @@ class StationGroupViewHolder(
     itemClickedListener: (MediaItem) -> Unit
 ) : RecyclerView.ViewHolder(binding.root) {
 
+    private val cardView: MaterialCardView = binding.root
     val titleView: TextView = binding.groupTitle
     val groupArt: ImageView = binding.groupArt
     var item: MediaItem? = null
 
     init {
         binding.root.setOnClickListener { item?.let { itemClickedListener(it) } }
+    }
+
+    fun applySkinTokens(tokens: SkinStyleTokens?) {
+        if (tokens == null) return
+        val density = cardView.resources.displayMetrics.density
+        cardView.setCardBackgroundColor(tokens.cardSurface)
+        cardView.strokeColor = tokens.cardStroke
+        cardView.strokeWidth = (tokens.cardStrokeWidthDp * density).roundToInt()
+        cardView.radius = tokens.cardCornerRadiusDp * density
+        titleView.setTextColor(tokens.textPrimary)
     }
 }

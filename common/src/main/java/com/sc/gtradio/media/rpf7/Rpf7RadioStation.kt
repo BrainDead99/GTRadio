@@ -224,6 +224,7 @@ data class Rpf7ClipRef(
     private var isPrefetching = false
     private val activePinnedCounts = ConcurrentHashMap<String, AtomicInteger>()
     private val pendingBreakClips = ArrayList<StandaloneBreakClip<Rpf7ClipRef>>()
+    private val stagedBreakSegmentTypes = ArrayList<RadioSegmentType>()
     private var activeBreakStagingJob: Job? = null
     @Volatile private var isOutroOverlaySpeaking: Boolean = false
     @Volatile private var seamlessPrepareActive: Boolean = false
@@ -606,9 +607,20 @@ data class Rpf7ClipRef(
 
     private var isStationActive = false
 
+    private fun emitBroadcastTelemetry(segmentType: RadioSegmentType) {
+        RadioTelemetryBridge.updateBroadcastState(
+            era = SeriesEra.GEN3_RPF7,
+            segmentType = segmentType,
+            cueType = null,
+            isTalkStation = director.config.isTalkRadio,
+            activeStationId = mediaId
+        )
+    }
+
     private fun updateMetadataForWindowIndex(winIdx: Int, expectedGen: Int = playGeneration.get()) {
         if (lastSegment == RadioSegmentType.Song && currentSongItem != null) {
             val isIntro = winIdx < introItemCount
+            emitBroadcastTelemetry(if (isIntro) RadioSegmentType.DJChatter else RadioSegmentType.Song)
             if (isIntro) {
                 stopMixPoller(clearMarkers = false)
                 setStationOnlyMetadata()
@@ -621,6 +633,9 @@ data class Rpf7ClipRef(
                 }
             }
         } else {
+            val effectiveSeg = stagedBreakSegmentTypes.getOrNull(winIdx) ?: lastSegment
+            lastSegment = effectiveSeg
+            emitBroadcastTelemetry(effectiveSeg)
             stopMixPoller(clearMarkers = true)
             setStationOnlyMetadata()
         }
@@ -805,8 +820,14 @@ data class Rpf7ClipRef(
         introItemCount = prewarmed.introItemCount
         pendingBreakClips.clear()
         pendingBreakClips.addAll(prewarmed.pendingBreakClips)
+        stagedBreakSegmentTypes.clear()
+        if (prewarmed.segmentType != RadioSegmentType.Song) {
+            stagedBreakSegmentTypes.add(prewarmed.segmentType)
+        }
         plannedOverlayCue = null
         plannedPreRollCue = null
+        RadioTelemetryBridge.updatePlannedWeather(null)
+        emitBroadcastTelemetry(prewarmed.segmentType)
 
         if (prewarmed.isContinuousMix) {
             if (prewarmed.markContinuousMixStarted) {
@@ -2000,6 +2021,11 @@ data class Rpf7ClipRef(
                     lastSegment = prefetched.segmentType
                     pendingBreakClips.clear()
                     prefetched.pendingBreakClips?.let { pendingBreakClips.addAll(it) }
+                    stagedBreakSegmentTypes.clear()
+                    if (prefetched.segmentType != RadioSegmentType.Song) {
+                        stagedBreakSegmentTypes.add(prefetched.segmentType)
+                    }
+                    RadioTelemetryBridge.updatePlannedWeather(null)
                     plannedOverlayCue = prefetched.plannedOverlayCue
                     plannedPreRollCue = prefetched.plannedPreRollCue
                     introItemCount = if (prefetched.plannedOverlayCue != null || prefetched.plannedPreRollCue != null) 0 else if (currentSegmentUris.size > 1 && lastSegment == RadioSegmentType.Song) 1 else 0
@@ -2098,6 +2124,8 @@ data class Rpf7ClipRef(
                     lastSegment = RadioSegmentType.Song
                     introItemCount = built.introCount
                     pendingBreakClips.clear()
+                    stagedBreakSegmentTypes.clear()
+                    RadioTelemetryBridge.updatePlannedWeather(null)
                     plannedOverlayCue = null
                     plannedPreRollCue = null
                     return resolveLandedWindowPlayback(built.uris, landedSeekMs, built.preRollCue, built.overlayCue)
@@ -2131,6 +2159,9 @@ data class Rpf7ClipRef(
                             if (landedIdx + 1 < standalone.size) {
                                 pendingBreakClips.addAll(standalone.subList(landedIdx + 1, standalone.size))
                             }
+                            stagedBreakSegmentTypes.clear()
+                            stagedBreakSegmentTypes.add(landedClip.segmentType)
+                            RadioTelemetryBridge.updatePlannedWeather(null)
                             plannedOverlayCue = null
                             plannedPreRollCue = null
                             val durMs = getFileDurationMs(u)
@@ -2148,6 +2179,9 @@ data class Rpf7ClipRef(
                             introItemCount = 0
                             pendingBreakClips.clear()
                             pendingBreakClips.addAll(standalone)
+                            stagedBreakSegmentTypes.clear()
+                            stagedBreakSegmentTypes.add(firstClip.segmentType)
+                            RadioTelemetryBridge.updatePlannedWeather(null)
                             plannedOverlayCue = null
                             plannedPreRollCue = null
                             return PreparedPlayback(listOf(u), 0, 0L, getFileDurationMs(u), null, null)
@@ -2169,6 +2203,9 @@ data class Rpf7ClipRef(
                         lastSegment = event.segmentType
                         introItemCount = 0
                         pendingBreakClips.clear()
+                        stagedBreakSegmentTypes.clear()
+                        stagedBreakSegmentTypes.add(event.segmentType)
+                        RadioTelemetryBridge.updatePlannedWeather(null)
                         plannedOverlayCue = null
                         plannedPreRollCue = null
                         val durMs = getFileDurationMs(u)
@@ -2241,6 +2278,11 @@ data class Rpf7ClipRef(
             lastSegment = prefetched.segmentType
             pendingBreakClips.clear()
             prefetched.pendingBreakClips?.let { pendingBreakClips.addAll(it) }
+            stagedBreakSegmentTypes.clear()
+            if (prefetched.segmentType != RadioSegmentType.Song) {
+                stagedBreakSegmentTypes.add(prefetched.segmentType)
+            }
+            RadioTelemetryBridge.updatePlannedWeather(null)
             plannedOverlayCue = prefetched.plannedOverlayCue
             plannedPreRollCue = prefetched.plannedPreRollCue
             introItemCount = if (prefetched.plannedOverlayCue != null || prefetched.plannedPreRollCue != null) 0 else if (currentSegmentUris.size > 1 && lastSegment == RadioSegmentType.Song) 1 else 0
@@ -2284,6 +2326,8 @@ data class Rpf7ClipRef(
                 currentSongItem = item
                 lastSegment = RadioSegmentType.Song
                 pendingBreakClips.clear()
+                stagedBreakSegmentTypes.clear()
+                RadioTelemetryBridge.updatePlannedWeather(null)
             }
             is Gen3BroadcastEvent.BreakBlockEvent -> {
                 if (emitMetadata) setStationOnlyMetadata()
@@ -2305,6 +2349,9 @@ data class Rpf7ClipRef(
                     lastSegment = RadioSegmentType.Commercial
                     pendingBreakClips.clear()
                 }
+                stagedBreakSegmentTypes.clear()
+                stagedBreakSegmentTypes.add(lastSegment)
+                RadioTelemetryBridge.updatePlannedWeather(null)
                 currentSongItem = null
                 introItemCount = 0
             }
@@ -2319,6 +2366,9 @@ data class Rpf7ClipRef(
                 currentSongItem = null
                 lastSegment = event.segmentType
                 pendingBreakClips.clear()
+                stagedBreakSegmentTypes.clear()
+                stagedBreakSegmentTypes.add(event.segmentType)
+                RadioTelemetryBridge.updatePlannedWeather(null)
                 introItemCount = 0
             }
         }
@@ -2366,6 +2416,8 @@ data class Rpf7ClipRef(
         lastSegment = RadioSegmentType.Song
         currentSegmentUris = listOf(mainUri)
         pendingBreakClips.clear()
+        stagedBreakSegmentTypes.clear()
+        RadioTelemetryBridge.updatePlannedWeather(null)
         savedMixAbsMs = 0L
         continuousMixItem = item
     }
@@ -2802,6 +2854,7 @@ data class Rpf7ClipRef(
                 pinAudioUri(uri)
                 withContext(Dispatchers.Main.immediate) {
                     if (_playing && playGeneration.get() == expectedGen) {
+                        stagedBreakSegmentTypes.add(nextClip.segmentType)
                         player.exoPlayer.addMediaItem(MediaItem.fromUri(uri))
                         GTRadioLogger.logVerbose("DIRECTOR") {
                             "Rpf7[$stationTitle]: Staged queued break clip '${nextClip.clip.trackKey}' (${nextClip.role})"
@@ -2840,6 +2893,8 @@ data class Rpf7ClipRef(
                         if (_playing && playGeneration.get() == expectedGen) {
                             currentSegmentUris = listOf(uri)
                             lastSegment = nextClip.segmentType
+                            stagedBreakSegmentTypes.clear()
+                            stagedBreakSegmentTypes.add(nextClip.segmentType)
                             executeStartPlayback(listOf(uri), 0, 0L, expectedGen, getFileDurationMs(uri))
                         }
                     }

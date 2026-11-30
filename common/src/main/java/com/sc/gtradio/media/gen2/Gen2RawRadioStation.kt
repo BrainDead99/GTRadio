@@ -167,6 +167,8 @@ import java.util.*
     private var lastDjSubCategory = -1
     private var activeTodBucket: TimeOfDayBucket? = null
     private var activeListener: Player.Listener? = null
+    private var pendingPlannedWeather: WeatherState? = null
+    private var lastPickedIsWeather: Boolean = false
 
     // Real-time radio state tracking
     private var currentSegmentUris: List<Uri> = emptyList()
@@ -303,6 +305,24 @@ import java.util.*
     private var isStationActive = false
 
     private fun updateMetadataForWindowIndex(winIdx: Int) {
+        val isMainSongWindow = lastSegment == RadioSegmentType.Song &&
+            currentSongGroup != null &&
+            winIdx in currentSongWindowIndices &&
+            (currentSongMainUri == null || currentSegmentUris.getOrNull(winIdx) == currentSongMainUri)
+        val effectiveSeg = if (lastSegment == RadioSegmentType.Song && currentSongGroup != null) {
+            if (isMainSongWindow) RadioSegmentType.Song else RadioSegmentType.DJChatter
+        } else {
+            lastSegment
+        }
+        RadioTelemetryBridge.updatePlannedWeather(if (effectiveSeg == RadioSegmentType.WeatherReport) pendingPlannedWeather else null)
+        RadioTelemetryBridge.updateBroadcastState(
+            era = SeriesEra.GEN2,
+            segmentType = effectiveSeg,
+            cueType = null,
+            isTalkStation = isWctr,
+            activeStationId = mediaId
+        )
+
         if (lastSegment == RadioSegmentType.Song && currentSongGroup != null) {
             if (winIdx in currentSongWindowIndices) {
                 applySongMetadata(currentSongGroup!!)
@@ -366,11 +386,15 @@ import java.util.*
             WeatherState.STORM -> weatherStormQueue
             else -> weatherSunQueue
         }
-        return if (chosenQueue.isNotEmpty()) {
+        val picked = if (chosenQueue.isNotEmpty()) {
             chosenQueue.next()
         } else if (weatherQueue.isNotEmpty()) {
             weatherQueue.next()
         } else null
+        if (picked != null) {
+            pendingPlannedWeather = targetWeather
+        }
+        return picked
     }
 
     private fun pickNextDjTrack(): Int? {
@@ -406,11 +430,21 @@ import java.util.*
         }
         lastDjSubCategory = chosenCat
 
+        lastPickedIsWeather = false
         return when (chosenCat) {
             0 -> djTalkQueue.next()
             1 -> callerStoryQueue.next()
             2 -> timeOfDayQueue.next()
-            3 -> pickNextWeatherTrack() ?: djTalkQueue.next()
+            3 -> {
+                val w = pickNextWeatherTrack()
+                if (w != null) {
+                    lastPickedIsWeather = true
+                    w
+                } else {
+                    pendingPlannedWeather = null
+                    djTalkQueue.next()
+                }
+            }
             else -> djTalkQueue.next()
         }
     }
@@ -638,7 +672,7 @@ import java.util.*
                         if (prepareDjSegment()) return
                     } else if (prepareSongSegment(true)) return
                 }
-                RadioSegmentType.DJChatter -> {
+                RadioSegmentType.DJChatter, RadioSegmentType.WeatherReport -> {
                     // After DJ/Caller/Story/Weather: if we only did 1 interlude, 25% chance for a quick Station ID before the song
                     val adThreshold = rng.nextInt(3) + 2 // 2 to 4 songs
                     if (adsEnabled && advertQueue.isNotEmpty() && songsSinceLastBreak >= adThreshold && interludeChainCount < 2) {
@@ -681,6 +715,7 @@ import java.util.*
 
     private fun prepareAnnouncerSegment(): Boolean {
         lastSegment = RadioSegmentType.Announcer
+        pendingPlannedWeather = null
         if (announcerQueue.isEmpty()) return false
         val tr = announcerQueue.next()
         val uri = stationArchive.materializeTrackUri(tr) ?: return false
@@ -694,8 +729,9 @@ import java.util.*
     }
 
     private fun prepareDjSegment(): Boolean {
-        lastSegment = RadioSegmentType.DJChatter
+        pendingPlannedWeather = null
         val tr = pickNextDjTrack() ?: return false
+        lastSegment = if (lastPickedIsWeather) RadioSegmentType.WeatherReport else RadioSegmentType.DJChatter
         val uri = stationArchive.materializeTrackUri(tr) ?: return false
         consecutiveSongs = 0
         interludeChainCount += 1
@@ -708,6 +744,7 @@ import java.util.*
 
     private fun prepareAdvertSegment(): Boolean {
         lastSegment = RadioSegmentType.Commercial
+        pendingPlannedWeather = null
         songsSinceLastBreak = 0
         if (!adsEnabled || advertsArchive == null || advertQueue.isEmpty()) return false
         val tr1 = advertQueue.next()
@@ -733,6 +770,7 @@ import java.util.*
         consecutiveSongs += 1
         interludeChainCount = 0
         lastSegment = RadioSegmentType.Song
+        pendingPlannedWeather = null
         if (songQueue.isEmpty()) return false
         val song = songQueue.next()
         val mainUri = stationArchive.materializeTrackUri(song.midTrack) ?: return false

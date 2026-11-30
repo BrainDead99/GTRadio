@@ -16,6 +16,7 @@ import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ShuffleOrder
 import com.sc.gtradio.media.core.DjVoiceOverlayPlayer
+import com.sc.gtradio.media.core.RadioTelemetryBridge
 import kotlinx.coroutines.*
 import java.util.concurrent.CopyOnWriteArraySet
 
@@ -277,6 +278,7 @@ class GTRadioPlayer(val exoPlayer: ExoPlayer) : ForwardingPlayer(exoPlayer) {
         duckRampJob?.cancel()
         val startGain = musicDuckGain
         val target = targetGain.coerceIn(0f, 1f)
+        RadioTelemetryBridge.updateDjDucking(target < 0.99f || djVoiceOverlayPlayer?.isPlaying == true)
         if (rampMs <= 0L || startGain == target) {
             musicDuckGain = target
             applyEffectiveVolume()
@@ -293,6 +295,7 @@ class GTRadioPlayer(val exoPlayer: ExoPlayer) : ForwardingPlayer(exoPlayer) {
             }
             musicDuckGain = target
             applyEffectiveVolume()
+            RadioTelemetryBridge.updateDjDucking(target < 0.99f || djVoiceOverlayPlayer?.isPlaying == true)
         }
     }
 
@@ -301,6 +304,7 @@ class GTRadioPlayer(val exoPlayer: ExoPlayer) : ForwardingPlayer(exoPlayer) {
         duckRampJob = null
         musicDuckGain = 1.0f
         applyEffectiveVolume()
+        RadioTelemetryBridge.updateDjDucking(djVoiceOverlayPlayer?.isPlaying == true)
     }
 
     suspend fun fadeSwitchGain(targetGain: Float, durationMs: Long) {

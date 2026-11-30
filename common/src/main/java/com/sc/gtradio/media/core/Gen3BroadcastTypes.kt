@@ -1,5 +1,7 @@
 package com.sc.gtradio.media.core
 
+import com.sc.gtradio.media.WeatherState
+
 enum class Gen3DirectorPhase {
     MUSIC_SWEEP,
     BREAK_BLOCK,
@@ -31,7 +33,8 @@ sealed class Gen3BroadcastEvent<out Song, out Clip> {
     data class BreakBlockEvent<Clip>(
         val outroDryLeadIn: Clip? = null,
         val outroLeadInRole: String? = null,
-        val standaloneClips: List<StandaloneBreakClip<Clip>>
+        val standaloneClips: List<StandaloneBreakClip<Clip>>,
+        val plannedWeatherState: WeatherState? = null
     ) : Gen3BroadcastEvent<Nothing, Clip>()
 
     data class InterludeEvent<Clip>(

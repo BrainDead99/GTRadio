@@ -112,6 +112,20 @@ class Gen1RawRadioStation(
         }
     }
 
+    private val isTalkStationFlag: Boolean = stationInfo?.genre?.contains("talk", ignoreCase = true) == true
+
+    private fun emitGen1Telemetry(segType: RadioSegmentType, cue: Gen1Cue?) {
+        val isTalk = isTalkStationFlag || cue?.cueType == Gen1CueType.TALK
+        RadioTelemetryBridge.updatePlannedWeather(null)
+        RadioTelemetryBridge.updateBroadcastState(
+            era = null,
+            segmentType = segType,
+            cueType = cue?.cueType?.name,
+            isTalkStation = isTalk,
+            activeStationId = mediaId
+        )
+    }
+
     private fun notifyMetadataChanged(meta: MediaMetadata) {
         _currentMetadata = meta
         onMetadataChanged?.invoke(meta)
@@ -122,6 +136,7 @@ class Gen1RawRadioStation(
             if (activeCueKey != "__DISABLED__") {
                 activeCueKey = "__DISABLED__"
                 currentSegmentType = RadioSegmentType.None
+                emitGen1Telemetry(RadioSegmentType.None, null)
                 val expectedGen = playGeneration.get()
                 activeMetadataJob?.cancel()
                 activeMetadataJob = stationScope.launch(StationDispatchers.ioDispatcher) {
@@ -204,6 +219,7 @@ class Gen1RawRadioStation(
                     withContext(Dispatchers.Main.immediate) {
                         if (_playing && playGeneration.get() == expectedGen && activeCueKey == expectedKey) {
                             currentSegmentType = segType
+                            emitGen1Telemetry(segType, null)
                             notifyMetadataChanged(built)
                         }
                     }
@@ -240,6 +256,7 @@ class Gen1RawRadioStation(
                         withContext(Dispatchers.Main.immediate) {
                             if (_playing && playGeneration.get() == expectedGen && activeCueKey == expectedKey) {
                                 currentSegmentType = segType
+                                emitGen1Telemetry(segType, cue)
                                 notifyMetadataChanged(initialMeta)
                             }
                         }
@@ -301,6 +318,7 @@ class Gen1RawRadioStation(
                         withContext(Dispatchers.Main.immediate) {
                             if (_playing && playGeneration.get() == expectedGen && activeCueKey == expectedKey) {
                                 currentSegmentType = segType
+                                emitGen1Telemetry(segType, cue)
                                 notifyMetadataChanged(talkMeta)
                             }
                         }
@@ -312,6 +330,7 @@ class Gen1RawRadioStation(
                         withContext(Dispatchers.Main.immediate) {
                             if (_playing && playGeneration.get() == expectedGen && activeCueKey == expectedKey) {
                                 currentSegmentType = segType
+                                emitGen1Telemetry(segType, cue)
                                 notifyMetadataChanged(nonSongMeta)
                             }
                         }
@@ -600,6 +619,7 @@ class Gen1RawRadioStation(
                         }
                         player.prepare()
                         player.playInternal()
+                        emitGen1Telemetry(RadioSegmentType.None, null)
                         updateDynamicMetadataFromPosition()
                         startPoller(commitToken)
                     }
@@ -672,6 +692,7 @@ class Gen1RawRadioStation(
         player.setMediaSource(mediaSource)
         player.prepare()
         player.playInternal()
+        emitGen1Telemetry(RadioSegmentType.None, null)
 
         activePrepareJob = stationScope.launch(StationDispatchers.ioDispatcher) {
             Gen1MetadataRepository.ensureLoaded(context)

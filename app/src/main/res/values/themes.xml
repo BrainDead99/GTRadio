@@ -37,4 +37,53 @@
         <item name="android:textColorPrimary">@color/black</item>
     </style>
 
+    <style name="Theme.GTRadio.PreferencesTheme.ModernHeadUnit" parent="Theme.Material3.DayNight">
+        <item name="windowActionBar">true</item>
+        <item name="windowNoTitle">false</item>
+        <item name="colorPrimary">#2DD4BF</item>
+        <item name="colorPrimaryVariant">#0D1420</item>
+        <item name="colorOnPrimary">#090D14</item>
+        <item name="colorSecondary">#38BDF8</item>
+        <item name="colorOnSecondary">#090D14</item>
+        <item name="colorSurface">#101724</item>
+        <item name="colorOnSurface">#F8FAFC</item>
+        <item name="colorSurfaceVariant">#141E2E</item>
+        <item name="colorOnSurfaceVariant">#94A3B8</item>
+        <item name="colorAccent">#2DD4BF</item>
+        <item name="colorControlActivated">#2DD4BF</item>
+        <item name="android:colorBackground">#090D14</item>
+        <item name="android:windowBackground">#090D14</item>
+        <item name="android:textColorPrimary">#F8FAFC</item>
+        <item name="android:textColorSecondary">#94A3B8</item>
+        <item name="android:statusBarColor">#0D1420</item>
+        <item name="android:navigationBarColor">#090D14</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="actionBarStyle">@style/Theme.GTRadio.ActionBar.ModernHeadUnit</item>
+        <item name="actionBarTheme">@style/Theme.GTRadio.ActionBarTheme.ModernHeadUnit</item>
+        <item name="alertDialogTheme">@style/Theme.GTRadio.AlertDialog.ModernHeadUnit</item>
+    </style>
+
+    <style name="Theme.GTRadio.ActionBar.ModernHeadUnit" parent="@style/Widget.AppCompat.ActionBar.Solid">
+        <item name="background">#0D1420</item>
+        <item name="titleTextStyle">@style/Theme.GTRadio.ActionBar.ModernHeadUnit.TitleText</item>
+    </style>
+
+    <style name="Theme.GTRadio.ActionBar.ModernHeadUnit.TitleText" parent="@style/TextAppearance.AppCompat.Widget.ActionBar.Title">
+        <item name="android:textColor">#F8FAFC</item>
+    </style>
+
+    <style name="Theme.GTRadio.ActionBarTheme.ModernHeadUnit" parent="@style/ThemeOverlay.AppCompat.Dark.ActionBar">
+        <item name="colorControlNormal">#F8FAFC</item>
+        <item name="android:textColorPrimary">#F8FAFC</item>
+    </style>
+
+    <style name="Theme.GTRadio.AlertDialog.ModernHeadUnit" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="colorPrimary">#2DD4BF</item>
+        <item name="colorSurface">#101724</item>
+        <item name="colorOnSurface">#F8FAFC</item>
+        <item name="android:background">#101724</item>
+        <item name="android:textColorPrimary">#F8FAFC</item>
+        <item name="android:textColorSecondary">#94A3B8</item>
+    </style>
+
 </resources>

@@ -6,9 +6,13 @@ import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.preference.PreferenceManager
+import com.sc.gtradio.media.core.RadioTelemetryBridge
 import java.nio.ByteBuffer
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.log10
+import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -58,9 +62,85 @@ class RadioAudioProcessor(context: Context) : BaseAudioProcessor() {
 
     private var activeSampleRate = 44100
 
+    // Pre-allocated zero-allocation FFT visualizer state (512-sample mono ring -> 16 log bands)
+    private val fftSize = 512
+    private val fftMask = fftSize - 1
+    private val bandCount = RadioTelemetryBridge.SPECTRUM_BANDS
+    private val vizRing = FloatArray(fftSize)
+    private val hannWindow = FloatArray(fftSize)
+    private val bitRev = IntArray(fftSize)
+    private val twiddleCos = FloatArray(fftSize / 2)
+    private val twiddleSin = FloatArray(fftSize / 2)
+    private val fftRe = FloatArray(fftSize)
+    private val fftIm = FloatArray(fftSize)
+    private val bandBinStart = IntArray(bandCount)
+    private val bandBinEnd = IntArray(bandCount)
+    private val smoothedBands = FloatArray(bandCount)
+    private var vizRingPos = 0
+    private var vizSamplesSinceEmit = 0
+    private var vizHopSamples = 735
+    private var vizSumSqL = 0f
+    private var vizSumSqR = 0f
+    private var vizPeakL = 0f
+    private var vizPeakR = 0f
+    private var vizMeterSamples = 0
+
     init {
+        initFftTables()
+        computeVisualizerBins(44100)
         updateSettings(prefs)
         computeFilterCoefficients(44100)
+    }
+
+    private fun initFftTables() {
+        val logN = 9 // log2(512)
+        for (i in 0 until fftSize) {
+            hannWindow[i] = (0.5 * (1.0 - cos(2.0 * PI * i / (fftSize - 1)))).toFloat()
+            var rev = 0
+            var x = i
+            for (b in 0 until logN) {
+                rev = (rev shl 1) or (x and 1)
+                x = x ushr 1
+            }
+            bitRev[i] = rev
+        }
+        for (k in 0 until fftSize / 2) {
+            val angle = -2.0 * PI * k / fftSize
+            twiddleCos[k] = cos(angle).toFloat()
+            twiddleSin[k] = sin(angle).toFloat()
+        }
+    }
+
+    private fun computeVisualizerBins(sampleRate: Int) {
+        val fs = sampleRate.toDouble().coerceAtLeast(8000.0)
+        vizHopSamples = (sampleRate / 60).coerceIn(256, 2048)
+        val nyquist = fs * 0.5
+        val fMin = 60.0
+        val fMax = minOf(14000.0, nyquist * 0.92).coerceAtLeast(fMin * 2.0)
+        val maxBin = (fftSize / 2) - 1
+        val binHz = fs / fftSize.toDouble()
+        for (b in 0 until bandCount) {
+            val t0 = b.toDouble() / bandCount.toDouble()
+            val t1 = (b + 1).toDouble() / bandCount.toDouble()
+            val edge0 = fMin * (fMax / fMin).pow(t0)
+            val edge1 = fMin * (fMax / fMin).pow(t1)
+            val start = (edge0 / binHz).toInt().coerceIn(1, maxBin)
+            val end = (edge1 / binHz).toInt().coerceIn(start, maxBin)
+            bandBinStart[b] = start
+            bandBinEnd[b] = end
+        }
+    }
+
+    private fun resetVisualizerState() {
+        vizRing.fill(0f)
+        smoothedBands.fill(0f)
+        vizRingPos = 0
+        vizSamplesSinceEmit = 0
+        vizSumSqL = 0f
+        vizSumSqR = 0f
+        vizPeakL = 0f
+        vizPeakR = 0f
+        vizMeterSamples = 0
     }
 
     fun updateSettings(preferences: SharedPreferences) {
@@ -82,8 +162,11 @@ class RadioAudioProcessor(context: Context) : BaseAudioProcessor() {
             throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
         }
         activeSampleRate = if (inputAudioFormat.sampleRate > 0) inputAudioFormat.sampleRate else 44100
+        RadioTelemetryBridge.updateAudioFormat(inputAudioFormat.channelCount, activeSampleRate)
         computeFilterCoefficients(activeSampleRate)
+        computeVisualizerBins(activeSampleRate)
         resetFilterState()
+        resetVisualizerState()
         return inputAudioFormat
     }
 
@@ -142,6 +225,7 @@ class RadioAudioProcessor(context: Context) : BaseAudioProcessor() {
 
     override fun onReset() {
         resetFilterState()
+        resetVisualizerState()
     }
 
     override fun onFlush() {
@@ -161,15 +245,19 @@ class RadioAudioProcessor(context: Context) : BaseAudioProcessor() {
 
         val loudnessOn = isLoudnessEnabled
         val carEqOn = isCarEqEnabled
+        val vizActive = RadioTelemetryBridge.isVisualizerActive
+        val channelCount = inputAudioFormat.channelCount
 
-        // Fast path: pass-through if both disabled
+        // Fast path: pass-through if both DSP features disabled
         if (!loudnessOn && !carEqOn) {
             outputBuffer.put(inputBuffer)
             outputBuffer.flip()
+            if (vizActive) {
+                feedVisualizerFromOutputBuffer(outputBuffer, remaining, channelCount)
+            }
             return
         }
 
-        val channelCount = inputAudioFormat.channelCount
         val samplePairs = remaining / (2 * channelCount)
 
         // Pass 1: Envelope calculation for loudness normalization
@@ -239,6 +327,10 @@ class RadioAudioProcessor(context: Context) : BaseAudioProcessor() {
                 val outL = softClip(sL)
                 val outR = softClip(sR)
 
+                if (vizActive) {
+                    feedVisualizerStereo(outL, outR)
+                }
+
                 outputBuffer.putShort((outL * 32767.0f).toInt().coerceIn(-32768, 32767).toShort())
                 outputBuffer.putShort((outR * 32767.0f).toInt().coerceIn(-32768, 32767).toShort())
             }
@@ -261,11 +353,130 @@ class RadioAudioProcessor(context: Context) : BaseAudioProcessor() {
                     s *= gain
                 }
                 val outSample = softClip(s)
+                if (vizActive) {
+                    feedVisualizerStereo(outSample, outSample)
+                }
                 outputBuffer.putShort((outSample * 32767.0f).toInt().coerceIn(-32768, 32767).toShort())
             }
         }
 
         outputBuffer.flip()
+    }
+
+    private fun feedVisualizerFromOutputBuffer(outputBuffer: ByteBuffer, totalBytes: Int, channelCount: Int) {
+        if (channelCount == 2) {
+            var offset = 0
+            while (offset + 3 < totalBytes) {
+                val sL = outputBuffer.getShort(offset) / 32768.0f
+                val sR = outputBuffer.getShort(offset + 2) / 32768.0f
+                feedVisualizerStereo(sL, sR)
+                offset += 4
+            }
+        } else {
+            val stride = (channelCount.coerceAtLeast(1)) * 2
+            var offset = 0
+            while (offset + 1 < totalBytes) {
+                val s = outputBuffer.getShort(offset) / 32768.0f
+                feedVisualizerStereo(s, s)
+                offset += stride
+            }
+        }
+    }
+
+    private fun feedVisualizerStereo(sampleL: Float, sampleR: Float) {
+        vizSumSqL += sampleL * sampleL
+        vizSumSqR += sampleR * sampleR
+        val absL = abs(sampleL)
+        val absR = abs(sampleR)
+        if (absL > vizPeakL) vizPeakL = absL
+        if (absR > vizPeakR) vizPeakR = absR
+        vizMeterSamples++
+
+        vizRing[vizRingPos] = 0.5f * (sampleL + sampleR)
+        vizRingPos = (vizRingPos + 1) and fftMask
+        vizSamplesSinceEmit++
+
+        if (vizSamplesSinceEmit >= vizHopSamples) {
+            vizSamplesSinceEmit = 0
+            emitVisualizerSnapshot()
+        }
+    }
+
+    private fun emitVisualizerSnapshot() {
+        val start = vizRingPos
+        for (i in 0 until fftSize) {
+            val idx = (start + i) and fftMask
+            val dst = bitRev[i]
+            fftRe[dst] = vizRing[idx] * hannWindow[i]
+            fftIm[dst] = 0f
+        }
+
+        // In-place radix-2 Cooley-Tukey FFT
+        var halfSize = 1
+        var step = fftSize ushr 1
+        while (halfSize < fftSize) {
+            val fullSize = halfSize shl 1
+            var blockStart = 0
+            while (blockStart < fftSize) {
+                var twIdx = 0
+                for (k in 0 until halfSize) {
+                    val evenIdx = blockStart + k
+                    val oddIdx = evenIdx + halfSize
+                    val c = twiddleCos[twIdx]
+                    val s = twiddleSin[twIdx]
+                    val oddRe = fftRe[oddIdx]
+                    val oddIm = fftIm[oddIdx]
+                    val tRe = oddRe * c - oddIm * s
+                    val tIm = oddRe * s + oddIm * c
+                    val eRe = fftRe[evenIdx]
+                    val eIm = fftIm[evenIdx]
+                    fftRe[oddIdx] = eRe - tRe
+                    fftIm[oddIdx] = eIm - tIm
+                    fftRe[evenIdx] = eRe + tRe
+                    fftIm[evenIdx] = eIm + tIm
+                    twIdx += step
+                }
+                blockStart += fullSize
+            }
+            halfSize = fullSize
+            step = step ushr 1
+        }
+
+        val scaleNorm = 2.0f / fftSize.toFloat()
+        for (b in 0 until bandCount) {
+            val bStart = bandBinStart[b]
+            val bEnd = bandBinEnd[b]
+            var energySum = 0f
+            var count = 0
+            for (bin in bStart..bEnd) {
+                val re = fftRe[bin] * scaleNorm
+                val im = fftIm[bin] * scaleNorm
+                energySum += re * re + im * im
+                count++
+            }
+            val rmsMag = if (count > 0) sqrt(energySum / count.toFloat()) else 0f
+            val db = 20f * log10(rmsMag + 1e-6f)
+            val norm = ((db + 58f) / 48f).coerceIn(0f, 1f)
+            val prev = smoothedBands[b]
+            val alpha = if (norm > prev) 0.65f else 0.28f
+            smoothedBands[b] = prev + alpha * (norm - prev)
+        }
+
+        val count = vizMeterSamples.coerceAtLeast(1).toFloat()
+        val rmsL = sqrt(vizSumSqL / count).coerceIn(0f, 1f)
+        val rmsR = sqrt(vizSumSqR / count).coerceIn(0f, 1f)
+        RadioTelemetryBridge.publishVisualizerFrame(
+            bands16 = smoothedBands,
+            rmsL = rmsL,
+            rmsR = rmsR,
+            peakL = vizPeakL.coerceIn(0f, 1f),
+            peakR = vizPeakR.coerceIn(0f, 1f)
+        )
+        vizSumSqL = 0f
+        vizSumSqR = 0f
+        vizPeakL = 0f
+        vizPeakR = 0f
+        vizMeterSamples = 0
     }
 
     private fun softClip(sample: Float): Float {

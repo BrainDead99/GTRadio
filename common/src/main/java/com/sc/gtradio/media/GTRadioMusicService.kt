@@ -865,6 +865,7 @@ open class GTRadioMusicService : MediaLibraryService() {
         radioPlayer.setStreamMuted(false)
         st.stop()
         radioPlayer.pauseInternal()
+        RadioTelemetryBridge.clearForStop()
     }
 
     @Volatile private var isHandlingStop = false
@@ -886,6 +887,7 @@ open class GTRadioMusicService : MediaLibraryService() {
                 activeTracklistTracks = emptyList()
                 activeTracklistIndex = -1
                 radioPlayer.stopCleanQueue()
+                RadioTelemetryBridge.clearForStop()
                 mediaLibrarySession.setSessionExtras(buildSessionExtras())
                 radioPlayer.updateSessionMetadata(MediaMetadata.EMPTY)
                 return
@@ -897,6 +899,7 @@ open class GTRadioMusicService : MediaLibraryService() {
             radioPlayer.setStreamMuted(false)
             stationToStop?.stop()
             radioPlayer.stopInternal()
+            RadioTelemetryBridge.clearForStop()
             mediaLibrarySession.setSessionExtras(buildSessionExtras())
             radioPlayer.updateSessionMetadata(MediaMetadata.EMPTY)
         } finally {
@@ -1380,6 +1383,14 @@ open class GTRadioMusicService : MediaLibraryService() {
             durationMs = durationMs
         )
         radioPlayer.updateSessionMetadata(meta)
+        RadioTelemetryBridge.updatePlannedWeather(null)
+        RadioTelemetryBridge.updateBroadcastState(
+            era = null,
+            segmentType = RadioSegmentType.Song,
+            cueType = "TRACKLIST",
+            isTalkStation = false,
+            activeStationId = activeTracklistStationId
+        )
         mediaLibrarySession.setSessionExtras(buildSessionExtras())
     }
 

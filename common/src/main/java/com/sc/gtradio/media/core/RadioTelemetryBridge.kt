@@ -1,0 +1,182 @@
+package com.sc.gtradio.media.core
+
+import android.os.SystemClock
+import com.sc.gtradio.media.SeriesEra
+import com.sc.gtradio.media.WeatherState
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import java.util.concurrent.atomic.AtomicInteger
+
+data class RadioHardwareTelemetry(
+    val era: SeriesEra? = null,
+    val segmentType: RadioSegmentType = RadioSegmentType.None,
+    val cueType: String? = null,
+    val isTalkStation: Boolean = false,
+    val isDjDucking: Boolean = false,
+    val channelCount: Int = 2,
+    val sampleRateHz: Int = 44100,
+    val plannedWeatherState: WeatherState? = null,
+    val activeStationId: String? = null
+)
+
+/**
+ * In-process telemetry and zero-allocation visualizer bridge between `:common` playback engine
+ * and `:app` UI skins. Avoids Media3 `setSessionExtras()` Binder IPC overhead.
+ */
+object RadioTelemetryBridge {
+    const val SPECTRUM_BANDS = 16
+    const val METER_COUNT = 4
+    private const val SLOT_COUNT = 4
+    private const val STALE_TIMEOUT_MS = 400L
+
+    private val _telemetry = MutableStateFlow(RadioHardwareTelemetry())
+    val telemetry: StateFlow<RadioHardwareTelemetry> = _telemetry.asStateFlow()
+
+    private val consumerCount = AtomicInteger(0)
+
+    @Volatile
+    var isVisualizerActive: Boolean = false
+        private set
+
+    // Pre-allocated 4-slot lock-free ring for single-producer (ExoPlayer audio thread) -> UI consumer
+    private val slotBands = Array(SLOT_COUNT) { FloatArray(SPECTRUM_BANDS) }
+    private val slotMeters = Array(SLOT_COUNT) { FloatArray(METER_COUNT) }
+    private val slotTimestampsMs = LongArray(SLOT_COUNT)
+    private val publishedSlot = AtomicInteger(0)
+
+    fun updateAudioFormat(channelCount: Int, sampleRateHz: Int) {
+        val ch = channelCount.coerceAtLeast(1)
+        val sr = sampleRateHz.coerceAtLeast(8000)
+        _telemetry.update { cur ->
+            if (cur.channelCount == ch && cur.sampleRateHz == sr) cur
+            else cur.copy(channelCount = ch, sampleRateHz = sr)
+        }
+    }
+
+    fun updateDjDucking(isDucking: Boolean) {
+        _telemetry.update { cur ->
+            if (cur.isDjDucking == isDucking) cur
+            else cur.copy(isDjDucking = isDucking)
+        }
+    }
+
+    fun updateBroadcastState(
+        era: SeriesEra?,
+        segmentType: RadioSegmentType,
+        cueType: String? = null,
+        isTalkStation: Boolean = false,
+        activeStationId: String? = null
+    ) {
+        _telemetry.update { cur ->
+            if (cur.era == era &&
+                cur.segmentType == segmentType &&
+                cur.cueType == cueType &&
+                cur.isTalkStation == isTalkStation &&
+                cur.activeStationId == activeStationId
+            ) {
+                cur
+            } else {
+                cur.copy(
+                    era = era,
+                    segmentType = segmentType,
+                    cueType = cueType,
+                    isTalkStation = isTalkStation,
+                    activeStationId = activeStationId
+                )
+            }
+        }
+    }
+
+    fun updatePlannedWeather(weatherState: WeatherState?) {
+        _telemetry.update { cur ->
+            if (cur.plannedWeatherState == weatherState) cur
+            else cur.copy(plannedWeatherState = weatherState)
+        }
+    }
+
+    fun clearForStop() {
+        _telemetry.update { cur ->
+            cur.copy(
+                segmentType = RadioSegmentType.None,
+                cueType = null,
+                isTalkStation = false,
+                isDjDucking = false,
+                plannedWeatherState = null,
+                activeStationId = null
+            )
+        }
+    }
+
+    fun registerVisualizerConsumer() {
+        if (consumerCount.incrementAndGet() > 0) {
+            isVisualizerActive = true
+        }
+    }
+
+    fun unregisterVisualizerConsumer() {
+        while (true) {
+            val cur = consumerCount.get()
+            if (cur <= 0) {
+                isVisualizerActive = false
+                return
+            }
+            val next = cur - 1
+            if (consumerCount.compareAndSet(cur, next)) {
+                isVisualizerActive = next > 0
+                return
+            }
+        }
+    }
+
+    /**
+     * Called exclusively from ExoPlayer's audio rendering thread inside [RadioAudioProcessor].
+     * Performs zero allocations and acquires zero locks.
+     */
+    fun publishVisualizerFrame(
+        bands16: FloatArray,
+        rmsL: Float,
+        rmsR: Float,
+        peakL: Float,
+        peakR: Float
+    ) {
+        val nextSlot = (publishedSlot.get() + 1) and (SLOT_COUNT - 1)
+        val dstBands = slotBands[nextSlot]
+        val count = minOf(SPECTRUM_BANDS, bands16.size)
+        for (i in 0 until count) {
+            dstBands[i] = bands16[i]
+        }
+        val dstMeters = slotMeters[nextSlot]
+        dstMeters[0] = rmsL
+        dstMeters[1] = rmsR
+        dstMeters[2] = peakL
+        dstMeters[3] = peakR
+        slotTimestampsMs[nextSlot] = SystemClock.elapsedRealtime()
+        publishedSlot.set(nextSlot)
+    }
+
+    /**
+     * Copies the latest published visualizer frame into caller-provided pre-allocated arrays.
+     * Returns `false` if no consumer is active or the latest frame is stale (> 400ms).
+     */
+    fun readVisualizerFrame(outBands16: FloatArray, outMeters4: FloatArray): Boolean {
+        if (!isVisualizerActive) return false
+        val idx = publishedSlot.get()
+        val ts = slotTimestampsMs[idx]
+        if (ts <= 0L || (SystemClock.elapsedRealtime() - ts) > STALE_TIMEOUT_MS) {
+            return false
+        }
+        val srcBands = slotBands[idx]
+        val bandCount = minOf(SPECTRUM_BANDS, outBands16.size)
+        for (i in 0 until bandCount) {
+            outBands16[i] = srcBands[i]
+        }
+        val srcMeters = slotMeters[idx]
+        val meterCount = minOf(METER_COUNT, outMeters4.size)
+        for (i in 0 until meterCount) {
+            outMeters4[i] = srcMeters[i]
+        }
+        return true
+    }
+}

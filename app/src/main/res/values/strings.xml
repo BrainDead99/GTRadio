@@ -30,6 +30,13 @@
     <string name="news_reports_enabled_title">Play News Reports</string>
     <string name="news_reports_summary">Note: This setting only affects gen 3 stations.</string>
 
+    <string name="appearance_header">Appearance &amp; UI Skin</string>
+    <string name="built_in_skin_key">built_in_ui_skin</string>
+    <string name="built_in_skin_title">Built-In UI Skin</string>
+    <string name="built_in_skin_dialog_title">Choose Built-In UI Skin</string>
+    <string name="built_in_skin_classic">Classic (Default)</string>
+    <string name="built_in_skin_modern_head_unit">Modern Car Head Unit</string>
+
     <string name="theme_header">Dynamic Theme</string>
     <string name="enable_dynamic_theme_key">enable_dynamic_theme_ui</string>
     <string name="enable_dynamic_theme_title">Enable Dynamic Series Theme UI</string>

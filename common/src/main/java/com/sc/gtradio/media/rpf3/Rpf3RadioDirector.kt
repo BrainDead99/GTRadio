@@ -119,6 +119,7 @@ class Rpf3RadioDirector<TSong, TClip>(
 
         var outroLeadIn: TClip? = null
         var outroLeadInRole: String? = null
+        var plannedWeather: WeatherState? = null
 
         val weatherRoll = if (canWeather) rng.nextInt(100) else 100
         if (canWeather && weatherRoll < 25) {
@@ -130,6 +131,7 @@ class Rpf3RadioDirector<TSong, TClip>(
             val targetWeather = BroadcastAtmosphereClock.getWeather(context, SeriesEra.GEN3_RPF3)
             val wClip = pickWeatherClip(targetWeather)
             if (wClip != null) {
+                plannedWeather = targetWeather
                 standalone.add(StandaloneBreakClip(wClip, RadioSegmentType.WeatherReport, "WEATHER_$targetWeather"))
             }
             if (canAd) {
@@ -185,7 +187,8 @@ class Rpf3RadioDirector<TSong, TClip>(
         return Gen3BroadcastEvent.BreakBlockEvent(
             outroDryLeadIn = outroLeadIn,
             outroLeadInRole = outroLeadInRole,
-            standaloneClips = standalone
+            standaloneClips = standalone,
+            plannedWeatherState = plannedWeather
         )
     }
 

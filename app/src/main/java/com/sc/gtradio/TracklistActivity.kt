@@ -1,6 +1,8 @@
 package com.sc.gtradio
 
+import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.LayoutInflater
@@ -15,6 +17,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
+import androidx.core.widget.ImageViewCompat
 import androidx.lifecycle.Observer
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
@@ -26,6 +29,8 @@ import com.sc.gtradio.databinding.ItemTracklistRowBinding
 import com.sc.gtradio.media.*
 import com.sc.gtradio.media.artwork.AlbumArtDownloader
 import com.sc.gtradio.media.core.TracklistContract
+import com.sc.gtradio.skins.BuiltInSkin
+import com.sc.gtradio.skins.SkinStyleTokens
 import com.sc.gtradio.utils.InjectorUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -62,6 +67,8 @@ class TracklistActivity : AppCompatActivity() {
     private var isUserSeeking = false
     private var isActivityResumed = false
     private var lastSeekRequestTimeMs: Long = 0L
+    private var appliedSkin: BuiltInSkin = BuiltInSkin.CLASSIC
+    private var skinTokens: SkinStyleTokens? = null
 
     private fun Int.dpToPx(): Int = (this * resources.displayMetrics.density).toInt()
 
@@ -141,12 +148,16 @@ class TracklistActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        appliedSkin = BuiltInSkin.fromPrefs(this)
+        skinTokens = SkinStyleTokens.forSkin(appliedSkin)
+        skinTokens?.let { setTheme(it.settingsThemeOverlayRes) }
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         AlbumArtDownloader.init(applicationContext)
 
         binding = ActivityTracklistBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        applySkinTokens()
 
         ViewCompat.setOnApplyWindowInsetsListener(binding.root) { _, insets ->
             val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
@@ -181,8 +192,38 @@ class TracklistActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (BuiltInSkin.fromPrefs(this) != appliedSkin) {
+            recreate()
+            return
+        }
         isActivityResumed = true
         startTicker()
+    }
+
+    private fun applySkinTokens() {
+        val tokens = skinTokens ?: return
+        window.decorView.setBackgroundColor(tokens.windowBg)
+        binding.tracklistRoot.setBackgroundColor(tokens.windowBg)
+        binding.bottomPlayerPanel.setBackgroundColor(tokens.miniBarSurface)
+        binding.playerDivider.setBackgroundColor(tokens.dividerColor)
+        binding.playerTrackTitle.setTextColor(tokens.textPrimary)
+        binding.playerTrackSubtitle.setTextColor(tokens.textSecondary)
+        binding.elapsedTimeText.setTextColor(tokens.textSecondary)
+        binding.totalTimeText.setTextColor(tokens.textSecondary)
+        binding.emptyView.setTextColor(tokens.textSecondary)
+        binding.progressBar.indeterminateTintList = ColorStateList.valueOf(tokens.accentColor)
+        binding.scrubSeekBar.progressTintList = ColorStateList.valueOf(tokens.accentColor)
+        binding.scrubSeekBar.thumbTintList = ColorStateList.valueOf(tokens.accentColor)
+        binding.scrubSeekBar.progressBackgroundTintList = ColorStateList.valueOf(tokens.cardStroke)
+        ImageViewCompat.setImageTintList(binding.prevButton, ColorStateList.valueOf(tokens.iconTint))
+        ImageViewCompat.setImageTintList(binding.playPauseButton, ColorStateList.valueOf(tokens.accentColor))
+        ImageViewCompat.setImageTintList(binding.nextButton, ColorStateList.valueOf(tokens.iconTint))
+        @Suppress("DEPRECATION")
+        window.statusBarColor = tokens.statusBarColor
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = tokens.navBarColor
+        WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = tokens.lightStatusBar
+        supportActionBar?.setBackgroundDrawable(ColorDrawable(tokens.toolbarBg))
     }
 
     override fun onPause() {
@@ -435,12 +476,14 @@ class TracklistActivity : AppCompatActivity() {
             stopTicker()
         }
 
+        val activeAccent = skinTokens?.accentColor ?: ContextCompat.getColor(this, R.color.yellow_500)
+        val inactiveControl = skinTokens?.textSecondary ?: Color.GRAY
         val shuffleOn = state.extras?.getBoolean(TracklistContract.EXTRA_SHUFFLE_ENABLED, false) ?: false
         if (shuffleOn) {
-            binding.shuffleButton.setColorFilter(ContextCompat.getColor(this, R.color.yellow_500))
+            binding.shuffleButton.setColorFilter(activeAccent)
             binding.shuffleButton.alpha = 1.0f
         } else {
-            binding.shuffleButton.setColorFilter(Color.GRAY)
+            binding.shuffleButton.setColorFilter(inactiveControl)
             binding.shuffleButton.alpha = 0.5f
         }
 
@@ -449,17 +492,17 @@ class TracklistActivity : AppCompatActivity() {
         when (repeatMode) {
             TracklistContract.REPEAT_MODE_ONE -> {
                 binding.repeatButton.setImageResource(R.drawable.repeat_one_24px)
-                binding.repeatButton.setColorFilter(ContextCompat.getColor(this, R.color.yellow_500))
+                binding.repeatButton.setColorFilter(activeAccent)
                 binding.repeatButton.alpha = 1.0f
             }
             TracklistContract.REPEAT_MODE_ALL -> {
                 binding.repeatButton.setImageResource(R.drawable.repeat_24px)
-                binding.repeatButton.setColorFilter(ContextCompat.getColor(this, R.color.yellow_500))
+                binding.repeatButton.setColorFilter(activeAccent)
                 binding.repeatButton.alpha = 1.0f
             }
             else -> {
                 binding.repeatButton.setImageResource(R.drawable.repeat_24px)
-                binding.repeatButton.setColorFilter(Color.GRAY)
+                binding.repeatButton.setColorFilter(inactiveControl)
                 binding.repeatButton.alpha = 0.5f
             }
         }
@@ -488,16 +531,36 @@ class TracklistActivity : AppCompatActivity() {
             holder.binding.rowTitle.text = meta.title
             holder.binding.rowSubtitle.text = meta.subtitle ?: ""
 
+            val tokens = skinTokens
+            if (tokens != null) {
+                val density = resources.displayMetrics.density
+                holder.binding.cardView.setCardBackgroundColor(tokens.cardSurface)
+                holder.binding.cardView.radius = tokens.cardCornerRadiusDp * density
+                holder.binding.rowTitle.setTextColor(tokens.textPrimary)
+                holder.binding.rowSubtitle.setTextColor(tokens.textSecondary)
+                ImageViewCompat.setImageTintList(holder.binding.rowPlayingIndicator, ColorStateList.valueOf(tokens.accentColor))
+            }
+
             when (currentLevel) {
                 NavLevel.SERIES -> {
                     holder.binding.rowIcon.setImageResource(R.drawable.outline_radio_24)
                     holder.binding.rowPlayingIndicator.visibility = View.GONE
-                    holder.binding.cardView.strokeWidth = 0
+                    if (tokens != null) {
+                        holder.binding.cardView.strokeWidth = tokens.cardStrokeWidthDp.dpToPx()
+                        holder.binding.cardView.strokeColor = tokens.cardStroke
+                    } else {
+                        holder.binding.cardView.strokeWidth = 0
+                    }
                 }
                 NavLevel.STATIONS -> {
                     holder.binding.rowIcon.setImageResource(R.drawable.outline_radio_24)
                     holder.binding.rowPlayingIndicator.visibility = View.GONE
-                    holder.binding.cardView.strokeWidth = 0
+                    if (tokens != null) {
+                        holder.binding.cardView.strokeWidth = tokens.cardStrokeWidthDp.dpToPx()
+                        holder.binding.cardView.strokeColor = tokens.cardStroke
+                    } else {
+                        holder.binding.cardView.strokeWidth = 0
+                    }
                 }
                 NavLevel.SONGS -> {
                     val curMediaId = currentNowPlaying.mediaId ?: ""
@@ -505,10 +568,15 @@ class TracklistActivity : AppCompatActivity() {
                     if (isPlayingThis) {
                         holder.binding.rowPlayingIndicator.visibility = View.VISIBLE
                         holder.binding.cardView.strokeWidth = 2.dpToPx()
-                        holder.binding.cardView.strokeColor = ContextCompat.getColor(this@TracklistActivity, R.color.yellow_500)
+                        holder.binding.cardView.strokeColor = tokens?.accentColor ?: ContextCompat.getColor(this@TracklistActivity, R.color.yellow_500)
                     } else {
                         holder.binding.rowPlayingIndicator.visibility = View.GONE
-                        holder.binding.cardView.strokeWidth = 0
+                        if (tokens != null) {
+                            holder.binding.cardView.strokeWidth = tokens.cardStrokeWidthDp.dpToPx()
+                            holder.binding.cardView.strokeColor = tokens.cardStroke
+                        } else {
+                            holder.binding.cardView.strokeWidth = 0
+                        }
                     }
 
                     val artist = meta.extras?.getString(TracklistContract.EXTRA_TRACK_ARTIST)

@@ -199,7 +199,8 @@ private val RPF3_INTRO_ALIASES = mapOf(
         val markContinuousMixStarted: Boolean,
         val mixMarkers: List<Rpf3TrackMarker>,
         val consumedPreviousSegment: Boolean,
-        val usedPrefetchedItem: Boolean
+        val usedPrefetchedItem: Boolean,
+        val plannedWeatherState: WeatherState? = null
     )
 
     private val prewarmGeneration = java.util.concurrent.atomic.AtomicInteger(0)
@@ -235,7 +236,8 @@ private val RPF3_INTRO_ALIASES = mapOf(
         val segmentType: RadioSegmentType,
         val pendingBreakClips: List<StandaloneBreakClip<Rpf3ClipRef>>? = null,
         val plannedOverlayCue: PlannedOverlayCue? = null,
-        val plannedPreRollCue: PlannedPreRollCue? = null
+        val plannedPreRollCue: PlannedPreRollCue? = null,
+        val plannedWeatherState: WeatherState? = null
     )
 
     private var prefetchedItem: PrefetchedBroadcastItem? = null
@@ -247,6 +249,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
     private var hasPrefetchedNextSegment = false
     private val activePinnedCounts = ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
     private val pendingBreakClips = ArrayList<StandaloneBreakClip<Rpf3ClipRef>>()
+    private val stagedBreakSegmentTypes = ArrayList<RadioSegmentType>()
     private var activeBreakStagingJob: Job? = null
     @Volatile
     private var isOutroOverlaySpeaking: Boolean = false
@@ -689,9 +692,20 @@ private val RPF3_INTRO_ALIASES = mapOf(
 
     private var isStationActive = false
 
+    private fun emitBroadcastTelemetry(segmentType: RadioSegmentType) {
+        RadioTelemetryBridge.updateBroadcastState(
+            era = SeriesEra.GEN3_RPF3,
+            segmentType = segmentType,
+            cueType = null,
+            isTalkStation = isTalkRadio,
+            activeStationId = mediaId
+        )
+    }
+
     private fun updateMetadataForWindowIndex(winIdx: Int, expectedGen: Int = playGeneration.get()) {
         if (lastSegment == RadioSegmentType.Song && currentSongItem != null) {
             val isIntro = winIdx < introItemCount
+            emitBroadcastTelemetry(if (isIntro) RadioSegmentType.DJChatter else RadioSegmentType.Song)
             if (isIntro) {
                 stopMixPoller(clearMarkers = false)
                 setStationOnlyMetadata()
@@ -704,6 +718,9 @@ private val RPF3_INTRO_ALIASES = mapOf(
                 }
             }
         } else {
+            val effectiveSeg = stagedBreakSegmentTypes.getOrNull(winIdx) ?: lastSegment
+            lastSegment = effectiveSeg
+            emitBroadcastTelemetry(effectiveSeg)
             stopMixPoller(clearMarkers = true)
             setStationOnlyMetadata()
         }
@@ -875,8 +892,18 @@ private val RPF3_INTRO_ALIASES = mapOf(
         introItemCount = prewarmed.introItemCount
         pendingBreakClips.clear()
         pendingBreakClips.addAll(prewarmed.pendingBreakClips)
+        stagedBreakSegmentTypes.clear()
+        if (prewarmed.segmentType != RadioSegmentType.Song) {
+            stagedBreakSegmentTypes.add(prewarmed.segmentType)
+        }
         plannedOverlayCue = null
         plannedPreRollCue = null
+        if (prewarmed.plannedWeatherState != null) {
+            RadioTelemetryBridge.updatePlannedWeather(prewarmed.plannedWeatherState)
+        } else if (prewarmed.segmentType == RadioSegmentType.Song) {
+            RadioTelemetryBridge.updatePlannedWeather(null)
+        }
+        emitBroadcastTelemetry(prewarmed.segmentType)
 
         if (prewarmed.isContinuousMix) {
             if (prewarmed.markContinuousMixStarted) {
@@ -1156,7 +1183,8 @@ private val RPF3_INTRO_ALIASES = mapOf(
                                     markContinuousMixStarted = false,
                                     mixMarkers = emptyList(),
                                     consumedPreviousSegment = true,
-                                    usedPrefetchedItem = true
+                                    usedPrefetchedItem = true,
+                                    plannedWeatherState = prefetched.plannedWeatherState
                                 )
                             }
                             remainingMs -= durMs
@@ -1184,7 +1212,8 @@ private val RPF3_INTRO_ALIASES = mapOf(
                                 markContinuousMixStarted = false,
                                 mixMarkers = emptyList(),
                                 consumedPreviousSegment = true,
-                                usedPrefetchedItem = true
+                                usedPrefetchedItem = true,
+                                plannedWeatherState = prefetched.plannedWeatherState
                             )
                         }
                         continue
@@ -1403,7 +1432,8 @@ private val RPF3_INTRO_ALIASES = mapOf(
                                 markContinuousMixStarted = false,
                                 mixMarkers = emptyList(),
                                 consumedPreviousSegment = true,
-                                usedPrefetchedItem = false
+                                usedPrefetchedItem = false,
+                                plannedWeatherState = event.plannedWeatherState
                             ),
                             remainingMs = rem
                         )
@@ -1433,7 +1463,8 @@ private val RPF3_INTRO_ALIASES = mapOf(
                                 markContinuousMixStarted = false,
                                 mixMarkers = emptyList(),
                                 consumedPreviousSegment = true,
-                                usedPrefetchedItem = false
+                                usedPrefetchedItem = false,
+                                plannedWeatherState = event.plannedWeatherState
                             ),
                             remainingMs = rem
                         )
@@ -1948,6 +1979,15 @@ private val RPF3_INTRO_ALIASES = mapOf(
                     lastSegment = prefetched.segmentType
                     pendingBreakClips.clear()
                     prefetched.pendingBreakClips?.let { pendingBreakClips.addAll(it) }
+                    stagedBreakSegmentTypes.clear()
+                    if (prefetched.segmentType != RadioSegmentType.Song) {
+                        stagedBreakSegmentTypes.add(prefetched.segmentType)
+                    }
+                    if (prefetched.plannedWeatherState != null) {
+                        RadioTelemetryBridge.updatePlannedWeather(prefetched.plannedWeatherState)
+                    } else if (prefetched.segmentType == RadioSegmentType.Song) {
+                        RadioTelemetryBridge.updatePlannedWeather(null)
+                    }
                     plannedOverlayCue = prefetched.plannedOverlayCue
                     plannedPreRollCue = prefetched.plannedPreRollCue
                     introItemCount = if (prefetched.plannedOverlayCue != null || prefetched.plannedPreRollCue != null) 0 else if (currentSegmentUris.size > 1 && lastSegment == RadioSegmentType.Song) 1 else 0
@@ -2036,6 +2076,8 @@ private val RPF3_INTRO_ALIASES = mapOf(
                     lastSegment = RadioSegmentType.Song
                     introItemCount = built.introCount
                     pendingBreakClips.clear()
+                    stagedBreakSegmentTypes.clear()
+                    RadioTelemetryBridge.updatePlannedWeather(null)
                     plannedOverlayCue = null
                     plannedPreRollCue = null
                     return resolveLandedWindowPlayback(built.uris, landedSeekMs, built.preRollCue, built.overlayCue)
@@ -2069,6 +2111,11 @@ private val RPF3_INTRO_ALIASES = mapOf(
                             if (landedIdx + 1 < standalone.size) {
                                 pendingBreakClips.addAll(standalone.subList(landedIdx + 1, standalone.size))
                             }
+                            stagedBreakSegmentTypes.clear()
+                            stagedBreakSegmentTypes.add(landedClip.segmentType)
+                            if (event.plannedWeatherState != null) {
+                                RadioTelemetryBridge.updatePlannedWeather(event.plannedWeatherState)
+                            }
                             plannedOverlayCue = null
                             plannedPreRollCue = null
                             val durMs = getFileDurationMs(u)
@@ -2086,6 +2133,11 @@ private val RPF3_INTRO_ALIASES = mapOf(
                             introItemCount = 0
                             pendingBreakClips.clear()
                             pendingBreakClips.addAll(standalone)
+                            stagedBreakSegmentTypes.clear()
+                            stagedBreakSegmentTypes.add(firstClip.segmentType)
+                            if (event.plannedWeatherState != null) {
+                                RadioTelemetryBridge.updatePlannedWeather(event.plannedWeatherState)
+                            }
                             plannedOverlayCue = null
                             plannedPreRollCue = null
                             return PreparedPlayback(listOf(u), 0, 0L, getFileDurationMs(u), null, null)
@@ -2107,6 +2159,8 @@ private val RPF3_INTRO_ALIASES = mapOf(
                         lastSegment = event.segmentType
                         introItemCount = 0
                         pendingBreakClips.clear()
+                        stagedBreakSegmentTypes.clear()
+                        stagedBreakSegmentTypes.add(event.segmentType)
                         plannedOverlayCue = null
                         plannedPreRollCue = null
                         val durMs = getFileDurationMs(u)
@@ -2263,6 +2317,15 @@ private val RPF3_INTRO_ALIASES = mapOf(
             lastSegment = prefetched.segmentType
             pendingBreakClips.clear()
             prefetched.pendingBreakClips?.let { pendingBreakClips.addAll(it) }
+            stagedBreakSegmentTypes.clear()
+            if (prefetched.segmentType != RadioSegmentType.Song) {
+                stagedBreakSegmentTypes.add(prefetched.segmentType)
+            }
+            if (prefetched.plannedWeatherState != null) {
+                RadioTelemetryBridge.updatePlannedWeather(prefetched.plannedWeatherState)
+            } else if (prefetched.segmentType == RadioSegmentType.Song) {
+                RadioTelemetryBridge.updatePlannedWeather(null)
+            }
             plannedOverlayCue = prefetched.plannedOverlayCue
             plannedPreRollCue = prefetched.plannedPreRollCue
             introItemCount = if (prefetched.plannedOverlayCue != null || prefetched.plannedPreRollCue != null) 0 else if (currentSegmentUris.size > 1 && lastSegment == RadioSegmentType.Song) 1 else 0
@@ -2298,6 +2361,8 @@ private val RPF3_INTRO_ALIASES = mapOf(
                 currentSongItem = item
                 lastSegment = RadioSegmentType.Song
                 pendingBreakClips.clear()
+                stagedBreakSegmentTypes.clear()
+                RadioTelemetryBridge.updatePlannedWeather(null)
             }
             is Gen3BroadcastEvent.BreakBlockEvent -> {
                 val uris = ArrayList<Uri>()
@@ -2318,6 +2383,11 @@ private val RPF3_INTRO_ALIASES = mapOf(
                 introItemCount = 0
                 pendingBreakClips.clear()
                 pendingBreakClips.addAll(clips)
+                stagedBreakSegmentTypes.clear()
+                stagedBreakSegmentTypes.add(lastSegment)
+                if (event.plannedWeatherState != null) {
+                    RadioTelemetryBridge.updatePlannedWeather(event.plannedWeatherState)
+                }
             }
             is Gen3BroadcastEvent.InterludeEvent -> {
                 val ref = event.clip
@@ -2332,6 +2402,8 @@ private val RPF3_INTRO_ALIASES = mapOf(
                 introItemCount = 0
                 lastSegment = event.segmentType
                 pendingBreakClips.clear()
+                stagedBreakSegmentTypes.clear()
+                stagedBreakSegmentTypes.add(event.segmentType)
             }
         }
     }
@@ -2378,6 +2450,8 @@ private val RPF3_INTRO_ALIASES = mapOf(
         lastSegment = RadioSegmentType.Song
         currentSegmentUris = listOf(mainUri)
         pendingBreakClips.clear()
+        stagedBreakSegmentTypes.clear()
+        RadioTelemetryBridge.updatePlannedWeather(null)
         savedMixAbsMs = 0L
         continuousMixItem = item
     }
@@ -2429,6 +2503,9 @@ private val RPF3_INTRO_ALIASES = mapOf(
                         if (pItem != null) {
                             when (val ev = pItem.event) {
                                 is Gen3BroadcastEvent.BreakBlockEvent -> {
+                                    ev.plannedWeatherState?.let {
+                                        RadioTelemetryBridge.updatePlannedWeather(it)
+                                    }
                                     val leadIn = ev.outroDryLeadIn
                                     if (leadIn != null) {
                                         outroOverlapHandled = true
@@ -2539,13 +2616,17 @@ private val RPF3_INTRO_ALIASES = mapOf(
                     }
                 }
                 if (uris.isNotEmpty() && _playing && playGeneration.get() == expectedGen) {
+                    if (event.plannedWeatherState != null) {
+                        RadioTelemetryBridge.updatePlannedWeather(event.plannedWeatherState)
+                    }
                     prefetchedItem = PrefetchedBroadcastItem(
                         uris = uris,
                         pinnedFiles = pinned,
                         event = event,
                         songItem = null,
                         segmentType = event.standaloneClips.first().segmentType,
-                        pendingBreakClips = clips
+                        pendingBreakClips = clips,
+                        plannedWeatherState = event.plannedWeatherState
                     )
                     GTRadioLogger.logVerbose("DIRECTOR") {
                         "Rpf3[$stationTitle]: Look-ahead prefetched break upfront (${uris.size} clips, ${clips.size} queued, dryLeadIn=${event.outroDryLeadIn != null})"
@@ -2804,6 +2885,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
                 pinAudioUri(uri)
                 withContext(Dispatchers.Main.immediate) {
                     if (_playing && playGeneration.get() == expectedGen) {
+                        stagedBreakSegmentTypes.add(nextClip.segmentType)
                         player.exoPlayer.addMediaItem(MediaItem.fromUri(uri))
                         GTRadioLogger.logVerbose("DIRECTOR") {
                             "Rpf3[$stationTitle]: Staged queued break clip '${nextClip.clip.trackKey}' (${nextClip.role})"
@@ -2842,6 +2924,8 @@ private val RPF3_INTRO_ALIASES = mapOf(
                         if (_playing && playGeneration.get() == expectedGen) {
                             currentSegmentUris = listOf(uri)
                             lastSegment = nextClip.segmentType
+                            stagedBreakSegmentTypes.clear()
+                            stagedBreakSegmentTypes.add(nextClip.segmentType)
                             executeStartPlayback(listOf(uri), 0, 0L, expectedGen, getFileDurationMs(uri))
                         }
                     }

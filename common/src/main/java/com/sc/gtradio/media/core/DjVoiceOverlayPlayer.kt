@@ -90,6 +90,7 @@ class DjVoiceOverlayPlayer(private val context: Context) {
                         callbackFired = true
                         mainHandler.post {
                             if (currentSessionToken == token) {
+                                RadioTelemetryBridge.updateDjDucking(false)
                                 val cb = activeCallback
                                 activeCallback = null
                                 cb?.invoke()
@@ -105,6 +106,7 @@ class DjVoiceOverlayPlayer(private val context: Context) {
                     callbackFired = true
                     mainHandler.post {
                         if (currentSessionToken == token) {
+                            RadioTelemetryBridge.updateDjDucking(false)
                             val cb = activeCallback
                             activeCallback = null
                             cb?.invoke()
@@ -121,6 +123,7 @@ class DjVoiceOverlayPlayer(private val context: Context) {
         player.setMediaItem(mediaItem)
         player.prepare()
         player.play()
+        RadioTelemetryBridge.updateDjDucking(true)
 
         GTRadioLogger.logVerbose("DJ-OVERLAY") {
             "Playing overlay: $uri (token=$token, muted=$isMuted)"
@@ -161,6 +164,7 @@ class DjVoiceOverlayPlayer(private val context: Context) {
             return
         }
         exoPlayer?.pause()
+        RadioTelemetryBridge.updateDjDucking(false)
     }
 
     /**
@@ -173,6 +177,7 @@ class DjVoiceOverlayPlayer(private val context: Context) {
         }
         if (exoPlayer?.playbackState != Player.STATE_ENDED && exoPlayer?.playbackState != Player.STATE_IDLE) {
             exoPlayer?.play()
+            RadioTelemetryBridge.updateDjDucking(true)
         }
     }
 
@@ -200,6 +205,7 @@ class DjVoiceOverlayPlayer(private val context: Context) {
             p.stop()
             p.clearMediaItems()
         }
+        RadioTelemetryBridge.updateDjDucking(false)
     }
 
     /**

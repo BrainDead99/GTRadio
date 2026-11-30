@@ -21,6 +21,19 @@
 
     <PreferenceCategory
         app:iconSpaceReserved="false"
+        app:title="@string/appearance_header">
+        <ListPreference
+            android:defaultValue="classic"
+            android:dialogTitle="@string/built_in_skin_dialog_title"
+            android:entries="@array/built_in_skin_entries"
+            android:entryValues="@array/built_in_skin_values"
+            android:key="@string/built_in_skin_key"
+            android:title="@string/built_in_skin_title"
+            app:iconSpaceReserved="false" />
+    </PreferenceCategory>
+
+    <PreferenceCategory
+        app:iconSpaceReserved="false"
         app:title="@string/theme_header">
         <SwitchPreference
             android:defaultValue="true"

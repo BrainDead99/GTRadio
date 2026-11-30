@@ -651,4 +651,11 @@
 
     </androidx.constraintlayout.widget.ConstraintLayout>
 
+    <!-- Fullscreen Built-In Skin Host (Activated only when Dynamic Theme is OFF or unmatched) -->
+    <FrameLayout
+        android:id="@+id/builtInSkinHost"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
 </FrameLayout>

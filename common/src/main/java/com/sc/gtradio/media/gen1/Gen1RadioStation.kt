@@ -139,6 +139,14 @@ import kotlin.math.abs
         }
         player.repeatMode = Player.REPEAT_MODE_ALL
         player.playInternal()
+        RadioTelemetryBridge.updatePlannedWeather(null)
+        RadioTelemetryBridge.updateBroadcastState(
+            era = null,
+            segmentType = RadioSegmentType.Song,
+            cueType = null,
+            isTalkStation = false,
+            activeStationId = mediaId
+        )
     }
 
     private fun getSeekPosition(): Long {

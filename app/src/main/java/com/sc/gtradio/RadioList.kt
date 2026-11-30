@@ -2,6 +2,7 @@ package com.sc.gtradio
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.database.ContentObserver
@@ -28,8 +29,10 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updateLayoutParams
 import androidx.core.view.updatePadding
 import androidx.fragment.app.Fragment
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.Observer
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.preference.PreferenceManager
@@ -43,8 +46,14 @@ import com.sc.gtradio.databinding.FragmentRadiolistBinding
 import com.sc.gtradio.databinding.FragmentStationitemBinding
 import com.sc.gtradio.media.*
 import com.sc.gtradio.media.artwork.AlbumArtDownloader
+import com.sc.gtradio.media.core.RadioHardwareTelemetry
+import com.sc.gtradio.media.core.RadioTelemetryBridge
 import com.sc.gtradio.media.core.TracklistContract
 import com.sc.gtradio.media.rpf7.Rpf7MetadataRepository
+import com.sc.gtradio.skins.BuiltInSkin
+import com.sc.gtradio.skins.BuiltInSkinCallbacks
+import com.sc.gtradio.skins.BuiltInSkinController
+import com.sc.gtradio.skins.ModernHeadUnitSkinController
 import com.sc.gtradio.utils.InjectorUtils
 import kotlinx.coroutines.*
 import kotlin.math.abs
@@ -108,8 +117,13 @@ class RadioList : Fragment() {
     private var bgIndex = 0
     private var showingBgA = true
     private var volumeObserver: ContentObserver? = null
+    private var lastLeftInset: Int = 0
     private var lastTopInset: Int = 0
+    private var lastRightInset: Int = 0
     private var lastBottomInset: Int = 0
+    private var builtInSkinController: BuiltInSkinController? = null
+    private var activeBuiltInSkin: BuiltInSkin = BuiltInSkin.CLASSIC
+    private var latestTelemetry: RadioHardwareTelemetry = RadioTelemetryBridge.telemetry.value
 
     private val settingsPrefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (_binding == null || !isAdded) return@OnSharedPreferenceChangeListener
@@ -250,11 +264,13 @@ class RadioList : Fragment() {
     private val playbackStateObserver = Observer<GTRadioPlaybackState> { state ->
         currentPlaybackState = state ?: EMPTY_PLAYBACK_STATE
         updateDynamicThemePlaybackUi()
+        updateBuiltInSkinPlaybackUi()
     }
 
     private val mediaMetadataObserver = Observer<MediaMetadata> { meta ->
         currentMetadata = meta ?: NOTHING_PLAYING
         updateDynamicThemePlaybackUi()
+        updateBuiltInSkinPlaybackUi()
     }
 
     private val listAdapter = MediaItemListAdapter { clickedItem ->
@@ -601,14 +617,18 @@ class RadioList : Fragment() {
 
         ViewCompat.setOnApplyWindowInsetsListener(binding.root) { _, insets ->
             val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            lastLeftInset = systemBars.left
             lastTopInset = systemBars.top
+            lastRightInset = systemBars.right
             lastBottomInset = systemBars.bottom
             applyThemeInsets(activeThemePack)
+            builtInSkinController?.applyInsets(lastLeftInset, lastTopInset, lastRightInset, lastBottomInset)
             insets
         }
 
         val targetName = if (groupName.isNotBlank()) groupName else stationGroupId
-        val cachedPack = if (DynamicThemeManager.isDynamicThemeEnabled(requireContext())) {
+        val dynamicEnabled = DynamicThemeManager.isDynamicThemeEnabled(requireContext())
+        val cachedPack = if (dynamicEnabled) {
             DynamicThemeManager.getCachedThemeForSeries(targetName)
         } else null
 
@@ -616,11 +636,22 @@ class RadioList : Fragment() {
             listAdapter.submitList(loadedStations)
             setupDynamicThemeIfAvailable(loadedStations)
         } else if (cachedPack?.hasFullThemeUi == true) {
+            detachBuiltInSkin()
             applyDynamicThemeShell(cachedPack)
+        } else if (!dynamicEnabled && BuiltInSkin.fromPrefs(requireContext()) != BuiltInSkin.CLASSIC) {
+            attachBuiltInSkin(BuiltInSkin.fromPrefs(requireContext()), emptyList())
         }
 
         musicServiceConnection?.playbackState?.observe(viewLifecycleOwner, playbackStateObserver)
         musicServiceConnection?.nowPlaying?.observe(viewLifecycleOwner, mediaMetadataObserver)
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                RadioTelemetryBridge.telemetry.collect { t ->
+                    latestTelemetry = t
+                    builtInSkinController?.updateTelemetry(t)
+                }
+            }
+        }
 
         setupVolumeControls()
 
@@ -961,18 +992,173 @@ class RadioList : Fragment() {
         }
     }
 
+    private fun createSkinController(skin: BuiltInSkin): BuiltInSkinController? {
+        return when (skin) {
+            BuiltInSkin.CLASSIC -> null
+            BuiltInSkin.MODERN_HEAD_UNIT -> ModernHeadUnitSkinController()
+        }
+    }
+
+    private fun detachBuiltInSkin() {
+        builtInSkinController?.detach()
+        builtInSkinController = null
+        activeBuiltInSkin = BuiltInSkin.CLASSIC
+        _binding?.builtInSkinHost?.let { host ->
+            host.removeAllViews()
+            host.visibility = View.GONE
+        }
+    }
+
+    private fun attachBuiltInSkin(skin: BuiltInSkin, children: List<MediaItem>) {
+        val b = _binding ?: return
+        b.dynamicThemeRoot.visibility = View.GONE
+        b.defaultRadioContainer.visibility = View.GONE
+        b.builtInSkinHost.visibility = View.VISIBLE
+        (activity as? MainActivity)?.setFullscreenThemeMode(true)
+
+        if (builtInSkinController == null || activeBuiltInSkin != skin) {
+            builtInSkinController?.detach()
+            val controller = createSkinController(skin) ?: return
+            activeBuiltInSkin = skin
+            builtInSkinController = controller
+            val seriesTitle = children.firstOrNull()?.mediaMetadata?.subtitle?.toString()
+                ?: children.firstOrNull()?.mediaMetadata?.groupName
+                ?: groupName.ifBlank { stationGroupId }
+            controller.attach(
+                container = b.builtInSkinHost,
+                seriesTitle = seriesTitle,
+                callbacks = object : BuiltInSkinCallbacks {
+                    override fun onBackClicked() {
+                        activity?.onBackPressedDispatcher?.onBackPressed()
+                    }
+
+                    override fun onTracklistClicked() {
+                        startActivity(Intent(requireContext(), TracklistActivity::class.java))
+                    }
+
+                    override fun onSettingsClicked() {
+                        startActivity(Intent(requireContext(), SettingsActivity::class.java))
+                    }
+
+                    override fun onStationSelected(item: MediaItem) {
+                        centeredMediaId = item.mediaId
+                        selectedStationTitle = item.mediaMetadata.title?.toString() ?: ""
+                        onStationClicked(item)
+                    }
+
+                    override fun onPrevClicked() {
+                        stepBuiltInSkinStation(-1)
+                    }
+
+                    override fun onPowerToggleClicked() {
+                        val isTracklist = currentMetadata.mediaId?.startsWith(TracklistContract.SONG_PREFIX) == true ||
+                            currentPlaybackState.extras?.getString(TracklistContract.EXTRA_PLAYBACK_MODE) == "TRACKLIST"
+                        if (currentPlaybackState.isPlaying && isTracklist) {
+                            musicServiceConnection?.transportControls?.pause()
+                        } else {
+                            toggleRadioPower()
+                        }
+                    }
+
+                    override fun onNextClicked() {
+                        stepBuiltInSkinStation(1)
+                    }
+                }
+            )
+            controller.applyInsets(lastLeftInset, lastTopInset, lastRightInset, lastBottomInset)
+        }
+        builtInSkinController?.updateStations(children)
+        builtInSkinController?.updateTelemetry(latestTelemetry)
+        updateBuiltInSkinPlaybackUi()
+    }
+
+    private fun stepBuiltInSkinStation(delta: Int) {
+        val controls = musicServiceConnection?.transportControls
+        val activeMediaId = currentMetadata.mediaId ?: ""
+        val activeBelongs = activeMediaId.isNotBlank() && loadedStations.any { it.mediaId == activeMediaId }
+        if (currentPlaybackState.isPlaying && activeBelongs && controls != null) {
+            if (delta < 0) controls.skipToPrevious() else controls.skipToNext()
+            return
+        }
+        if (loadedStations.isEmpty()) return
+        val curIdx = loadedStations.indexOfFirst { it.mediaId == centeredMediaId }.let {
+            if (it >= 0) it else 0
+        }
+        val nextIdx = (curIdx + delta + loadedStations.size) % loadedStations.size
+        val target = loadedStations[nextIdx]
+        centeredMediaId = target.mediaId
+        selectedStationTitle = target.mediaMetadata.title?.toString() ?: ""
+        controls?.playFromMediaId(target.mediaId, null)
+    }
+
+    private fun updateBuiltInSkinPlaybackUi() {
+        val controller = builtInSkinController ?: return
+        val isPlaying = currentPlaybackState.isPlaying
+        val sessionExtras = musicServiceConnection?.sessionExtras?.value
+        val playbackMode = sessionExtras?.getString(TracklistContract.EXTRA_PLAYBACK_MODE)
+            ?: currentPlaybackState.extras?.getString(TracklistContract.EXTRA_PLAYBACK_MODE)
+        val activeMediaId = currentMetadata.mediaId
+            ?: currentPlaybackState.extras?.getString(TracklistContract.EXTRA_STATION_ID)
+            ?: sessionExtras?.getString(TracklistContract.EXTRA_STATION_ID)
+            ?: ""
+        val isTracklist = playbackMode == "TRACKLIST" || activeMediaId.startsWith(TracklistContract.SONG_PREFIX)
+        val isSongOrShow = isPlaying && !DynamicThemeManager.isPlayingTuningNoise() && currentMetadata.isSong
+
+        val stationName = if (isPlaying) {
+            currentMetadata.stationName
+                ?: loadedStations.find { it.mediaId == activeMediaId }?.mediaMetadata?.title?.toString()
+                ?: ""
+        } else {
+            loadedStations.find { it.mediaId == centeredMediaId }?.mediaMetadata?.title?.toString()
+                ?: loadedStations.firstOrNull()?.mediaMetadata?.title?.toString()
+                ?: ""
+        }
+
+        val title = if (isPlaying && isSongOrShow) {
+            currentMetadata.title?.toString()
+        } else if (isPlaying) {
+            stationName.ifBlank { currentMetadata.title?.toString() }
+        } else {
+            null
+        }
+        val artist = if (isPlaying && isSongOrShow) currentMetadata.artist?.toString() else null
+        val album = if (isPlaying && isSongOrShow) {
+            currentMetadata.albumArtist?.toString() ?: currentMetadata.albumTitle?.toString()
+        } else null
+        val artwork = if (isPlaying) currentMetadata.iconBitmap else null
+
+        val dockActiveId = if (isTracklist) null else activeMediaId.ifBlank { centeredMediaId }
+        controller.updatePlayback(
+            isPlaying = isPlaying,
+            activeStationId = dockActiveId,
+            activeStationName = stationName,
+            title = title,
+            artist = artist,
+            album = album,
+            artwork = artwork,
+            isSongOrShow = isSongOrShow
+        )
+    }
+
     private fun applyDynamicTheme(pack: DynamicThemePack?, children: List<MediaItem>) {
         if (_binding == null) return
 
         if (pack == null || !pack.hasFullThemeUi) {
             activeThemePack = null
             binding.dynamicThemeRoot.visibility = View.GONE
-            binding.defaultRadioContainer.visibility = View.VISIBLE
-            (activity as? MainActivity)?.setFullscreenThemeMode(false)
-            listAdapter.submitList(children)
+            val selectedSkin = BuiltInSkin.fromPrefs(requireContext())
+            if (selectedSkin != BuiltInSkin.CLASSIC) {
+                attachBuiltInSkin(selectedSkin, children)
+            } else {
+                detachBuiltInSkin()
+                binding.defaultRadioContainer.visibility = View.VISIBLE
+                (activity as? MainActivity)?.setFullscreenThemeMode(false)
+                listAdapter.submitList(children)
+            }
             return
         }
 
+        detachBuiltInSkin()
         if (children.isEmpty()) {
             applyDynamicThemeShell(pack)
             return
@@ -1670,8 +1856,16 @@ class RadioList : Fragment() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (_binding != null && loadedStations.isNotEmpty()) {
+            setupDynamicThemeIfAvailable(loadedStations)
+        }
+    }
+
     override fun onDestroyView() {
         super.onDestroyView()
+        detachBuiltInSkin()
         cancelStripProgrammaticScroll()
         if (stationGroupId.isNotBlank()) {
             musicServiceConnection?.unsubscribe(stationGroupId, subscriptionCallback)

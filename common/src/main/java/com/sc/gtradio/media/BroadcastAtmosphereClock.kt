@@ -28,6 +28,13 @@ enum class WeatherState {
     STORM
 }
 
+data class ClockSnapshot(
+    val hour: Int,
+    val minute: Int,
+    val bucket: TimeOfDayBucket,
+    val isSimulated: Boolean
+)
+
 object BroadcastAtmosphereClock {
     const val PREF_KEY_ATMOSPHERIC_CYCLE = "atmospheric_time_weather_cycle_enabled"
 
@@ -75,47 +82,61 @@ object BroadcastAtmosphereClock {
         return weather
     }
 
-    fun getInGameTimeOfDay(era: SeriesEra, nowMs: Long): TimeOfDayBucket {
-        return when (era) {
-            SeriesEra.GEN2 -> {
-                val inGameHour = ((nowMs % GEN2_DAY_MS) / GEN2_HOUR_MS).toInt()
-                when (inGameHour) {
-                    in 3..11 -> TimeOfDayBucket.MORNING
-                    in 12..16 -> TimeOfDayBucket.GENERAL
-                    in 17..22 -> TimeOfDayBucket.EVENING
-                    else -> TimeOfDayBucket.NIGHT // 23..2
-                }
+    fun getClockSnapshot(
+        context: Context,
+        era: SeriesEra?,
+        nowMs: Long = System.currentTimeMillis()
+    ): ClockSnapshot {
+        if (era == null || !isAtmosphericCycleEnabled(context)) {
+            val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
+            val hour = cal.get(Calendar.HOUR_OF_DAY)
+            val minute = cal.get(Calendar.MINUTE)
+            val bucket = if (era != null) {
+                bucketForHour(era, hour)
+            } else {
+                bucketForHour(SeriesEra.GEN3_RPF3, hour)
             }
-            SeriesEra.GEN3_RPF3, SeriesEra.GEN3_RPF7 -> {
-                val inGameHour = ((nowMs % GEN3_DAY_MS) / GEN3_HOUR_MS).toInt()
-                when (inGameHour) {
-                    in 5..11 -> TimeOfDayBucket.MORNING
-                    in 12..16 -> TimeOfDayBucket.AFTERNOON
-                    in 17..21 -> TimeOfDayBucket.EVENING
-                    else -> TimeOfDayBucket.NIGHT // 22..4
-                }
-            }
+            return ClockSnapshot(hour = hour, minute = minute, bucket = bucket, isSimulated = false)
         }
+
+        val dayMs = if (era == SeriesEra.GEN2) GEN2_DAY_MS else GEN3_DAY_MS
+        val hourMs = if (era == SeriesEra.GEN2) GEN2_HOUR_MS else GEN3_HOUR_MS
+        val dayElapsedMs = Math.floorMod(nowMs, dayMs)
+        val hour = (dayElapsedMs / hourMs).toInt().coerceIn(0, 23)
+        val minute = (((dayElapsedMs % hourMs) * 60L) / hourMs).toInt().coerceIn(0, 59)
+        return ClockSnapshot(
+            hour = hour,
+            minute = minute,
+            bucket = bucketForHour(era, hour),
+            isSimulated = true
+        )
+    }
+
+    fun getInGameTimeOfDay(era: SeriesEra, nowMs: Long): TimeOfDayBucket {
+        val dayMs = if (era == SeriesEra.GEN2) GEN2_DAY_MS else GEN3_DAY_MS
+        val hourMs = if (era == SeriesEra.GEN2) GEN2_HOUR_MS else GEN3_HOUR_MS
+        val inGameHour = (Math.floorMod(nowMs, dayMs) / hourMs).toInt().coerceIn(0, 23)
+        return bucketForHour(era, inGameHour)
     }
 
     fun getLocalTimeOfDay(era: SeriesEra): TimeOfDayBucket {
         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        return bucketForHour(era, hour)
+    }
+
+    private fun bucketForHour(era: SeriesEra, hour: Int): TimeOfDayBucket {
         return when (era) {
-            SeriesEra.GEN2 -> {
-                when (hour) {
-                    in 3..11 -> TimeOfDayBucket.MORNING
-                    in 12..16 -> TimeOfDayBucket.GENERAL
-                    in 17..22 -> TimeOfDayBucket.EVENING
-                    else -> TimeOfDayBucket.NIGHT // 23..2
-                }
+            SeriesEra.GEN2 -> when (hour) {
+                in 3..11 -> TimeOfDayBucket.MORNING
+                in 12..16 -> TimeOfDayBucket.GENERAL
+                in 17..22 -> TimeOfDayBucket.EVENING
+                else -> TimeOfDayBucket.NIGHT // 23..2
             }
-            SeriesEra.GEN3_RPF3, SeriesEra.GEN3_RPF7 -> {
-                when (hour) {
-                    in 5..11 -> TimeOfDayBucket.MORNING
-                    in 12..16 -> TimeOfDayBucket.AFTERNOON
-                    in 17..21 -> TimeOfDayBucket.EVENING
-                    else -> TimeOfDayBucket.NIGHT // 22..4
-                }
+            SeriesEra.GEN3_RPF3, SeriesEra.GEN3_RPF7 -> when (hour) {
+                in 5..11 -> TimeOfDayBucket.MORNING
+                in 12..16 -> TimeOfDayBucket.AFTERNOON
+                in 17..21 -> TimeOfDayBucket.EVENING
+                else -> TimeOfDayBucket.NIGHT // 22..4
             }
         }
     }

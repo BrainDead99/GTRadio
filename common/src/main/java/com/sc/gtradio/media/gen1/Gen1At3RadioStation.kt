@@ -67,11 +67,31 @@ class Gen1At3RadioStation(
         return prefs.getBoolean("fetch_album_art_enabled", true)
     }
 
+    private val isTalkStationFlag: Boolean = stationInfo?.genre?.contains("talk", ignoreCase = true) == true
+
+    private fun emitAt3Telemetry(cue: Gen1TrackCue?) {
+        val segType = when {
+            cue != null -> cue.cueType.toSegmentType()
+            stationInfo != null && stationInfo.hostName.isNotBlank() -> RadioSegmentType.DJChatter
+            else -> RadioSegmentType.None
+        }
+        val isTalk = isTalkStationFlag || cue?.cueType == Gen1CueType.TALK
+        RadioTelemetryBridge.updatePlannedWeather(null)
+        RadioTelemetryBridge.updateBroadcastState(
+            era = null,
+            segmentType = segType,
+            cueType = cue?.cueType?.name,
+            isTalkStation = isTalk,
+            activeStationId = mediaId
+        )
+    }
+
     private fun updateDynamicMetadataFromPosition() {
         if (!isMetadataEnabled()) {
             if (activeCueKey != "__DISABLED__") {
                 activeCueKey = "__DISABLED__"
                 _currentMetadata = buildMetadata(null, null)
+                emitAt3Telemetry(null)
                 onMetadataChanged?.invoke(_currentMetadata)
             }
             return
@@ -101,6 +121,7 @@ class Gen1At3RadioStation(
             } else null
 
             _currentMetadata = buildMetadata(cue, cachedArt)
+            emitAt3Telemetry(cue)
             onMetadataChanged?.invoke(_currentMetadata)
 
             if (cue != null && cachedArt == null && isAlbumArtEnabled()) {
