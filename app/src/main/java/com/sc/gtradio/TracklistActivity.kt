@@ -1,10 +1,14 @@
 package com.sc.gtradio
 
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.SystemClock
+import android.text.SpannableString
+import android.text.style.ForegroundColorSpan
 import android.view.LayoutInflater
 import android.view.MenuItem
 import android.view.View
@@ -13,11 +17,13 @@ import android.widget.SeekBar
 import androidx.activity.addCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.DrawableCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
 import androidx.core.widget.ImageViewCompat
+import androidx.interpolator.view.animation.FastOutSlowInInterpolator
 import androidx.lifecycle.Observer
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
@@ -29,6 +35,9 @@ import com.sc.gtradio.databinding.ItemTracklistRowBinding
 import com.sc.gtradio.media.*
 import com.sc.gtradio.media.artwork.AlbumArtDownloader
 import com.sc.gtradio.media.core.TracklistContract
+import com.sc.gtradio.skins.AudioOutputRouteMonitor
+import com.sc.gtradio.skins.AudioRouteState
+import com.sc.gtradio.skins.AudioRouteType
 import com.sc.gtradio.skins.BuiltInSkin
 import com.sc.gtradio.skins.SkinStyleTokens
 import com.sc.gtradio.utils.InjectorUtils
@@ -39,6 +48,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.roundToInt
 
 class TracklistActivity : AppCompatActivity() {
 
@@ -68,7 +78,15 @@ class TracklistActivity : AppCompatActivity() {
     private var isActivityResumed = false
     private var lastSeekRequestTimeMs: Long = 0L
     private var appliedSkin: BuiltInSkin = BuiltInSkin.CLASSIC
+    private var appliedDayMode: Boolean = false
     private var skinTokens: SkinStyleTokens? = null
+
+    private var isFullscreenPlayerOpen = false
+    private var audioRouteMonitor: AudioOutputRouteMonitor? = null
+    private var latestAudioRoute: AudioRouteState = AudioRouteState(AudioRouteType.SPEAKER, "Phone Speaker")
+    private var fsBasePadLeft = 0
+    private var fsBasePadRight = 0
+    private var fsBasePadBottom = 0
 
     private fun Int.dpToPx(): Int = (this * resources.displayMetrics.density).toInt()
 
@@ -149,7 +167,8 @@ class TracklistActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         appliedSkin = BuiltInSkin.fromPrefs(this)
-        skinTokens = SkinStyleTokens.forSkin(appliedSkin)
+        appliedDayMode = SkinStyleTokens.isDayMode(this)
+        skinTokens = SkinStyleTokens.forSkin(appliedSkin, appliedDayMode)
         skinTokens?.let { setTheme(it.settingsThemeOverlayRes) }
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -157,12 +176,24 @@ class TracklistActivity : AppCompatActivity() {
 
         binding = ActivityTracklistBinding.inflate(layoutInflater)
         setContentView(binding.root)
+
+        val fsRoot = binding.fullscreenPlayer.fullscreenPlayerRoot
+        fsBasePadLeft = fsRoot.paddingLeft
+        fsBasePadRight = fsRoot.paddingRight
+        fsBasePadBottom = fsRoot.paddingBottom
+
         applySkinTokens()
+        applyFullscreenPlayerTheme()
 
         ViewCompat.setOnApplyWindowInsetsListener(binding.root) { _, insets ->
             val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             binding.root.updatePadding(top = systemBars.top)
             binding.bottomPlayerPanel.updatePadding(bottom = systemBars.bottom)
+            fsRoot.updatePadding(
+                left = fsBasePadLeft + systemBars.left,
+                right = fsBasePadRight + systemBars.right,
+                bottom = fsBasePadBottom + systemBars.bottom
+            )
             insets
         }
 
@@ -171,7 +202,7 @@ class TracklistActivity : AppCompatActivity() {
         }
 
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
-        supportActionBar?.title = getString(R.string.title_activity_tracklist)
+        applyActionBarTitle(getString(R.string.title_activity_tracklist))
 
         adapter = TracklistAdapter()
         binding.tracklistRecyclerView.layoutManager = LinearLayoutManager(this)
@@ -188,16 +219,57 @@ class TracklistActivity : AppCompatActivity() {
         if (musicServiceConnection.isConnected.value == true) {
             navigateTo(NavLevel.SERIES)
         }
+
+        if (savedInstanceState?.getBoolean(KEY_FULLSCREEN_OPEN, false) == true) {
+            isFullscreenPlayerOpen = true
+            fsRoot.visibility = View.VISIBLE
+            supportActionBar?.hide()
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_FULLSCREEN_OPEN, isFullscreenPlayerOpen)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        audioRouteMonitor = AudioOutputRouteMonitor(this) { route ->
+            latestAudioRoute = route
+            renderFullscreenAudioRoute(route)
+        }.also { it.start() }
+    }
+
+    override fun onStop() {
+        audioRouteMonitor?.stop()
+        audioRouteMonitor = null
+        super.onStop()
     }
 
     override fun onResume() {
         super.onResume()
-        if (BuiltInSkin.fromPrefs(this) != appliedSkin) {
+        val curSkin = BuiltInSkin.fromPrefs(this)
+        val curDay = SkinStyleTokens.isDayMode(this)
+        if (curSkin != appliedSkin || (curSkin != BuiltInSkin.CLASSIC && curDay != appliedDayMode)) {
             recreate()
             return
         }
         isActivityResumed = true
+        binding.fullscreenPlayer.fullscreenVisualizer.setPlaybackActive(
+            isFullscreenPlayerOpen && currentPlaybackState.isPlaying
+        )
         startTicker()
+    }
+
+    private fun applyActionBarTitle(rawTitle: CharSequence) {
+        val tokens = skinTokens
+        if (tokens != null) {
+            val span = SpannableString(rawTitle)
+            span.setSpan(ForegroundColorSpan(tokens.toolbarTitleColor), 0, span.length, 0)
+            supportActionBar?.title = span
+        } else {
+            supportActionBar?.title = rawTitle
+        }
     }
 
     private fun applySkinTokens() {
@@ -224,11 +296,150 @@ class TracklistActivity : AppCompatActivity() {
         window.navigationBarColor = tokens.navBarColor
         WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = tokens.lightStatusBar
         supportActionBar?.setBackgroundDrawable(ColorDrawable(tokens.toolbarBg))
+        ContextCompat.getDrawable(this, R.drawable.ic_skin_back_24)?.let { arrow ->
+            val wrapped = DrawableCompat.wrap(arrow).mutate()
+            DrawableCompat.setTint(wrapped, tokens.toolbarTitleColor)
+            supportActionBar?.setHomeAsUpIndicator(wrapped)
+        }
+        applyActionBarTitle(supportActionBar?.title ?: getString(R.string.title_activity_tracklist))
+    }
+
+    private fun applyFullscreenPlayerTheme() {
+        val fs = binding.fullscreenPlayer
+        val tokens = skinTokens
+        val isNightSystem = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+
+        val bgColor: Int
+        val artSurface: Int
+        val strokeColor: Int
+        val chipBg: Int
+        val textPrimary: Int
+        val textSecondary: Int
+        val accentColor: Int
+        val playIconTint: Int
+        val iconTint: Int
+
+        if (tokens != null) {
+            bgColor = tokens.windowBg
+            artSurface = tokens.cardSurface
+            strokeColor = tokens.cardStroke
+            chipBg = tokens.badgeBg
+            textPrimary = tokens.textPrimary
+            textSecondary = tokens.textSecondary
+            accentColor = tokens.accentColor
+            playIconTint = if (tokens.isDayMode) Color.WHITE else Color.parseColor("#090D14")
+            iconTint = tokens.iconTint
+            fs.fullscreenVisualizer.applyThemeColors(
+                baselineColor = tokens.visualizerTrackColor,
+                barStart = tokens.visualizerBarStart,
+                barMid = tokens.visualizerBarMid,
+                barEnd = tokens.visualizerBarEnd,
+                capColor = tokens.visualizerCapColor,
+                glowStart = tokens.visualizerGlowStart,
+                glowEnd = tokens.visualizerGlowEnd
+            )
+        } else {
+            accentColor = ContextCompat.getColor(this, R.color.yellow_500)
+            playIconTint = Color.parseColor("#111827")
+            if (isNightSystem) {
+                bgColor = Color.parseColor("#121212")
+                artSurface = Color.parseColor("#1E1E1E")
+                strokeColor = Color.parseColor("#2E2E2E")
+                chipBg = Color.parseColor("#262626")
+                textPrimary = Color.parseColor("#F8FAFC")
+                textSecondary = Color.parseColor("#9CA3AF")
+                iconTint = Color.parseColor("#E5E7EB")
+                fs.fullscreenVisualizer.applyThemeColors(
+                    baselineColor = Color.parseColor("#2E2E2E"),
+                    barStart = Color.parseColor("#D97706"),
+                    barMid = accentColor,
+                    barEnd = Color.parseColor("#FEF08A"),
+                    capColor = Color.parseColor("#FEF9C3"),
+                    glowStart = Color.parseColor("#18D97706"),
+                    glowEnd = Color.parseColor("#34FCBD1C")
+                )
+            } else {
+                bgColor = Color.parseColor("#FAFAFA")
+                artSurface = Color.WHITE
+                strokeColor = Color.parseColor("#E2E8F0")
+                chipBg = Color.parseColor("#F1F5F9")
+                textPrimary = Color.parseColor("#111827")
+                textSecondary = Color.parseColor("#4B5563")
+                iconTint = Color.parseColor("#1F2937")
+                fs.fullscreenVisualizer.applyThemeColors(
+                    baselineColor = Color.parseColor("#E5E7EB"),
+                    barStart = Color.parseColor("#D97706"),
+                    barMid = accentColor,
+                    barEnd = Color.parseColor("#FDE047"),
+                    capColor = Color.parseColor("#111827"),
+                    glowStart = Color.parseColor("#18D97706"),
+                    glowEnd = Color.parseColor("#2EFCBD1C")
+                )
+            }
+        }
+
+        val density = resources.displayMetrics.density
+        fs.fullscreenPlayerRoot.setBackgroundColor(bgColor)
+        ImageViewCompat.setImageTintList(fs.fullscreenCollapseButton, ColorStateList.valueOf(iconTint))
+        fs.fullscreenModeSubtitle.setTextColor(accentColor)
+        fs.fullscreenStationName.setTextColor(textPrimary)
+
+        fs.fullscreenAudioRouteChip.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(chipBg)
+            cornerRadius = 999f * density
+            setStroke((1f * density).roundToInt().coerceAtLeast(1), strokeColor)
+        }
+        renderFullscreenAudioRoute(latestAudioRoute)
+
+        fs.fullscreenAlbumArt.setBackgroundColor(artSurface)
+        fs.fullscreenAlbumArt.strokeColor = ColorStateList.valueOf(strokeColor)
+        fs.fullscreenTrackTitle.setTextColor(textPrimary)
+        fs.fullscreenTrackSubtitle.setTextColor(textSecondary)
+        fs.fullscreenElapsedTime.setTextColor(textSecondary)
+        fs.fullscreenTotalTime.setTextColor(textSecondary)
+
+        fs.fullscreenSeekBar.progressTintList = ColorStateList.valueOf(accentColor)
+        fs.fullscreenSeekBar.thumbTintList = ColorStateList.valueOf(accentColor)
+        fs.fullscreenSeekBar.progressBackgroundTintList = ColorStateList.valueOf(strokeColor)
+
+        ImageViewCompat.setImageTintList(fs.fullscreenPrevButton, ColorStateList.valueOf(iconTint))
+        ImageViewCompat.setImageTintList(fs.fullscreenNextButton, ColorStateList.valueOf(iconTint))
+
+        fs.fullscreenPlayPauseButton.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(accentColor)
+        }
+        ImageViewCompat.setImageTintList(fs.fullscreenPlayPauseButton, ColorStateList.valueOf(playIconTint))
+    }
+
+    private fun renderFullscreenAudioRoute(route: AudioRouteState) {
+        val fs = binding.fullscreenPlayer
+        val tokens = skinTokens
+        val isNightSystem = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val textPrimary = tokens?.textPrimary ?: if (isNightSystem) Color.parseColor("#F8FAFC") else Color.parseColor("#111827")
+        val textSecondary = tokens?.textSecondary ?: if (isNightSystem) Color.parseColor("#9CA3AF") else Color.parseColor("#4B5563")
+        val accent = tokens?.accentColor ?: ContextCompat.getColor(this, R.color.yellow_500)
+        val accentSec = tokens?.accentSecondary ?: accent
+
+        fs.fullscreenAudioRouteIcon.setImageResource(route.iconRes())
+        val iconColor = when (route.type) {
+            AudioRouteType.BLUETOOTH -> accentSec
+            AudioRouteType.USB, AudioRouteType.WIRED_AUX -> accent
+            AudioRouteType.SPEAKER -> textSecondary
+        }
+        ImageViewCompat.setImageTintList(fs.fullscreenAudioRouteIcon, ColorStateList.valueOf(iconColor))
+        fs.fullscreenAudioRouteText.setTextColor(textPrimary)
+        if (fs.fullscreenAudioRouteText.text?.toString() != route.label) {
+            fs.fullscreenAudioRouteText.text = route.label
+        }
+        fs.fullscreenAudioRouteText.isSelected = true
     }
 
     override fun onPause() {
         super.onPause()
         isActivityResumed = false
+        binding.fullscreenPlayer.fullscreenVisualizer.setPlaybackActive(false)
         stopTicker()
     }
 
@@ -265,7 +476,7 @@ class TracklistActivity : AppCompatActivity() {
                 currentGroupName = null
                 currentStationId = null
                 currentStationName = null
-                supportActionBar?.title = getString(R.string.title_activity_tracklist)
+                applyActionBarTitle(getString(R.string.title_activity_tracklist))
                 currentSubscribedId = TracklistContract.ROOT_ID
             }
             NavLevel.STATIONS -> {
@@ -274,14 +485,14 @@ class TracklistActivity : AppCompatActivity() {
                 currentGroupName = name
                 currentStationId = null
                 currentStationName = null
-                supportActionBar?.title = name ?: getString(R.string.title_activity_tracklist)
+                applyActionBarTitle(name ?: getString(R.string.title_activity_tracklist))
                 currentSubscribedId = TracklistContract.GROUP_PREFIX + (id ?: "")
             }
             NavLevel.SONGS -> {
                 currentLevel = NavLevel.SONGS
                 currentStationId = id
                 currentStationName = name
-                supportActionBar?.title = name ?: currentGroupName ?: getString(R.string.title_activity_tracklist)
+                applyActionBarTitle(name ?: currentGroupName ?: getString(R.string.title_activity_tracklist))
                 currentSubscribedId = TracklistContract.STATION_PREFIX + (id ?: "")
             }
         }
@@ -297,6 +508,10 @@ class TracklistActivity : AppCompatActivity() {
     }
 
     private fun handleBackPress(): Boolean {
+        if (isFullscreenPlayerOpen) {
+            collapseFullscreenPlayer()
+            return true
+        }
         return when (currentLevel) {
             NavLevel.SONGS -> {
                 navigateTo(NavLevel.STATIONS, currentGroupId, currentGroupName)
@@ -326,44 +541,133 @@ class TracklistActivity : AppCompatActivity() {
         return handleBackPress() || super.onSupportNavigateUp()
     }
 
-    private fun setupPlayerControls() {
-        binding.playerTrackTitle.isSelected = true
+    private fun expandFullscreenPlayer() {
+        if (isFullscreenPlayerOpen) return
+        if (currentNowPlaying.mediaId.isNullOrBlank() && currentStationName.isNullOrBlank()) return
 
-        binding.playPauseButton.setOnClickListener {
-            if (currentPlaybackState.isPlaying) {
-                musicServiceConnection.transportControls.pause()
-            } else {
-                val curMediaId = currentNowPlaying.mediaId
-                if (!curMediaId.isNullOrBlank()) {
-                    musicServiceConnection.transportControls.play()
-                } else if (currentLevel == NavLevel.SONGS && currentItems.isNotEmpty()) {
-                    currentItems.firstOrNull()?.mediaId?.let { firstId ->
-                        musicServiceConnection.transportControls.playFromMediaId(firstId, null)
-                    }
+        isFullscreenPlayerOpen = true
+        supportActionBar?.hide()
+
+        val fs = binding.fullscreenPlayer
+        val fsRoot = fs.fullscreenPlayerRoot
+        fsRoot.animate().cancel()
+        val slideOffset = (resources.displayMetrics.heightPixels * 0.14f).coerceAtLeast(80f)
+        fsRoot.alpha = 0f
+        fsRoot.translationY = slideOffset
+        fsRoot.visibility = View.VISIBLE
+        fsRoot.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(260L)
+            .setInterpolator(FastOutSlowInInterpolator())
+            .start()
+
+        fs.fullscreenTrackTitle.isSelected = true
+        fs.fullscreenTrackSubtitle.isSelected = true
+        fs.fullscreenAudioRouteText.isSelected = true
+        if (currentNowPlaying.mediaId.isNullOrBlank() && !currentStationName.isNullOrBlank()) {
+            fs.fullscreenStationName.text = currentStationName
+        }
+        fs.fullscreenVisualizer.setPlaybackActive(currentPlaybackState.isPlaying)
+        updateDurationAndPosition()
+    }
+
+    private fun collapseFullscreenPlayer() {
+        if (!isFullscreenPlayerOpen) return
+        isFullscreenPlayerOpen = false
+        val fs = binding.fullscreenPlayer
+        val fsRoot = fs.fullscreenPlayerRoot
+        fs.fullscreenVisualizer.setPlaybackActive(false)
+        supportActionBar?.show()
+
+        fsRoot.animate().cancel()
+        val slideOffset = (resources.displayMetrics.heightPixels * 0.14f).coerceAtLeast(80f)
+        fsRoot.animate()
+            .alpha(0f)
+            .translationY(slideOffset)
+            .setDuration(240L)
+            .setInterpolator(FastOutSlowInInterpolator())
+            .withEndAction {
+                if (!isFullscreenPlayerOpen) {
+                    fsRoot.visibility = View.GONE
+                    fsRoot.alpha = 1f
+                    fsRoot.translationY = 0f
+                }
+            }
+            .start()
+    }
+
+    private fun triggerPlayPause() {
+        if (currentPlaybackState.isPlaying) {
+            musicServiceConnection.transportControls.pause()
+        } else {
+            val curMediaId = currentNowPlaying.mediaId
+            if (!curMediaId.isNullOrBlank()) {
+                musicServiceConnection.transportControls.play()
+            } else if (currentLevel == NavLevel.SONGS && currentItems.isNotEmpty()) {
+                currentItems.firstOrNull()?.mediaId?.let { firstId ->
+                    musicServiceConnection.transportControls.playFromMediaId(firstId, null)
                 }
             }
         }
+    }
+
+    private fun setupPlayerControls() {
+        val fs = binding.fullscreenPlayer
+        binding.playerTrackTitle.isSelected = true
+        fs.fullscreenTrackTitle.isSelected = true
+        fs.fullscreenTrackSubtitle.isSelected = true
+        fs.fullscreenAudioRouteText.isSelected = true
+
+        binding.bottomPlayerPanel.setOnClickListener {
+            expandFullscreenPlayer()
+        }
+        fs.fullscreenCollapseButton.setOnClickListener {
+            collapseFullscreenPlayer()
+        }
+
+        binding.playPauseButton.setOnClickListener { triggerPlayPause() }
+        fs.fullscreenPlayPauseButton.setOnClickListener { triggerPlayPause() }
 
         binding.prevButton.setOnClickListener {
+            musicServiceConnection.transportControls.skipToPrevious()
+        }
+        fs.fullscreenPrevButton.setOnClickListener {
             musicServiceConnection.transportControls.skipToPrevious()
         }
 
         binding.nextButton.setOnClickListener {
             musicServiceConnection.transportControls.skipToNext()
         }
+        fs.fullscreenNextButton.setOnClickListener {
+            musicServiceConnection.transportControls.skipToNext()
+        }
 
         binding.shuffleButton.setOnClickListener {
+            musicServiceConnection.transportControls.sendCustomAction(TracklistContract.ACTION_TOGGLE_SHUFFLE, null)
+        }
+        fs.fullscreenShuffleButton.setOnClickListener {
             musicServiceConnection.transportControls.sendCustomAction(TracklistContract.ACTION_TOGGLE_SHUFFLE, null)
         }
 
         binding.repeatButton.setOnClickListener {
             musicServiceConnection.transportControls.sendCustomAction(TracklistContract.ACTION_CYCLE_REPEAT, null)
         }
+        fs.fullscreenRepeatButton.setOnClickListener {
+            musicServiceConnection.transportControls.sendCustomAction(TracklistContract.ACTION_CYCLE_REPEAT, null)
+        }
 
-        binding.scrubSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+        val sharedSeekListener = object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (fromUser) {
-                    binding.elapsedTimeText.text = formatDurationMs(progress.toLong())
+                    val formatted = formatDurationMs(progress.toLong())
+                    binding.elapsedTimeText.text = formatted
+                    fs.fullscreenElapsedTime.text = formatted
+                    if (seekBar === binding.scrubSeekBar) {
+                        fs.fullscreenSeekBar.progress = progress
+                    } else {
+                        binding.scrubSeekBar.progress = progress
+                    }
                 }
             }
 
@@ -377,10 +681,13 @@ class TracklistActivity : AppCompatActivity() {
                 val targetMs = (seekBar?.progress ?: 0).toLong()
                 musicServiceConnection.transportControls.seekTo(targetMs)
             }
-        })
+        }
+        binding.scrubSeekBar.setOnSeekBarChangeListener(sharedSeekListener)
+        fs.fullscreenSeekBar.setOnSeekBarChangeListener(sharedSeekListener)
     }
 
     private fun updateDurationAndPosition() {
+        val fs = binding.fullscreenPlayer
         val currentMode = musicServiceConnection.sessionExtras.value?.getString(TracklistContract.EXTRA_PLAYBACK_MODE)
             ?: currentPlaybackState.extras?.getString(TracklistContract.EXTRA_PLAYBACK_MODE)
         val durationMs = musicServiceConnection.durationMs()
@@ -392,30 +699,50 @@ class TracklistActivity : AppCompatActivity() {
             binding.scrubSeekBar.progress = 0
             binding.totalTimeText.text = "LIVE"
             binding.elapsedTimeText.text = ""
+            fs.fullscreenSeekBar.isEnabled = false
+            fs.fullscreenSeekBar.max = 0
+            fs.fullscreenSeekBar.progress = 0
+            fs.fullscreenTotalTime.text = "LIVE"
+            fs.fullscreenElapsedTime.text = ""
             return
         }
 
         if (durationMs > 0L) {
             binding.scrubSeekBar.isEnabled = true
-            if (binding.scrubSeekBar.max != durationMs.toInt()) {
-                binding.scrubSeekBar.max = durationMs.toInt()
+            fs.fullscreenSeekBar.isEnabled = true
+            val maxInt = durationMs.toInt()
+            if (binding.scrubSeekBar.max != maxInt) {
+                binding.scrubSeekBar.max = maxInt
             }
-            binding.totalTimeText.text = formatDurationMs(durationMs)
+            if (fs.fullscreenSeekBar.max != maxInt) {
+                fs.fullscreenSeekBar.max = maxInt
+            }
+            val totalStr = formatDurationMs(durationMs)
+            binding.totalTimeText.text = totalStr
+            fs.fullscreenTotalTime.text = totalStr
         } else {
             binding.scrubSeekBar.isEnabled = false
             binding.scrubSeekBar.max = 0
             binding.totalTimeText.text = "-:--"
+            fs.fullscreenSeekBar.isEnabled = false
+            fs.fullscreenSeekBar.max = 0
+            fs.fullscreenTotalTime.text = "-:--"
         }
         val isSeekingOrSettling = isUserSeeking || (SystemClock.elapsedRealtime() - lastSeekRequestTimeMs < 800L)
         if (!isSeekingOrSettling) {
             val currentPos = musicServiceConnection.currentPositionMs()
             val clampedPos = if (durationMs > 0L) currentPos.coerceIn(0L, durationMs) else currentPos.coerceAtLeast(0L)
-            binding.scrubSeekBar.progress = clampedPos.toInt()
-            binding.elapsedTimeText.text = formatDurationMs(clampedPos)
+            val clampedInt = clampedPos.toInt()
+            val elapsedStr = formatDurationMs(clampedPos)
+            binding.scrubSeekBar.progress = clampedInt
+            binding.elapsedTimeText.text = elapsedStr
+            fs.fullscreenSeekBar.progress = clampedInt
+            fs.fullscreenElapsedTime.text = elapsedStr
         }
     }
 
     private fun updateNowPlaying(metadata: MediaMetadata) {
+        val fs = binding.fullscreenPlayer
         val mediaId = metadata.mediaId
         if (!mediaId.isNullOrBlank()) {
             val title = metadata.title ?: getString(R.string.nothing_playing)
@@ -438,11 +765,33 @@ class TracklistActivity : AppCompatActivity() {
                 binding.playerTrackSubtitle.text = sub
                 binding.playerTrackSubtitle.visibility = if (sub.isBlank()) View.GONE else View.VISIBLE
 
+                val stationName = metadata.albumTitle?.toString()?.takeIf { it.isNotBlank() }
+                    ?: metadata.description?.toString()?.takeIf { it.isNotBlank() }
+                    ?: metadata.extras?.getString(TracklistContract.EXTRA_TRACK_ALBUM)?.takeIf { it.isNotBlank() }
+                    ?: currentStationName
+                    ?: getString(R.string.title_activity_tracklist)
+                fs.fullscreenStationName.text = stationName
+                fs.fullscreenTrackTitle.text = title
+
+                val artistStr = metadata.artist?.toString()?.takeIf { it.isNotBlank() } ?: sub.takeIf { it.isNotBlank() }
+                val albumStr = metadata.albumArtist?.toString()?.takeIf { it.isNotBlank() && !it.equals(artistStr, ignoreCase = true) }
+                    ?: metadata.albumTitle?.toString()?.takeIf {
+                        it.isNotBlank() && !it.equals(artistStr, ignoreCase = true) && !it.equals(stationName, ignoreCase = true)
+                    }
+                val fsSub = listOfNotNull(artistStr, albumStr).joinToString(" • ")
+                fs.fullscreenTrackSubtitle.text = fsSub
+                fs.fullscreenTrackSubtitle.visibility = if (fsSub.isBlank()) View.GONE else View.VISIBLE
+
                 val bmp = metadata.iconBitmap
                 if (bmp != null) {
                     binding.playerAlbumArt.setImageBitmap(bmp)
+                    ImageViewCompat.setImageTintList(fs.fullscreenAlbumArt, null)
+                    fs.fullscreenAlbumArt.setImageBitmap(bmp)
                 } else {
                     binding.playerAlbumArt.setImageResource(R.drawable.music_note_24px)
+                    val fallbackTint = skinTokens?.textSecondary ?: Color.GRAY
+                    fs.fullscreenAlbumArt.setImageResource(R.drawable.music_note_24px)
+                    ImageViewCompat.setImageTintList(fs.fullscreenAlbumArt, ColorStateList.valueOf(fallbackTint))
                 }
             }
 
@@ -463,18 +812,35 @@ class TracklistActivity : AppCompatActivity() {
                 binding.scrubSeekBar.max = 0
                 binding.elapsedTimeText.text = ""
                 binding.totalTimeText.text = "-:--"
+
+                fs.fullscreenStationName.text = currentStationName ?: getString(R.string.title_activity_tracklist)
+                fs.fullscreenTrackTitle.text = getString(R.string.nothing_playing)
+                fs.fullscreenTrackSubtitle.text = ""
+                fs.fullscreenTrackSubtitle.visibility = View.GONE
+                val fallbackTint = skinTokens?.textSecondary ?: Color.GRAY
+                fs.fullscreenAlbumArt.setImageResource(R.drawable.music_note_24px)
+                ImageViewCompat.setImageTintList(fs.fullscreenAlbumArt, ColorStateList.valueOf(fallbackTint))
+                fs.fullscreenSeekBar.isEnabled = false
+                fs.fullscreenSeekBar.progress = 0
+                fs.fullscreenSeekBar.max = 0
+                fs.fullscreenElapsedTime.text = ""
+                fs.fullscreenTotalTime.text = "-:--"
             }
         }
     }
 
     private fun updatePlaybackState(state: GTRadioPlaybackState) {
+        val fs = binding.fullscreenPlayer
         if (state.isPlaying) {
             binding.playPauseButton.setImageResource(R.drawable.pause_24px)
+            fs.fullscreenPlayPauseButton.setImageResource(R.drawable.pause_24px)
             startTicker()
         } else {
             binding.playPauseButton.setImageResource(R.drawable.play_arrow_24px)
+            fs.fullscreenPlayPauseButton.setImageResource(R.drawable.play_arrow_24px)
             stopTicker()
         }
+        fs.fullscreenVisualizer.setPlaybackActive(isFullscreenPlayerOpen && state.isPlaying)
 
         val activeAccent = skinTokens?.accentColor ?: ContextCompat.getColor(this, R.color.yellow_500)
         val inactiveControl = skinTokens?.textSecondary ?: Color.GRAY
@@ -482,9 +848,13 @@ class TracklistActivity : AppCompatActivity() {
         if (shuffleOn) {
             binding.shuffleButton.setColorFilter(activeAccent)
             binding.shuffleButton.alpha = 1.0f
+            fs.fullscreenShuffleButton.setColorFilter(activeAccent)
+            fs.fullscreenShuffleButton.alpha = 1.0f
         } else {
             binding.shuffleButton.setColorFilter(inactiveControl)
             binding.shuffleButton.alpha = 0.5f
+            fs.fullscreenShuffleButton.setColorFilter(inactiveControl)
+            fs.fullscreenShuffleButton.alpha = 0.5f
         }
 
         val repeatMode = state.extras?.getInt(TracklistContract.EXTRA_REPEAT_MODE, TracklistContract.REPEAT_MODE_NONE)
@@ -494,16 +864,25 @@ class TracklistActivity : AppCompatActivity() {
                 binding.repeatButton.setImageResource(R.drawable.repeat_one_24px)
                 binding.repeatButton.setColorFilter(activeAccent)
                 binding.repeatButton.alpha = 1.0f
+                fs.fullscreenRepeatButton.setImageResource(R.drawable.repeat_one_24px)
+                fs.fullscreenRepeatButton.setColorFilter(activeAccent)
+                fs.fullscreenRepeatButton.alpha = 1.0f
             }
             TracklistContract.REPEAT_MODE_ALL -> {
                 binding.repeatButton.setImageResource(R.drawable.repeat_24px)
                 binding.repeatButton.setColorFilter(activeAccent)
                 binding.repeatButton.alpha = 1.0f
+                fs.fullscreenRepeatButton.setImageResource(R.drawable.repeat_24px)
+                fs.fullscreenRepeatButton.setColorFilter(activeAccent)
+                fs.fullscreenRepeatButton.alpha = 1.0f
             }
             else -> {
                 binding.repeatButton.setImageResource(R.drawable.repeat_24px)
                 binding.repeatButton.setColorFilter(inactiveControl)
                 binding.repeatButton.alpha = 0.5f
+                fs.fullscreenRepeatButton.setImageResource(R.drawable.repeat_24px)
+                fs.fullscreenRepeatButton.setColorFilter(inactiveControl)
+                fs.fullscreenRepeatButton.alpha = 0.5f
             }
         }
 
@@ -629,4 +1008,8 @@ class TracklistActivity : AppCompatActivity() {
 
     private class TracklistViewHolder(val binding: ItemTracklistRowBinding) :
         RecyclerView.ViewHolder(binding.root)
+
+    companion object {
+        private const val KEY_FULLSCREEN_OPEN = "fullscreen_player_open"
+    }
 }

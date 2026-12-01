@@ -396,7 +396,31 @@ object DynamicThemeManager {
 
     fun findThemeForSeries(context: Context, seriesName: String, libraryRootDoc: DocumentFile? = null): DynamicThemePack? {
         if (seriesName.isBlank() || !isDynamicThemeEnabled(context)) return null
+        return findThemePackForSeriesInternal(context, seriesName, libraryRootDoc)?.takeIf { it.hasThemeJson }
+    }
 
+    /**
+     * Resolves a matching theme pack for station icon lookup regardless of whether
+     * Dynamic Theme UI is enabled. Used by Built-In Skins so preset tiles and hero
+     * fallback still display crisp series icons from Dynamic Theme/<Series>/icon/.
+     */
+    fun findThemePackForIcons(context: Context, seriesName: String, libraryRootDoc: DocumentFile? = null): DynamicThemePack? {
+        if (seriesName.isBlank()) return null
+        return findThemePackForSeriesInternal(context, seriesName, libraryRootDoc)
+    }
+
+    fun resolveStationIconUriForSeries(context: Context, seriesName: String, stationName: String): Uri? {
+        if (seriesName.isBlank() || stationName.isBlank()) return null
+        val pack = findThemePackForIcons(context, seriesName) ?: return null
+        return resolveStationIconUri(pack.stationIconUris, stationName)
+            ?: resolveStationIconUri(pack.stationOffIconUris, stationName)
+    }
+
+    private fun findThemePackForSeriesInternal(
+        context: Context,
+        seriesName: String,
+        libraryRootDoc: DocumentFile? = null
+    ): DynamicThemePack? {
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
         val currentThemeUri = prefs.getString("dynamic_theme_uri", "") ?: ""
         val currentLibUri = prefs.getString("radio_folders_uri", "") ?: ""
@@ -540,14 +564,26 @@ object DynamicThemeManager {
         val folderName = themeDir.name ?: return null
         val simpleChildren = runCatching { themeDir.listSimpleFiles(context) }.getOrElse { emptyArray() }
         val jsonInfo = simpleChildren.firstOrNull { !it.isDirectory && it.name.equals("theme.json", ignoreCase = true) }
-            ?: return null
+        val hasThemeJson = jsonInfo != null
+        val hasIconSubdir = simpleChildren.any {
+            it.isDirectory && (it.name.equals("icon", ignoreCase = true) || it.name.equals("icons", ignoreCase = true))
+        }
+        if (!hasThemeJson && !hasIconSubdir) return null
 
-        val jsonText = runCatching {
-            context.contentResolver.openInputStream(jsonInfo.uri)?.bufferedReader()?.use { it.readText() } ?: ""
-        }.getOrElse { "" }
-        if (jsonText.isBlank()) return null
+        val jsonText = if (jsonInfo != null) {
+            runCatching {
+                context.contentResolver.openInputStream(jsonInfo.uri)?.bufferedReader()?.use { it.readText() } ?: ""
+            }.getOrElse { "" }
+        } else {
+            ""
+        }
+        if (hasThemeJson && jsonText.isBlank()) return null
 
-        val cleanJson = if (jsonText.trim().endsWith("}")) jsonText else (jsonText.trim() + "}")
+        val cleanJson = when {
+            jsonText.isBlank() -> "{}"
+            jsonText.trim().endsWith("}") -> jsonText
+            else -> jsonText.trim() + "}"
+        }
         val obj = try { JSONObject(cleanJson) } catch (_: Exception) { JSONObject() }
 
         val seriesName = obj.optString("seriesName", folderName)
@@ -711,6 +747,9 @@ object DynamicThemeManager {
         if (onIcons.isEmpty() && offIcons.isNotEmpty()) {
             onIcons.putAll(offIcons)
         }
+        if (!hasThemeJson && onIcons.isEmpty() && offIcons.isEmpty()) {
+            return null
+        }
 
         val layoutStyle = optStringAny(
             obj,
@@ -752,7 +791,7 @@ object DynamicThemeManager {
             stationOffIconUris = offIcons,
             noiseSoundUris = noiseUris,
             layoutStyle = layoutStyle,
-            hasThemeJson = true,
+            hasThemeJson = hasThemeJson,
             bleedStatusBar = bleedStatusBar,
             accentColor = accentColor,
             metadataTypeface = metadataTf,

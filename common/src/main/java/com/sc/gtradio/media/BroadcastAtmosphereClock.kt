@@ -56,28 +56,42 @@ object BroadcastAtmosphereClock {
         return prefs.getBoolean(PREF_KEY_ATMOSPHERIC_CYCLE, true)
     }
 
-    fun getTimeOfDay(context: Context, era: SeriesEra, nowMs: Long = System.currentTimeMillis()): TimeOfDayBucket {
+    fun getTimeOfDay(
+        context: Context,
+        era: SeriesEra,
+        nowMs: Long = System.currentTimeMillis(),
+        log: Boolean = true
+    ): TimeOfDayBucket {
         val enabled = isAtmosphericCycleEnabled(context)
         val bucket = if (enabled) {
             getInGameTimeOfDay(era, nowMs)
         } else {
             getLocalTimeOfDay(era)
         }
-        GTRadioLogger.logVerbose("ATMOS") {
-            "getTimeOfDay: era=$era, mode=${if (enabled) "IN_GAME_CYCLE" else "LOCAL_CLOCK"}, bucket=$bucket"
+        if (log) {
+            GTRadioLogger.logVerbose("ATMOS") {
+                "getTimeOfDay: era=$era, mode=${if (enabled) "IN_GAME_CYCLE" else "LOCAL_CLOCK"}, bucket=$bucket"
+            }
         }
         return bucket
     }
 
-    fun getWeather(context: Context, era: SeriesEra, nowMs: Long = System.currentTimeMillis()): WeatherState {
+    fun getWeather(
+        context: Context,
+        era: SeriesEra,
+        nowMs: Long = System.currentTimeMillis(),
+        log: Boolean = true
+    ): WeatherState {
         val enabled = isAtmosphericCycleEnabled(context)
         val weather = if (enabled) {
             getInGameWeather(era, nowMs)
         } else {
             getLocalWeather(era, nowMs)
         }
-        GTRadioLogger.logVerbose("ATMOS") {
-            "getWeather: era=$era, mode=${if (enabled) "IN_GAME_CYCLE" else "LOCAL_CLOCK"}, weather=$weather"
+        if (log) {
+            GTRadioLogger.logVerbose("ATMOS") {
+                "getWeather: era=$era, mode=${if (enabled) "IN_GAME_CYCLE" else "LOCAL_CLOCK"}, weather=$weather"
+            }
         }
         return weather
     }

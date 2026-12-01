@@ -43,6 +43,7 @@ class MainActivity : AppCompatActivity() {
     private var defaultWindowBackground: Drawable? = null
     private var defaultRootBackground: Drawable? = null
     private var appliedSkin: BuiltInSkin = BuiltInSkin.CLASSIC
+    private var appliedDayMode: Boolean = false
     private var skinTokens: SkinStyleTokens? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -68,7 +69,8 @@ class MainActivity : AppCompatActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
         appliedSkin = BuiltInSkin.fromPrefs(this)
-        skinTokens = SkinStyleTokens.forSkin(appliedSkin)
+        appliedDayMode = SkinStyleTokens.isDayMode(this)
+        skinTokens = SkinStyleTokens.forSkin(appliedSkin, appliedDayMode)
 
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
@@ -96,6 +98,12 @@ class MainActivity : AppCompatActivity() {
 
         navController.addOnDestinationChangedListener { _, destination, _ ->
             if (destination.id == R.id.FirstFragment) {
+                val curSkin = BuiltInSkin.fromPrefs(this)
+                val curDay = SkinStyleTokens.isDayMode(this)
+                if (curSkin != appliedSkin || (curSkin != BuiltInSkin.CLASSIC && curDay != appliedDayMode)) {
+                    recreate()
+                    return@addOnDestinationChangedListener
+                }
                 setFullscreenThemeMode(false)
             }
             applyToolbarNavigationTint()
@@ -105,7 +113,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (BuiltInSkin.fromPrefs(this) != appliedSkin) {
+        val curSkin = BuiltInSkin.fromPrefs(this)
+        val curDay = SkinStyleTokens.isDayMode(this)
+        if (curSkin != appliedSkin || (curSkin != BuiltInSkin.CLASSIC && curDay != appliedDayMode)) {
             recreate()
         }
     }

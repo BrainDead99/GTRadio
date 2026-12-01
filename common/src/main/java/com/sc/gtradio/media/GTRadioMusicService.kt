@@ -50,6 +50,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.ArrayList
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 enum class PlaybackMode {
@@ -67,7 +68,8 @@ const val ACTION_RELOAD_LIBRARY = "com.sc.gtradio.ACTION_RELOAD_LIBRARY"
 open class GTRadioMusicService : MediaLibraryService() {
     private var stationGroups: ArrayList<StationGroup> = ArrayList()
     private var fullStationList: ArrayList<MediaItem> = ArrayList()
-    private val stationCache: MutableMap<String, RadioStation> = mutableMapOf()
+    private val stationCache: ConcurrentHashMap<String, RadioStation> = ConcurrentHashMap()
+    private val stationCreationLocks: ConcurrentHashMap<String, Any> = ConcurrentHashMap()
     private val sharedPrefListener = GTRadioOnSharedPrefChange()
 
     private var playbackMode: PlaybackMode = PlaybackMode.RADIO
@@ -1659,27 +1661,30 @@ open class GTRadioMusicService : MediaLibraryService() {
             return null
         }
 
-        if (stationCache.containsKey(mediaId)) {
-            return stationCache[mediaId]
-        }
+        stationCache[mediaId]?.let { return it }
 
-        val station = buildRadioStation(group, mediaId)
-        if (station != null) {
-            station.onMetadataChanged = { updatedMeta ->
-                val forward = {
-                    if (activeStation?.mediaId == station.mediaId && pendingIncomingStation == null) {
-                        radioPlayer.updateSessionMetadata(updatedMeta)
+        val lock = stationCreationLocks.computeIfAbsent(mediaId) { Any() }
+        return synchronized(lock) {
+            stationCache[mediaId]?.let { return@synchronized it }
+
+            val station = buildRadioStation(group, mediaId)
+            if (station != null) {
+                station.onMetadataChanged = { updatedMeta ->
+                    val forward = {
+                        if (activeStation?.mediaId == station.mediaId && pendingIncomingStation == null) {
+                            radioPlayer.updateSessionMetadata(updatedMeta)
+                        }
+                    }
+                    if (Looper.myLooper() == Looper.getMainLooper()) {
+                        forward()
+                    } else {
+                        Handler(Looper.getMainLooper()).post { forward() }
                     }
                 }
-                if (Looper.myLooper() == Looper.getMainLooper()) {
-                    forward()
-                } else {
-                    Handler(Looper.getMainLooper()).post { forward() }
-                }
+                stationCache[station.mediaItem.mediaId] = station
             }
-            stationCache[station.mediaItem.mediaId] = station
+            station
         }
-        return station
     }
 
     private fun buildRadioStation(group: StationGroup, mediaId: String): RadioStation? {

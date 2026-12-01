@@ -48,6 +48,12 @@ class SpectrumVisualizerView @JvmOverloads constructor(
     private var lastGradientHeight = -1
     private var lastFrameNs = 0L
 
+    private var barStartColor = Color.parseColor("#0284C7")
+    private var barMidColor = Color.parseColor("#2DD4BF")
+    private var barEndColor = Color.parseColor("#99F6E4")
+    private var glowStartColor = Color.parseColor("#180284C7")
+    private var glowEndColor = Color.parseColor("#342DD4BF")
+
     private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
@@ -66,6 +72,47 @@ class SpectrumVisualizerView @JvmOverloads constructor(
     private val barRect = RectF()
     private val glowRect = RectF()
     private val capRect = RectF()
+
+    fun applyThemeColors(
+        baselineColor: Int,
+        barStart: Int,
+        barMid: Int,
+        barEnd: Int,
+        capColor: Int,
+        glowStart: Int,
+        glowEnd: Int
+    ) {
+        baselinePaint.color = baselineColor
+        capPaint.color = capColor
+        barStartColor = barStart
+        barMidColor = barMid
+        barEndColor = barEnd
+        glowStartColor = glowStart
+        glowEndColor = glowEnd
+        lastGradientHeight = -1
+        if (height > 0) {
+            rebuildShaders(height)
+        }
+        invalidate()
+    }
+
+    private fun rebuildShaders(h: Int) {
+        if (h <= 0) return
+        lastGradientHeight = h
+        val hf = h.toFloat()
+        barPaint.shader = LinearGradient(
+            0f, hf, 0f, 0f,
+            intArrayOf(barStartColor, barMidColor, barEndColor),
+            floatArrayOf(0f, 0.58f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        glowPaint.shader = LinearGradient(
+            0f, hf, 0f, 0f,
+            glowStartColor,
+            glowEndColor,
+            Shader.TileMode.CLAMP
+        )
+    }
 
     fun setPlaybackActive(active: Boolean) {
         if (isPlaybackActive != active) {
@@ -129,24 +176,7 @@ class SpectrumVisualizerView @JvmOverloads constructor(
             .coerceIn(MIN_BARS, MAX_BANDS)
 
         if (h > 0 && h != lastGradientHeight) {
-            lastGradientHeight = h
-            val hf = h.toFloat()
-            barPaint.shader = LinearGradient(
-                0f, hf, 0f, 0f,
-                intArrayOf(
-                    Color.parseColor("#0284C7"),
-                    Color.parseColor("#2DD4BF"),
-                    Color.parseColor("#99F6E4")
-                ),
-                floatArrayOf(0f, 0.58f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            glowPaint.shader = LinearGradient(
-                0f, hf, 0f, 0f,
-                Color.parseColor("#180284C7"),
-                Color.parseColor("#342DD4BF"),
-                Shader.TileMode.CLAMP
-            )
+            rebuildShaders(h)
         }
     }
 

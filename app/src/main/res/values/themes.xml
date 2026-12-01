@@ -37,7 +37,7 @@
         <item name="android:textColorPrimary">@color/black</item>
     </style>
 
-    <style name="Theme.GTRadio.PreferencesTheme.ModernHeadUnit" parent="Theme.Material3.DayNight">
+    <style name="Theme.GTRadio.PreferencesTheme.ModernHeadUnit" parent="Theme.Material3.Dark">
         <item name="windowActionBar">true</item>
         <item name="windowNoTitle">false</item>
         <item name="colorPrimary">#2DD4BF</item>
@@ -51,6 +51,10 @@
         <item name="colorOnSurfaceVariant">#94A3B8</item>
         <item name="colorAccent">#2DD4BF</item>
         <item name="colorControlActivated">#2DD4BF</item>
+        <item name="colorControlNormal">@color/hu_text_primary</item>
+        <item name="titleTextColor">@color/hu_text_primary</item>
+        <item name="subtitleTextColor">@color/hu_text_secondary</item>
+        <item name="actionMenuTextColor">@color/hu_text_primary</item>
         <item name="android:colorBackground">#090D14</item>
         <item name="android:windowBackground">#090D14</item>
         <item name="android:textColorPrimary">#F8FAFC</item>
@@ -66,15 +70,23 @@
     <style name="Theme.GTRadio.ActionBar.ModernHeadUnit" parent="@style/Widget.AppCompat.ActionBar.Solid">
         <item name="background">@color/hu_toolbar_bg</item>
         <item name="titleTextStyle">@style/Theme.GTRadio.ActionBar.ModernHeadUnit.TitleText</item>
+        <item name="subtitleTextStyle">@style/Theme.GTRadio.ActionBar.ModernHeadUnit.SubtitleText</item>
     </style>
 
     <style name="Theme.GTRadio.ActionBar.ModernHeadUnit.TitleText" parent="@style/TextAppearance.AppCompat.Widget.ActionBar.Title">
         <item name="android:textColor">@color/hu_text_primary</item>
     </style>
 
+    <style name="Theme.GTRadio.ActionBar.ModernHeadUnit.SubtitleText" parent="@style/TextAppearance.AppCompat.Widget.ActionBar.Subtitle">
+        <item name="android:textColor">@color/hu_text_secondary</item>
+    </style>
+
     <style name="Theme.GTRadio.ActionBarTheme.ModernHeadUnit" parent="@style/ThemeOverlay.AppCompat.Dark.ActionBar">
         <item name="colorControlNormal">@color/hu_text_primary</item>
         <item name="android:textColorPrimary">@color/hu_text_primary</item>
+        <item name="android:textColorSecondary">@color/hu_text_secondary</item>
+        <item name="titleTextColor">@color/hu_text_primary</item>
+        <item name="actionMenuTextColor">@color/hu_text_primary</item>
     </style>
 
     <style name="Theme.GTRadio.AlertDialog.ModernHeadUnit" parent="ThemeOverlay.Material3.MaterialAlertDialog">
@@ -84,6 +96,67 @@
         <item name="android:background">@color/hu_surface</item>
         <item name="android:textColorPrimary">@color/hu_text_primary</item>
         <item name="android:textColorSecondary">@color/hu_text_secondary</item>
+    </style>
+
+    <style name="Theme.GTRadio.PreferencesTheme.ModernHeadUnitDay" parent="Theme.Material3.Light">
+        <item name="windowActionBar">true</item>
+        <item name="windowNoTitle">false</item>
+        <item name="colorPrimary">#0D9488</item>
+        <item name="colorPrimaryVariant">#F1F5F9</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorSecondary">#0284C7</item>
+        <item name="colorOnSecondary">#FFFFFF</item>
+        <item name="colorSurface">#FFFFFF</item>
+        <item name="colorOnSurface">#0F172A</item>
+        <item name="colorSurfaceVariant">#F1F5F9</item>
+        <item name="colorOnSurfaceVariant">#475569</item>
+        <item name="colorAccent">#0D9488</item>
+        <item name="colorControlActivated">#0D9488</item>
+        <item name="colorControlNormal">@color/hu_day_text_primary</item>
+        <item name="titleTextColor">@color/hu_day_text_primary</item>
+        <item name="subtitleTextColor">@color/hu_day_text_secondary</item>
+        <item name="actionMenuTextColor">@color/hu_day_text_primary</item>
+        <item name="android:colorBackground">#EEF2F7</item>
+        <item name="android:windowBackground">#EEF2F7</item>
+        <item name="android:textColorPrimary">#0F172A</item>
+        <item name="android:textColorSecondary">#475569</item>
+        <item name="android:statusBarColor">#F1F5F9</item>
+        <item name="android:navigationBarColor">#EEF2F7</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="actionBarStyle">@style/Theme.GTRadio.ActionBar.ModernHeadUnitDay</item>
+        <item name="actionBarTheme">@style/Theme.GTRadio.ActionBarTheme.ModernHeadUnitDay</item>
+        <item name="alertDialogTheme">@style/Theme.GTRadio.AlertDialog.ModernHeadUnitDay</item>
+    </style>
+
+    <style name="Theme.GTRadio.ActionBar.ModernHeadUnitDay" parent="@style/Widget.AppCompat.ActionBar.Solid">
+        <item name="background">@color/hu_day_toolbar_bg</item>
+        <item name="titleTextStyle">@style/Theme.GTRadio.ActionBar.ModernHeadUnitDay.TitleText</item>
+        <item name="subtitleTextStyle">@style/Theme.GTRadio.ActionBar.ModernHeadUnitDay.SubtitleText</item>
+    </style>
+
+    <style name="Theme.GTRadio.ActionBar.ModernHeadUnitDay.TitleText" parent="@style/TextAppearance.AppCompat.Widget.ActionBar.Title">
+        <item name="android:textColor">@color/hu_day_text_primary</item>
+    </style>
+
+    <style name="Theme.GTRadio.ActionBar.ModernHeadUnitDay.SubtitleText" parent="@style/TextAppearance.AppCompat.Widget.ActionBar.Subtitle">
+        <item name="android:textColor">@color/hu_day_text_secondary</item>
+    </style>
+
+    <style name="Theme.GTRadio.ActionBarTheme.ModernHeadUnitDay" parent="@style/ThemeOverlay.AppCompat.ActionBar">
+        <item name="colorControlNormal">@color/hu_day_text_primary</item>
+        <item name="android:textColorPrimary">@color/hu_day_text_primary</item>
+        <item name="android:textColorSecondary">@color/hu_day_text_secondary</item>
+        <item name="titleTextColor">@color/hu_day_text_primary</item>
+        <item name="actionMenuTextColor">@color/hu_day_text_primary</item>
+    </style>
+
+    <style name="Theme.GTRadio.AlertDialog.ModernHeadUnitDay" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="colorPrimary">@color/hu_day_accent</item>
+        <item name="colorSurface">@color/hu_day_surface</item>
+        <item name="colorOnSurface">@color/hu_day_text_primary</item>
+        <item name="android:background">@color/hu_day_surface</item>
+        <item name="android:textColorPrimary">@color/hu_day_text_primary</item>
+        <item name="android:textColorSecondary">@color/hu_day_text_secondary</item>
     </style>
 
 </resources>

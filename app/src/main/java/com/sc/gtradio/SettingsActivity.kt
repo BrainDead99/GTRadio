@@ -10,6 +10,8 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.SpannableString
+import android.text.style.ForegroundColorSpan
 import android.view.View
 import android.widget.ScrollView
 import android.widget.TextView
@@ -17,6 +19,8 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.DrawableCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -44,8 +48,13 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 
 class SettingsActivity : AppCompatActivity() {
+    private var appliedSkin: BuiltInSkin = BuiltInSkin.CLASSIC
+    private var appliedDayMode: Boolean = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
-        val skinTokens = SkinStyleTokens.fromPrefsOrNull(this)
+        appliedSkin = BuiltInSkin.fromPrefs(this)
+        appliedDayMode = SkinStyleTokens.isDayMode(this)
+        val skinTokens = SkinStyleTokens.forSkin(appliedSkin, appliedDayMode)
         if (skinTokens != null) {
             setTheme(skinTokens.settingsThemeOverlayRes)
         }
@@ -79,13 +88,33 @@ class SettingsActivity : AppCompatActivity() {
                 .commit()
         }
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
+        if (skinTokens != null) {
+            val rawTitle = supportActionBar?.title ?: getString(R.string.title_activity_settings)
+            val span = SpannableString(rawTitle)
+            span.setSpan(ForegroundColorSpan(skinTokens.toolbarTitleColor), 0, span.length, 0)
+            supportActionBar?.title = span
+            ContextCompat.getDrawable(this, R.drawable.ic_skin_back_24)?.let { arrow ->
+                val wrapped = DrawableCompat.wrap(arrow).mutate()
+                DrawableCompat.setTint(wrapped, skinTokens.toolbarTitleColor)
+                supportActionBar?.setHomeAsUpIndicator(wrapped)
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val curSkin = BuiltInSkin.fromPrefs(this)
+        val curDay = SkinStyleTokens.isDayMode(this)
+        if (curSkin != appliedSkin || (curSkin != BuiltInSkin.CLASSIC && curDay != appliedDayMode)) {
+            recreate()
+        }
     }
 
     class SettingsFragment : PreferenceFragmentCompat() {
         private var isScanning = false
         private val mainHandler = Handler(Looper.getMainLooper())
         private val skinPrefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == BuiltInSkin.PREF_KEY) {
+            if (key == BuiltInSkin.PREF_KEY || key == SkinStyleTokens.PREF_KEY_DAY_MODE) {
                 val act = activity ?: return@OnSharedPreferenceChangeListener
                 mainHandler.post {
                     if (!act.isFinishing && !act.isDestroyed) {

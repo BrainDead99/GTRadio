@@ -15,4 +15,12 @@
     <color name="hu_text_secondary">#94A3B8</color>
     <color name="hu_accent">#2DD4BF</color>
     <color name="hu_accent_secondary">#38BDF8</color>
+    <color name="hu_day_window_bg">#EEF2F7</color>
+    <color name="hu_day_toolbar_bg">#F1F5F9</color>
+    <color name="hu_day_surface">#FFFFFF</color>
+    <color name="hu_day_card_surface">#FFFFFF</color>
+    <color name="hu_day_text_primary">#0F172A</color>
+    <color name="hu_day_text_secondary">#475569</color>
+    <color name="hu_day_accent">#0D9488</color>
+    <color name="hu_day_accent_secondary">#0284C7</color>
 </resources>

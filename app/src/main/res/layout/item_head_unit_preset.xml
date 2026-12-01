@@ -3,7 +3,7 @@
     xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/presetTileRoot"
     android:layout_width="104dp"
-    android:layout_height="88dp"
+    android:layout_height="match_parent"
     android:layout_marginEnd="8dp"
     android:background="@drawable/bg_head_unit_preset_idle"
     android:clickable="true"
@@ -12,12 +12,12 @@
     android:gravity="center"
     android:orientation="vertical"
     android:paddingHorizontal="8dp"
-    android:paddingVertical="8dp">
+    android:paddingVertical="6dp">
 
     <ImageView
         android:id="@+id/presetIcon"
-        android:layout_width="42dp"
-        android:layout_height="42dp"
+        android:layout_width="38dp"
+        android:layout_height="38dp"
         android:scaleType="fitCenter"
         android:src="@drawable/outline_radio_24"
         tools:ignore="ContentDescription" />
@@ -26,7 +26,7 @@
         android:id="@+id/presetName"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="4dp"
         android:ellipsize="end"
         android:gravity="center"
         android:maxLines="1"

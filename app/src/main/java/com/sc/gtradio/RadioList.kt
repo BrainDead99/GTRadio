@@ -136,6 +136,22 @@ class RadioList : Fragment() {
                     applyWheelOrientationAndStage(pack, loadedStations.size)
                 }
             }
+            BuiltInSkin.PREF_KEY -> {
+                if (activeThemePack == null) {
+                    val selectedSkin = BuiltInSkin.fromPrefs(requireContext())
+                    if (selectedSkin != activeBuiltInSkin) {
+                        if (selectedSkin == BuiltInSkin.CLASSIC) {
+                            detachBuiltInSkin()
+                            binding.defaultRadioContainer.visibility = View.VISIBLE
+                            (activity as? MainActivity)?.setFullscreenThemeMode(false)
+                            listAdapter.submitList(loadedStations)
+                            activity?.recreate()
+                        } else {
+                            attachBuiltInSkin(selectedSkin, loadedStations)
+                        }
+                    }
+                }
+            }
         }
     }
 
