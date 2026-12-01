@@ -119,17 +119,19 @@
             android:paddingVertical="6dp">
 
             <LinearLayout
-                android:layout_width="wrap_content"
+                android:layout_width="64dp"
                 android:layout_height="wrap_content"
                 android:gravity="center_vertical"
                 android:orientation="vertical">
 
                 <TextView
                     android:id="@+id/skinClockTime"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:fontFamily="monospace"
+                    android:fontFeatureSettings="tnum"
                     android:includeFontPadding="false"
+                    android:maxLines="1"
                     android:text="12:00"
                     android:textColor="#F8FAFC"
                     android:textSize="19sp"

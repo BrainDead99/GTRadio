@@ -103,7 +103,7 @@
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_marginEnd="8dp"
-            android:layout_weight="1.05"
+            android:layout_weight="1.15"
             android:background="@drawable/bg_head_unit_card"
             android:gravity="center_vertical"
             android:minHeight="76dp"
@@ -112,17 +112,19 @@
             android:paddingVertical="6dp">
 
             <LinearLayout
-                android:layout_width="wrap_content"
+                android:layout_width="64dp"
                 android:layout_height="wrap_content"
                 android:gravity="center_vertical"
                 android:orientation="vertical">
 
                 <TextView
                     android:id="@+id/skinClockTime"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:fontFamily="monospace"
+                    android:fontFeatureSettings="tnum"
                     android:includeFontPadding="false"
+                    android:maxLines="1"
                     android:text="12:00"
                     android:textColor="#F8FAFC"
                     android:textSize="18sp"
@@ -216,12 +218,12 @@
             android:id="@+id/skinStatusCard"
             android:layout_width="0dp"
             android:layout_height="match_parent"
-            android:layout_weight="1.05"
+            android:layout_weight="0.85"
             android:background="@drawable/bg_head_unit_card"
             android:gravity="center_vertical"
             android:minHeight="76dp"
             android:orientation="vertical"
-            android:paddingHorizontal="10dp"
+            android:paddingHorizontal="9dp"
             android:paddingVertical="6dp">
 
             <LinearLayout
@@ -236,11 +238,11 @@
                     android:layout_height="wrap_content"
                     android:background="@drawable/bg_head_unit_badge"
                     android:includeFontPadding="false"
-                    android:paddingHorizontal="7dp"
+                    android:paddingHorizontal="6dp"
                     android:paddingVertical="2dp"
                     android:text="STANDBY"
                     android:textColor="#94A3B8"
-                    android:textSize="9.5sp"
+                    android:textSize="9sp"
                     android:textStyle="bold" />
 
                 <Space
@@ -252,12 +254,13 @@
                     android:id="@+id/skinAudioSpecText"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:ellipsize="end"
                     android:fontFamily="monospace"
                     android:includeFontPadding="false"
                     android:maxLines="1"
                     android:text="44.1 kHz STEREO"
                     android:textColor="#64748B"
-                    android:textSize="9.5sp" />
+                    android:textSize="9sp" />
             </LinearLayout>
 
             <LinearLayout
@@ -316,7 +319,7 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Hero Now Playing Card with Spectrum Visualizer -->
+    <!-- Hero Now Playing Card with Centered Showcase & Spectrum Visualizer -->
     <androidx.constraintlayout.widget.ConstraintLayout
         android:id="@+id/skinHeroCard"
         android:layout_width="0dp"
@@ -324,7 +327,9 @@
         android:layout_marginTop="12dp"
         android:layout_marginBottom="12dp"
         android:background="@drawable/bg_head_unit_card"
-        android:padding="16dp"
+        android:paddingHorizontal="16dp"
+        android:paddingTop="16dp"
+        android:paddingBottom="14dp"
         app:layout_constraintBottom_toTopOf="@id/skinControlsContainer"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
@@ -332,36 +337,47 @@
 
         <com.google.android.material.imageview.ShapeableImageView
             android:id="@+id/skinArtwork"
-            android:layout_width="116dp"
-            android:layout_height="116dp"
+            android:layout_width="0dp"
+            android:layout_height="0dp"
             android:background="#090D14"
+            android:padding="1.5dp"
             android:scaleType="centerCrop"
-            app:layout_constraintBottom_toTopOf="@id/skinVisualizer"
+            app:layout_constraintBottom_toTopOf="@id/skinMetaColumn"
+            app:layout_constraintDimensionRatio="1:1"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintHeight_max="208dp"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toTopOf="parent"
+            app:layout_constraintVertical_chainStyle="packed"
+            app:layout_constraintWidth_max="208dp"
             app:shapeAppearanceOverlay="@style/ShapeAppearance.Material3.Corner.Medium"
             app:srcCompat="@drawable/outline_radio_24"
+            app:strokeColor="#24354E"
+            app:strokeWidth="1.5dp"
             tools:ignore="ContentDescription" />
 
         <LinearLayout
             android:id="@+id/skinMetaColumn"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="16dp"
+            android:layout_marginTop="14dp"
+            android:gravity="center_horizontal"
             android:orientation="vertical"
-            app:layout_constraintBottom_toBottomOf="@id/skinArtwork"
+            app:layout_constraintBottom_toTopOf="@id/skinVisualizer"
             app:layout_constraintEnd_toEndOf="parent"
-            app:layout_constraintStart_toEndOf="@id/skinArtwork"
-            app:layout_constraintTop_toTopOf="@id/skinArtwork">
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toBottomOf="@id/skinArtwork">
 
             <TextView
                 android:id="@+id/skinStationName"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
-                android:letterSpacing="0.06"
+                android:gravity="center"
+                android:letterSpacing="0.08"
                 android:maxLines="1"
                 android:text="SELECT STATION"
+                android:textAlignment="center"
                 android:textColor="#2DD4BF"
                 android:textSize="12sp"
                 android:textStyle="bold" />
@@ -370,14 +386,16 @@
                 android:id="@+id/skinTrackTitle"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
+                android:layout_marginTop="5dp"
                 android:ellipsize="marquee"
                 android:focusable="true"
                 android:focusableInTouchMode="true"
+                android:gravity="center"
                 android:marqueeRepeatLimit="marquee_forever"
                 android:scrollHorizontally="true"
                 android:singleLine="true"
                 android:text="@string/nothing_playing"
+                android:textAlignment="center"
                 android:textColor="#F8FAFC"
                 android:textSize="20sp"
                 android:textStyle="bold" />
@@ -387,8 +405,14 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:ellipsize="end"
-                android:maxLines="2"
+                android:ellipsize="marquee"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
+                android:gravity="center"
+                android:marqueeRepeatLimit="marquee_forever"
+                android:scrollHorizontally="true"
+                android:singleLine="true"
+                android:textAlignment="center"
                 android:textColor="#94A3B8"
                 android:textSize="13sp"
                 tools:text="Artist • Album" />
@@ -397,7 +421,7 @@
         <com.sc.gtradio.skins.SpectrumVisualizerView
             android:id="@+id/skinVisualizer"
             android:layout_width="0dp"
-            android:layout_height="76dp"
+            android:layout_height="68dp"
             android:layout_marginTop="14dp"
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintEnd_toEndOf="parent"

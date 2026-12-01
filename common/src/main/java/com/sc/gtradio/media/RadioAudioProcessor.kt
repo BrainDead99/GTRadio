@@ -491,9 +491,7 @@ class RadioAudioProcessor(context: Context) : BaseAudioProcessor() {
                 val excess = linear - 0.80f
                 (0.80f + 0.20f * (excess / (excess + 0.20f))).coerceIn(0f, 1f)
             }
-            val prev = smoothedBands[b]
-            val alpha = if (norm > prev) 0.62f else 0.26f
-            smoothedBands[b] = prev + alpha * (norm - prev)
+            smoothedBands[b] = smoothedBands[b] * 0.55f + norm * 0.45f
         }
 
         val count = vizMeterSamples.coerceAtLeast(1).toFloat()

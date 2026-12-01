@@ -86,6 +86,7 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
         lastSeriesTitle = seriesTitle
         b.skinSeriesTitle.text = seriesTitle.ifBlank { ctx.getString(R.string.app_name) }
         b.skinTrackTitle.isSelected = true
+        b.skinTrackSubtitle.isSelected = true
         b.skinClockGenre.isSelected = true
         b.skinClockDjHost.isSelected = true
         b.skinWeatherHeader.isSelected = true
@@ -182,13 +183,10 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
         } else {
             null
         }
-        b.skinStationName.text = resolvedStationName.uppercase(Locale.ROOT)
+        setTextIfChanged(b.skinStationName, resolvedStationName.uppercase(Locale.ROOT))
 
         if (isPlaying && !title.isNullOrBlank()) {
-            if (b.skinTrackTitle.text.toString() != title) {
-                b.skinTrackTitle.text = title
-            }
-            b.skinTrackTitle.isSelected = true
+            setMarqueeTextIfChanged(b.skinTrackTitle, title)
             val sub = buildString {
                 if (!artist.isNullOrBlank()) append(artist)
                 if (!album.isNullOrBlank() && !album.equals(artist, ignoreCase = true)) {
@@ -196,17 +194,15 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
                     append(album)
                 }
             }
-            b.skinTrackSubtitle.text = sub
+            setMarqueeTextIfChanged(b.skinTrackSubtitle, sub)
             b.skinTrackSubtitle.visibility = if (sub.isBlank()) View.GONE else View.VISIBLE
         } else if (isPlaying) {
-            b.skinTrackTitle.text = resolvedStationName
-            b.skinTrackTitle.isSelected = true
-            b.skinTrackSubtitle.text = ""
+            setMarqueeTextIfChanged(b.skinTrackTitle, resolvedStationName)
+            setMarqueeTextIfChanged(b.skinTrackSubtitle, "")
             b.skinTrackSubtitle.visibility = View.GONE
         } else {
-            b.skinTrackTitle.text = ctx.getString(R.string.nothing_playing)
-            b.skinTrackTitle.isSelected = true
-            b.skinTrackSubtitle.text = ""
+            setMarqueeTextIfChanged(b.skinTrackTitle, ctx.getString(R.string.nothing_playing))
+            setMarqueeTextIfChanged(b.skinTrackSubtitle, "")
             b.skinTrackSubtitle.visibility = View.GONE
         }
 
@@ -308,18 +304,36 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
         }
     }
 
+    private fun setTextIfChanged(tv: TextView, newText: CharSequence) {
+        if (tv.text?.toString() != newText.toString()) {
+            tv.text = newText
+        }
+    }
+
+    private fun setMarqueeTextIfChanged(tv: TextView, newText: CharSequence) {
+        if (tv.text?.toString() != newText.toString()) {
+            tv.text = newText
+        }
+        if (!tv.isSelected) {
+            tv.isSelected = true
+        }
+    }
+
     private fun renderClockAndWeather(ctx: Context, b: SkinModernHeadUnitBinding) {
         val era = lastTelemetry.era
         val clock = BroadcastAtmosphereClock.getClockSnapshot(ctx, era)
-        b.skinClockTime.text = String.format(Locale.US, "%02d:%02d", clock.hour, clock.minute)
-        b.skinClockModeTag.text = if (clock.isSimulated) "IN-GAME" else "LOCAL"
-        b.skinClockBucket.text = when (clock.bucket) {
-            TimeOfDayBucket.MORNING -> "MORNING"
-            TimeOfDayBucket.AFTERNOON -> "AFTERNOON"
-            TimeOfDayBucket.EVENING -> "EVENING"
-            TimeOfDayBucket.NIGHT -> "NIGHT"
-            TimeOfDayBucket.GENERAL -> "DAYTIME"
-        }
+        setTextIfChanged(b.skinClockTime, String.format(Locale.US, "%02d:%02d", clock.hour, clock.minute))
+        setTextIfChanged(b.skinClockModeTag, if (clock.isSimulated) "IN-GAME" else "LOCAL")
+        setTextIfChanged(
+            b.skinClockBucket,
+            when (clock.bucket) {
+                TimeOfDayBucket.MORNING -> "MORNING"
+                TimeOfDayBucket.AFTERNOON -> "AFTERNOON"
+                TimeOfDayBucket.EVENING -> "EVENING"
+                TimeOfDayBucket.NIGHT -> "NIGHT"
+                TimeOfDayBucket.GENERAL -> "DAYTIME"
+            }
+        )
 
         val isStationActive = lastIsPlaying || !lastTelemetry.activeStationId.isNullOrBlank()
         val stationNameForInfo = if (isStationActive) {
@@ -344,20 +358,28 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
             null
         }
         if (stationInfo != null) {
-            b.skinClockDivider.visibility = View.VISIBLE
-            b.skinClockStationInfo.visibility = View.VISIBLE
-            b.skinClockGenre.text = stationInfo.genre
-            b.skinClockGenre.isSelected = true
+            if (b.skinClockDivider.visibility != View.VISIBLE) {
+                b.skinClockDivider.visibility = View.VISIBLE
+            }
+            if (b.skinClockStationInfo.visibility != View.VISIBLE) {
+                b.skinClockStationInfo.visibility = View.VISIBLE
+            }
+            setMarqueeTextIfChanged(b.skinClockGenre, stationInfo.genre)
             val rolePrefix = if (lastTelemetry.isTalkStation) "HOST" else "DJ"
-            b.skinClockDjHost.text = "$rolePrefix • ${stationInfo.djHost}"
-            b.skinClockDjHost.isSelected = true
+            setMarqueeTextIfChanged(b.skinClockDjHost, "$rolePrefix • ${stationInfo.djHost}")
         } else {
-            b.skinClockDivider.visibility = View.GONE
-            b.skinClockStationInfo.visibility = View.GONE
+            if (b.skinClockDivider.visibility != View.GONE) {
+                b.skinClockDivider.visibility = View.GONE
+            }
+            if (b.skinClockStationInfo.visibility != View.GONE) {
+                b.skinClockStationInfo.visibility = View.GONE
+            }
         }
 
         if (era != null) {
-            b.skinWeatherRow.visibility = View.VISIBLE
+            if (b.skinWeatherRow.visibility != View.VISIBLE) {
+                b.skinWeatherRow.visibility = View.VISIBLE
+            }
             val weather = lastTelemetry.plannedWeatherState
                 ?: BroadcastAtmosphereClock.getWeather(ctx, era)
             val isNight = clock.bucket == TimeOfDayBucket.NIGHT
@@ -366,7 +388,7 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
                 com.sc.gtradio.media.SeriesEra.GEN3_RPF3 -> "WEATHER IN LIBERTY CITY"
                 com.sc.gtradio.media.SeriesEra.GEN3_RPF7 -> "WEATHER IN LOS SANTOS"
             }
-            b.skinWeatherHeader.text = cityHeader
+            setMarqueeTextIfChanged(b.skinWeatherHeader, cityHeader)
 
             val (iconRes, label, tintHex) = when (weather) {
                 WeatherState.SUN -> if (isNight) {
@@ -385,9 +407,11 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
                 b.skinWeatherIcon,
                 ColorStateList.valueOf(Color.parseColor(tintHex))
             )
-            b.skinWeatherLabel.text = label
+            setTextIfChanged(b.skinWeatherLabel, label)
         } else {
-            b.skinWeatherRow.visibility = View.GONE
+            if (b.skinWeatherRow.visibility != View.GONE) {
+                b.skinWeatherRow.visibility = View.GONE
+            }
         }
     }
 
@@ -404,20 +428,20 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
             String.format(Locale.US, "%.1f kHz", khz)
         }
         val chLabel = if (telemetry.channelCount <= 1) "MONO" else "STEREO"
-        b.skinAudioSpecText.text = "$srLabel $chLabel"
+        setTextIfChanged(b.skinAudioSpecText, "$srLabel $chLabel")
 
         val (badgeText, badgeColor) = when {
             !isPlaying -> "STANDBY" to Color.parseColor("#94A3B8")
-            telemetry.isDjDucking -> "DJ LIVE" to Color.parseColor("#2DD4BF")
             telemetry.segmentType == RadioSegmentType.WeatherReport -> "WEATHER" to Color.parseColor("#38BDF8")
             telemetry.segmentType == RadioSegmentType.NewsReport -> "NEWS" to Color.parseColor("#38BDF8")
             telemetry.segmentType == RadioSegmentType.Commercial -> "AD BREAK" to Color.parseColor("#FBBF24")
             telemetry.isTalkStation || telemetry.cueType == "TALK" -> "TALK" to Color.parseColor("#A78BFA")
+            telemetry.isDjDucking -> "DJ LIVE" to Color.parseColor("#2DD4BF")
             telemetry.segmentType == RadioSegmentType.DJChatter ||
                 telemetry.segmentType == RadioSegmentType.Announcer -> "DJ LIVE" to Color.parseColor("#2DD4BF")
             else -> "ON AIR" to Color.parseColor("#F43F5E")
         }
-        b.skinSegmentBadge.text = badgeText
+        setTextIfChanged(b.skinSegmentBadge, badgeText)
         b.skinSegmentBadge.setTextColor(badgeColor)
     }
 

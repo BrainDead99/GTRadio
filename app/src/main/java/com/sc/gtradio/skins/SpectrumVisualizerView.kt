@@ -11,6 +11,7 @@ import android.util.AttributeSet
 import android.view.View
 import com.sc.gtradio.media.core.RadioTelemetryBridge
 import kotlin.math.abs
+import kotlin.math.exp
 
 /**
  * Zero-allocation adaptive-density 32-band perceptual FFT spectrum visualizer
@@ -26,25 +27,26 @@ class SpectrumVisualizerView @JvmOverloads constructor(
         private const val MAX_BANDS = RadioTelemetryBridge.SPECTRUM_BANDS
         private const val MIN_BARS = 18
         private const val BASELINE_LEVEL = 0.03f
-        private const val ATTACK_ALPHA = 0.48f
-        private const val RELEASE_ALPHA = 0.14f
-        private const val PEAK_HOLD_FRAMES = 9
-        private const val PEAK_GRAVITY_ACCEL = 0.0020f
-        private const val PEAK_GRAVITY_MAX = 0.030f
+        private const val RISE_RATE = 18f
+        private const val FALL_RATE = 5.8f
+        private const val PEAK_HANG_SECONDS = 0.140f
+        private const val PEAK_GRAVITY = 1.65f
     }
 
     private val rawBands = FloatArray(MAX_BANDS)
     private val rawMeters = FloatArray(RadioTelemetryBridge.METER_COUNT)
     private val resampledTargets = FloatArray(MAX_BANDS)
+    private val spatialTargets = FloatArray(MAX_BANDS)
     private val displayBands = FloatArray(MAX_BANDS) { BASELINE_LEVEL }
     private val peakCaps = FloatArray(MAX_BANDS) { BASELINE_LEVEL }
-    private val peakHoldFrames = IntArray(MAX_BANDS)
-    private val peakVelocities = FloatArray(MAX_BANDS)
+    private val peakHoldTimer = FloatArray(MAX_BANDS)
+    private val peakVel = FloatArray(MAX_BANDS)
 
     private var activeBarCount = MAX_BANDS
     private var isRegisteredConsumer = false
     private var isPlaybackActive = false
     private var lastGradientHeight = -1
+    private var lastFrameNs = 0L
 
     private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -68,6 +70,9 @@ class SpectrumVisualizerView @JvmOverloads constructor(
     fun setPlaybackActive(active: Boolean) {
         if (isPlaybackActive != active) {
             isPlaybackActive = active
+            if (active) {
+                lastFrameNs = 0L
+            }
             if (isAttachedToWindow && visibility == VISIBLE) {
                 postInvalidateOnAnimation()
             }
@@ -81,6 +86,7 @@ class SpectrumVisualizerView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         unregisterConsumerIfNeeded()
+        lastFrameNs = 0L
         super.onDetachedFromWindow()
     }
 
@@ -159,6 +165,14 @@ class SpectrumVisualizerView @JvmOverloads constructor(
         val bottomY = h - padB
         val barCount = activeBarCount.coerceIn(MIN_BARS, MAX_BANDS)
 
+        val nowNs = System.nanoTime()
+        val dt = if (lastFrameNs == 0L) {
+            1f / 60f
+        } else {
+            ((nowNs - lastFrameNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+        }
+        lastFrameNs = nowNs
+
         val hasLiveFrame = isPlaybackActive && RadioTelemetryBridge.readVisualizerFrame(rawBands, rawMeters)
         if (hasLiveFrame) {
             if (barCount == MAX_BANDS) {
@@ -175,17 +189,32 @@ class SpectrumVisualizerView @JvmOverloads constructor(
                     resampledTargets[i] = rawBands[lo] + (rawBands[hi] - rawBands[lo]) * frac
                 }
             }
+
+            // 3-tap spatial neighbor smoothing pass ([0.16, 0.68, 0.16], edges [0.78, 0.22])
+            if (barCount >= 2) {
+                spatialTargets[0] = resampledTargets[0] * 0.78f + resampledTargets[1] * 0.22f
+                for (i in 1 until barCount - 1) {
+                    spatialTargets[i] =
+                        resampledTargets[i - 1] * 0.16f +
+                        resampledTargets[i] * 0.68f +
+                        resampledTargets[i + 1] * 0.16f
+                }
+                spatialTargets[barCount - 1] =
+                    resampledTargets[barCount - 2] * 0.22f + resampledTargets[barCount - 1] * 0.78f
+            } else {
+                spatialTargets[0] = resampledTargets[0]
+            }
         }
+
+        val riseAlpha = 1f - exp(-RISE_RATE * dt)
+        val fallAlpha = 1f - exp(-FALL_RATE * dt)
 
         var needsNextFrame = isPlaybackActive
         for (i in 0 until barCount) {
-            val target = if (hasLiveFrame) resampledTargets[i].coerceIn(BASELINE_LEVEL, 1f) else BASELINE_LEVEL
+            val target = if (hasLiveFrame) spatialTargets[i].coerceIn(BASELINE_LEVEL, 1f) else BASELINE_LEVEL
             val cur = displayBands[i]
-            var next = if (target > cur) {
-                cur + (target - cur) * ATTACK_ALPHA
-            } else {
-                cur + (target - cur) * RELEASE_ALPHA
-            }
+            val alpha = if (target > cur) riseAlpha else fallAlpha
+            var next = cur + (target - cur) * alpha
             if (!hasLiveFrame && abs(next - BASELINE_LEVEL) < 0.0025f) {
                 next = BASELINE_LEVEL
             } else if (next > BASELINE_LEVEL + 0.0025f) {
@@ -195,22 +224,27 @@ class SpectrumVisualizerView @JvmOverloads constructor(
 
             if (next >= peakCaps[i]) {
                 peakCaps[i] = next
-                peakHoldFrames[i] = PEAK_HOLD_FRAMES
-                peakVelocities[i] = 0f
-            } else if (peakHoldFrames[i] > 0) {
-                peakHoldFrames[i]--
+                peakHoldTimer[i] = PEAK_HANG_SECONDS
+                peakVel[i] = 0f
+            } else if (peakHoldTimer[i] > 0f) {
+                peakHoldTimer[i] = (peakHoldTimer[i] - dt).coerceAtLeast(0f)
                 needsNextFrame = true
             } else if (peakCaps[i] > BASELINE_LEVEL + 0.003f) {
-                val vel = (peakVelocities[i] + PEAK_GRAVITY_ACCEL).coerceAtMost(PEAK_GRAVITY_MAX)
-                peakVelocities[i] = vel
-                val decayed = (peakCaps[i] - vel).coerceAtLeast(next)
+                peakVel[i] += PEAK_GRAVITY * dt
+                val decayed = (peakCaps[i] - peakVel[i] * dt).coerceAtLeast(next)
                 peakCaps[i] = decayed
+                if (decayed <= next) {
+                    peakVel[i] = 0f
+                }
                 if (decayed > BASELINE_LEVEL + 0.003f) {
                     needsNextFrame = true
+                } else {
+                    peakCaps[i] = BASELINE_LEVEL
+                    peakVel[i] = 0f
                 }
             } else {
                 peakCaps[i] = BASELINE_LEVEL
-                peakVelocities[i] = 0f
+                peakVel[i] = 0f
             }
         }
 
@@ -257,6 +291,8 @@ class SpectrumVisualizerView @JvmOverloads constructor(
 
         if (needsNextFrame && isRegisteredConsumer) {
             postInvalidateOnAnimation()
+        } else if (!needsNextFrame) {
+            lastFrameNs = 0L
         }
     }
 }

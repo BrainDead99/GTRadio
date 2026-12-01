@@ -702,10 +702,20 @@ private val RPF3_INTRO_ALIASES = mapOf(
         )
     }
 
+    private fun clearStaleDjDuckingIfIdle() {
+        val overlayPlaying = player.djVoiceOverlayPlayer?.isPlaying == true
+        if (!overlayPlaying && player.musicDuckGain >= 0.99f) {
+            RadioTelemetryBridge.updateDjDucking(false)
+        }
+    }
+
     private fun updateMetadataForWindowIndex(winIdx: Int, expectedGen: Int = playGeneration.get()) {
         if (lastSegment == RadioSegmentType.Song && currentSongItem != null) {
             val isIntro = winIdx < introItemCount
             emitBroadcastTelemetry(if (isIntro) RadioSegmentType.DJChatter else RadioSegmentType.Song)
+            if (!isIntro) {
+                clearStaleDjDuckingIfIdle()
+            }
             if (isIntro) {
                 stopMixPoller(clearMarkers = false)
                 setStationOnlyMetadata()
@@ -904,6 +914,9 @@ private val RPF3_INTRO_ALIASES = mapOf(
             RadioTelemetryBridge.updatePlannedWeather(null)
         }
         emitBroadcastTelemetry(prewarmed.segmentType)
+        if (prewarmed.segmentType == RadioSegmentType.Song && prepared.preRoll == null) {
+            clearStaleDjDuckingIfIdle()
+        }
 
         if (prewarmed.isContinuousMix) {
             if (prewarmed.markContinuousMixStarted) {
@@ -1745,7 +1758,8 @@ private val RPF3_INTRO_ALIASES = mapOf(
         seamlessPreparePrevSavedMixAbsMs = null
         val currentGen = playGeneration.incrementAndGet()
         GTRadioLogger.log("Rpf3RadioStation[$stationTitle]: play() called (gen=$currentGen)")
-        RadioTelemetryBridge.updateDjDucking(false)
+        player.djVoiceOverlayPlayer?.stopOverlay()
+        player.resetMusicDuckGain()
         isStationActive = true
         _playing = true
         player.radioPlaybackState = GTRadioPlayer.RadioState.PLAYING
@@ -2279,6 +2293,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
         if (!_playing) return
         activeOverlayJob?.cancel()
         activeOverlayJob = null
+        player.djVoiceOverlayPlayer?.stopOverlay()
         player.resetMusicDuckGain()
         activeDecodeJob?.cancel()
         activeDecodeJob = stationScope.launch(StationDispatchers.ioDispatcher) {
@@ -2672,9 +2687,19 @@ private val RPF3_INTRO_ALIASES = mapOf(
 
         if (preRoll != null && startWindowIndex == 0 && startPositionMs == 0L) {
             // Case 2: Pre-roll
-            player.djVoiceOverlayPlayer?.playOverlay(preRoll.djUri, expectedGen.toLong(), player.isMutedForTuningStatic) {
-                player.setMusicDuckGain(1.0f, 400L, stationScope)
-                unpinAudioUri(preRoll.djUri)
+            emitBroadcastTelemetry(RadioSegmentType.Song)
+            val startPreRollOverlay = {
+                if (_playing && playGeneration.get() == expectedGen) {
+                    player.djVoiceOverlayPlayer?.playOverlay(preRoll.djUri, expectedGen.toLong(), player.isMutedForTuningStatic) {
+                        player.setMusicDuckGain(1.0f, 400L, stationScope)
+                        unpinAudioUri(preRoll.djUri)
+                    }
+                }
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                startPreRollOverlay()
+            } else {
+                mainHandler.post(startPreRollOverlay)
             }
             activeOverlayJob?.cancel()
             activeOverlayJob = stationScope.launch {
@@ -3015,6 +3040,9 @@ private val RPF3_INTRO_ALIASES = mapOf(
         }
 
         if (resolvedTrackId == lastDisplayedMixTrackId) return
+
+        emitBroadcastTelemetry(RadioSegmentType.Song)
+        clearStaleDjDuckingIfIdle()
 
         val meta = if (resolvedTrackId > 0) Rpf3MetadataRepository.getTrackByTrackIdIfLoaded(resolvedTrackId) else null
         if (meta != null) {
