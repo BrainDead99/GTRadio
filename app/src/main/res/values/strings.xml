@@ -39,6 +39,12 @@
     <string name="gen2_broadcast_engine_mode_dialog_title">Choose Gen2 Engine Mode</string>
     <string name="gen2_broadcast_engine_mode_hybrid">Enhanced RDHQ Hybrid (Default)</string>
     <string name="gen2_broadcast_engine_mode_authentic">Authentic 1:1 (Original Engine)</string>
+    <string name="rpf3_broadcast_engine_category_title">Gen3.1 (RPF3)</string>
+    <string name="rpf3_broadcast_engine_mode_key">rpf3_broadcast_engine_mode</string>
+    <string name="rpf3_broadcast_engine_mode_title">Gen3.1 (RPF3) Engine</string>
+    <string name="rpf3_broadcast_engine_mode_dialog_title">Choose Gen3.1 Engine Mode</string>
+    <string name="rpf3_broadcast_engine_mode_hybrid">Enhanced Hybrid (Default)</string>
+    <string name="rpf3_broadcast_engine_mode_authentic">Authentic 1:1 (Original Engine)</string>
 
     <string name="appearance_header">Appearance &amp; UI Skin</string>
     <string name="built_in_skin_key">built_in_ui_skin</string>

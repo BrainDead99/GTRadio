@@ -113,6 +113,18 @@
                     android:title="@string/gen2_broadcast_engine_mode_title"
                     app:iconSpaceReserved="false" />
             </PreferenceCategory>
+            <PreferenceCategory
+                app:iconSpaceReserved="false"
+                app:title="@string/rpf3_broadcast_engine_category_title">
+                <ListPreference
+                    android:defaultValue="enhanced_hybrid"
+                    android:dialogTitle="@string/rpf3_broadcast_engine_mode_dialog_title"
+                    android:entries="@array/rpf3_broadcast_engine_entries"
+                    android:entryValues="@array/rpf3_broadcast_engine_values"
+                    android:key="@string/rpf3_broadcast_engine_mode_key"
+                    android:title="@string/rpf3_broadcast_engine_mode_title"
+                    app:iconSpaceReserved="false" />
+            </PreferenceCategory>
         </PreferenceScreen>
     </PreferenceCategory>
 

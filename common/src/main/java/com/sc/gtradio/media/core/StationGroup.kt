@@ -1190,7 +1190,8 @@ init {
         ctx: Context,
         adsEnabled: Boolean,
         weatherChatterEnabled: Boolean,
-        newsReportsEnabled: Boolean
+        newsReportsEnabled: Boolean,
+        rpf3EngineMode: Rpf3BroadcastEngineMode = Rpf3BroadcastEngineMode.ENHANCED_HYBRID
     ): RadioStation {
         val titleKey = stMediaItem.mediaMetadata.title?.toString() ?: ""
         val arch = rpf3StationArchives[stMediaId]
@@ -1215,7 +1216,8 @@ init {
             context = ctx,
             adsEnabled = adsEnabled,
             weatherChatterEnabled = weatherChatterEnabled,
-            newsReportsEnabled = newsReportsEnabled
+            newsReportsEnabled = newsReportsEnabled,
+            engineMode = rpf3EngineMode
         )
     }
 

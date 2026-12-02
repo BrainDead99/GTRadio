@@ -10,9 +10,206 @@ import com.sc.gtradio.media.core.Gen3BroadcastEvent
 import com.sc.gtradio.media.core.Gen3DirectorPhase
 import com.sc.gtradio.media.core.Gen3DirectorSnapshot
 import com.sc.gtradio.media.core.RadioSegmentType
-import com.sc.gtradio.media.core.RandomizedDualHeadQueue
 import com.sc.gtradio.media.core.StandaloneBreakClip
+import java.util.Locale
 import java.util.Random
+
+enum class Rpf3BroadcastEngineMode(val prefValue: String) {
+    ENHANCED_HYBRID("enhanced_hybrid"),
+    AUTHENTIC_1TO1("authentic_1to1");
+
+    companion object {
+        const val PREF_KEY = "rpf3_broadcast_engine_mode"
+
+        fun fromPref(raw: String?): Rpf3BroadcastEngineMode {
+            return values().firstOrNull { it.prefValue == raw } ?: ENHANCED_HYBRID
+        }
+    }
+}
+
+data class Rpf3StationFlags(
+    val isSequentialMix: Boolean = false,
+    val isStockContinuousMix: Boolean = false,
+    val isTalkShowStation: Boolean = false,
+    val isSpanishStation: Boolean = false,
+    val isRussianStation: Boolean = false,
+    val noBackToBackMusic: Boolean = false,
+    val allowBackToBackAds: Boolean = true,
+    val identsInsteadOfAds: Boolean = false,
+    val volumeTrimDb: Int = 0
+) {
+    companion object {
+        fun resolve(stationKeyOrName: String): Rpf3StationFlags {
+            val normalized = stationKeyOrName
+                .trim()
+                .lowercase(Locale.ROOT)
+                .removeSuffix(".rpf")
+                .removePrefix("radio_")
+                .removePrefix("ep1_")
+                .removePrefix("ep2_")
+                .removePrefix("e1_")
+                .removePrefix("e2_")
+            return when {
+                normalized == "afro_beat" || normalized.contains("if99") ->
+                    Rpf3StationFlags(allowBackToBackAds = true, volumeTrimDb = 0)
+                normalized == "babylon" || normalized.contains("tuff_gong") || normalized.contains("tuff gong") ->
+                    Rpf3StationFlags(allowBackToBackAds = true, volumeTrimDb = 0)
+                normalized == "beat_95" || normalized.contains("the beat") || normalized.contains("beat_102") ->
+                    Rpf3StationFlags(isSequentialMix = true, isStockContinuousMix = true, allowBackToBackAds = true, volumeTrimDb = -1)
+                normalized == "bobby_konders" || normalized.contains("massive b") || normalized.contains("massive_b") ->
+                    Rpf3StationFlags(isSequentialMix = true, isStockContinuousMix = true, allowBackToBackAds = true, volumeTrimDb = -2)
+                normalized == "classical_ambient" || normalized.contains("the journey") ->
+                    Rpf3StationFlags(noBackToBackMusic = true, identsInsteadOfAds = true, allowBackToBackAds = false, volumeTrimDb = 0)
+                normalized == "dance_mix" || normalized.contains("electro-choc") || normalized.contains("electro_choc") ->
+                    Rpf3StationFlags(isSequentialMix = true, isStockContinuousMix = true, allowBackToBackAds = true, volumeTrimDb = -3)
+                normalized == "dance_rock" || normalized.contains("radio broker") || normalized.contains("radio_broker") ->
+                    Rpf3StationFlags(allowBackToBackAds = true, volumeTrimDb = 0)
+                normalized == "fusion_fm" || normalized.contains("fusion fm") ->
+                    Rpf3StationFlags(allowBackToBackAds = true, volumeTrimDb = 0)
+                normalized == "hardcore" || normalized.contains("lchc") || normalized.contains("liberty city hardcore") ->
+                    Rpf3StationFlags(isSequentialMix = true, isStockContinuousMix = true, allowBackToBackAds = true, volumeTrimDb = -2)
+                normalized == "jazz_nation" || normalized.contains("jnr") || normalized.contains("jazz nation") ->
+                    Rpf3StationFlags(noBackToBackMusic = true, allowBackToBackAds = true, volumeTrimDb = 0)
+                normalized == "k109_the_studio" || normalized.contains("k109") ->
+                    Rpf3StationFlags(noBackToBackMusic = true, allowBackToBackAds = true, volumeTrimDb = -2)
+                normalized == "lazlow" || normalized.contains("integrity") ->
+                    Rpf3StationFlags(isTalkShowStation = true, allowBackToBackAds = true, volumeTrimDb = 0)
+                normalized == "liberty_rock" || normalized.contains("liberty rock") ->
+                    Rpf3StationFlags(noBackToBackMusic = true, allowBackToBackAds = true, volumeTrimDb = -3)
+                normalized == "ny_classics" || normalized.contains("classics") ->
+                    Rpf3StationFlags(isSequentialMix = true, isStockContinuousMix = true, allowBackToBackAds = true, volumeTrimDb = -2)
+                normalized == "plr" || normalized.contains("public liberty") ->
+                    Rpf3StationFlags(isTalkShowStation = true, noBackToBackMusic = true, allowBackToBackAds = true, volumeTrimDb = 0)
+                normalized == "san_juan_sounds" || normalized.contains("san juan") ->
+                    Rpf3StationFlags(
+                        isSpanishStation = true,
+                        isSequentialMix = true,
+                        isStockContinuousMix = true,
+                        allowBackToBackAds = true,
+                        volumeTrimDb = -3
+                    )
+                normalized == "the_vibe" || normalized.contains("the vibe") ->
+                    Rpf3StationFlags(noBackToBackMusic = true, allowBackToBackAds = true, volumeTrimDb = 0)
+                normalized == "vladivostok" ->
+                    Rpf3StationFlags(
+                        isRussianStation = true,
+                        isSequentialMix = true,
+                        isStockContinuousMix = true,
+                        allowBackToBackAds = true,
+                        volumeTrimDb = -3
+                    )
+                normalized == "wktt" ->
+                    Rpf3StationFlags(isTalkShowStation = true, allowBackToBackAds = true, volumeTrimDb = 0)
+                normalized == "ramjamfm" || normalized.contains("ramjam") ->
+                    Rpf3StationFlags(isSequentialMix = true, isStockContinuousMix = true, allowBackToBackAds = true, volumeTrimDb = 0)
+                normalized == "meditation" || normalized.contains("self-actualization") || normalized.contains("self_actualization") ->
+                    Rpf3StationFlags(noBackToBackMusic = true, identsInsteadOfAds = true, allowBackToBackAds = false, volumeTrimDb = 0)
+                else ->
+                    Rpf3StationFlags()
+            }
+        }
+    }
+}
+
+class Rpf3HistoryPicker<T>(
+    private val historyCapacity: Int,
+    private val rng: Random,
+    private var weightOf: (T) -> Float = { 1.0f }
+) {
+    private var items: List<T> = emptyList()
+    private val recentHistory = ArrayDeque<T>()
+    private var sequentialIndex = -1
+
+    fun reset(newItems: List<T>, customWeightOf: ((T) -> Float)? = null) {
+        items = newItems.toList()
+        if (customWeightOf != null) {
+            weightOf = customWeightOf
+        }
+        sequentialIndex = -1
+        val valid = items.toSet()
+        val kept = recentHistory.filter { it in valid }
+        recentHistory.clear()
+        for (item in kept.takeLast(historyCapacity)) {
+            recentHistory.addLast(item)
+        }
+    }
+
+    fun isEmpty(): Boolean = items.isEmpty()
+    fun isNotEmpty(): Boolean = items.isNotEmpty()
+    fun size(): Int = items.size
+
+    fun peek(): T? {
+        if (items.isEmpty()) return null
+        val eligible = eligiblePool()
+        return eligible.firstOrNull() ?: items.firstOrNull()
+    }
+
+    fun next(
+        mode: Rpf3BroadcastEngineMode = Rpf3BroadcastEngineMode.ENHANCED_HYBRID,
+        isSequential: Boolean = false
+    ): T {
+        if (items.isEmpty()) {
+            throw NoSuchElementException("Rpf3HistoryPicker pool is empty")
+        }
+        val chosen = if (items.size == 1) {
+            items[0]
+        } else if (isSequential) {
+            sequentialIndex = (sequentialIndex + 1) % items.size
+            items[sequentialIndex]
+        } else {
+            val eligible = eligiblePool()
+            pickWeighted(eligible, mode)
+        }
+        recordHistory(chosen)
+        return chosen
+    }
+
+    private fun eligiblePool(): List<T> {
+        val cap = minOf(historyCapacity, (items.size - 1).coerceAtLeast(0))
+        if (cap <= 0 || recentHistory.isEmpty()) return items
+        val blocked = recentHistory.takeLast(cap).toSet()
+        val filtered = items.filter { it !in blocked }
+        return if (filtered.isNotEmpty()) filtered else listOf(recentHistory.first())
+    }
+
+    private fun pickWeighted(pool: List<T>, mode: Rpf3BroadcastEngineMode): T {
+        if (pool.size == 1) return pool[0]
+        val historyList = recentHistory.toList()
+        val maxRank = historyList.size
+        var totalWeight = 0.0
+        val weights = DoubleArray(pool.size)
+        for (i in pool.indices) {
+            val item = pool[i]
+            val baseWeight = weightOf(item).coerceAtLeast(0.01f).toDouble()
+            val factor = if (mode == Rpf3BroadcastEngineMode.AUTHENTIC_1TO1) {
+                baseWeight
+            } else {
+                val lastIdx = historyList.lastIndexOf(item)
+                val ageRank = if (lastIdx < 0) maxRank else (historyList.lastIndex - lastIdx)
+                baseWeight * (1.0 + ageRank * 0.35)
+            }
+            weights[i] = factor
+            totalWeight += factor
+        }
+        if (totalWeight <= 0.0) {
+            return pool[rng.nextInt(pool.size)]
+        }
+        var roll = rng.nextDouble() * totalWeight
+        for (i in pool.indices) {
+            roll -= weights[i]
+            if (roll <= 0.0) return pool[i]
+        }
+        return pool.last()
+    }
+
+    private fun recordHistory(item: T) {
+        if (historyCapacity <= 0) return
+        while (recentHistory.size >= historyCapacity) {
+            recentHistory.removeFirst()
+        }
+        recentHistory.addLast(item)
+    }
+}
 
 class Rpf3RadioDirector<TSong, TClip>(
     private val context: Context,
@@ -21,29 +218,31 @@ class Rpf3RadioDirector<TSong, TClip>(
     var isContinuousMix: Boolean,
     var isNoCommercialStation: Boolean,
     var maxAdsPerBreak: Int,
-    private val rng: Random = Random()
+    private val rng: Random = Random(),
+    val engineMode: Rpf3BroadcastEngineMode = Rpf3BroadcastEngineMode.ENHANCED_HYBRID,
+    val stationFlags: Rpf3StationFlags = Rpf3StationFlags.resolve(stationName)
 ) {
     var adsEnabled: Boolean = true
     var newsReportsEnabled: Boolean = true
     var weatherChatterEnabled: Boolean = true
 
-    val songQueue = RandomizedDualHeadQueue<TSong>(emptyList(), rng)
-    val idQueue = RandomizedDualHeadQueue<TClip>(emptyList(), rng)
-    val soloQueue = RandomizedDualHeadQueue<TClip>(emptyList(), rng)
-    val generalDjQueue = RandomizedDualHeadQueue<TClip>(emptyList(), rng)
-    val timeOfDayDjQueue = RandomizedDualHeadQueue<TClip>(emptyList(), rng)
-    val toAdQueue = RandomizedDualHeadQueue<TClip>(emptyList(), rng)
-    val toNewsQueue = RandomizedDualHeadQueue<TClip>(emptyList(), rng)
-    val toWeatherQueue = RandomizedDualHeadQueue<TClip>(emptyList(), rng)
-    val advertQueue = RandomizedDualHeadQueue<TClip>(emptyList(), rng)
-    val newsQueue = RandomizedDualHeadQueue<TClip>(emptyList(), rng)
+    val songQueue = Rpf3HistoryPicker<TSong>(SONG_HISTORY_CAPACITY, rng)
+    val idQueue = Rpf3HistoryPicker<TClip>(SPEECH_HISTORY_CAPACITY, rng)
+    val soloQueue = Rpf3HistoryPicker<TClip>(SPEECH_HISTORY_CAPACITY, rng)
+    val generalDjQueue = Rpf3HistoryPicker<TClip>(SPEECH_HISTORY_CAPACITY, rng)
+    val timeOfDayDjQueue = Rpf3HistoryPicker<TClip>(SPEECH_HISTORY_CAPACITY, rng)
+    val toAdQueue = Rpf3HistoryPicker<TClip>(SPEECH_HISTORY_CAPACITY, rng)
+    val toNewsQueue = Rpf3HistoryPicker<TClip>(SPEECH_HISTORY_CAPACITY, rng)
+    val toWeatherQueue = Rpf3HistoryPicker<TClip>(SPEECH_HISTORY_CAPACITY, rng)
+    val advertQueue = Rpf3HistoryPicker<TClip>(SONG_HISTORY_CAPACITY, rng)
+    val newsQueue = Rpf3HistoryPicker<TClip>(SONG_HISTORY_CAPACITY, rng)
 
-    val weatherSunQueue = RandomizedDualHeadQueue<TClip>(emptyList(), rng)
-    val weatherCloudQueue = RandomizedDualHeadQueue<TClip>(emptyList(), rng)
-    val weatherFogQueue = RandomizedDualHeadQueue<TClip>(emptyList(), rng)
-    val weatherRainQueue = RandomizedDualHeadQueue<TClip>(emptyList(), rng)
-    val weatherWindQueue = RandomizedDualHeadQueue<TClip>(emptyList(), rng)
-    val weatherQueue = RandomizedDualHeadQueue<TClip>(emptyList(), rng)
+    val weatherSunQueue = Rpf3HistoryPicker<TClip>(SONG_HISTORY_CAPACITY, rng)
+    val weatherCloudQueue = Rpf3HistoryPicker<TClip>(SONG_HISTORY_CAPACITY, rng)
+    val weatherFogQueue = Rpf3HistoryPicker<TClip>(SONG_HISTORY_CAPACITY, rng)
+    val weatherRainQueue = Rpf3HistoryPicker<TClip>(SONG_HISTORY_CAPACITY, rng)
+    val weatherWindQueue = Rpf3HistoryPicker<TClip>(SONG_HISTORY_CAPACITY, rng)
+    val weatherQueue = Rpf3HistoryPicker<TClip>(SONG_HISTORY_CAPACITY, rng)
 
     var morningDjList: List<TClip> = emptyList()
     var afternoonDjList: List<TClip> = emptyList()
@@ -54,6 +253,8 @@ class Rpf3RadioDirector<TSong, TClip>(
     private var lastTodBucketPlayed: TimeOfDayBucket? = null
     private var songsSinceLastTod: Int = Int.MAX_VALUE
     private var lastTodPlayedAtMs: Long = 0L
+    private var lastNewsPlayedAtMs: Long = 0L
+    private var lastWeatherPlayedAtMs: Long = 0L
 
     var currentPhase: Gen3DirectorPhase = Gen3DirectorPhase.MUSIC_SWEEP
         private set
@@ -71,11 +272,34 @@ class Rpf3RadioDirector<TSong, TClip>(
         private set
 
     private fun pickNewSweepLength(): Int {
-        return if (isTalkRadio || isContinuousMix || isNoCommercialStation) 1 else rng.nextInt(3) + 3 // 3..5 songs
+        return when {
+            isTalkRadio || isContinuousMix || isNoCommercialStation -> 1
+            stationFlags.noBackToBackMusic -> 1
+            engineMode == Rpf3BroadcastEngineMode.AUTHENTIC_1TO1 -> 2
+            else -> if (rng.nextInt(100) < 45) 1 else 2
+        }
     }
 
-    fun rebuildTimeOfDayQueueIfNeeded() {
-        val currentBucket = BroadcastAtmosphereClock.getTimeOfDay(context, SeriesEra.GEN3_RPF3)
+    private fun getEffectiveClockHour(nowMs: Long): Int {
+        return BroadcastAtmosphereClock.getClockSnapshot(context, SeriesEra.GEN3_RPF3, nowMs).hour
+    }
+
+    private fun resolveTimeOfDayBucket(nowMs: Long): TimeOfDayBucket {
+        if (engineMode != Rpf3BroadcastEngineMode.AUTHENTIC_1TO1) {
+            return BroadcastAtmosphereClock.getTimeOfDay(context, SeriesEra.GEN3_RPF3, nowMs, log = false)
+        }
+        val hour = getEffectiveClockHour(nowMs)
+        return when {
+            hour in 5..8 -> TimeOfDayBucket.MORNING
+            hour in 12..15 -> TimeOfDayBucket.AFTERNOON
+            hour in 17..19 -> TimeOfDayBucket.EVENING
+            hour >= 21 || hour < 3 -> TimeOfDayBucket.NIGHT
+            else -> TimeOfDayBucket.GENERAL // Dead hours: 3..4, 9..11, 16, 20
+        }
+    }
+
+    fun rebuildTimeOfDayQueueIfNeeded(nowMs: Long = System.currentTimeMillis()) {
+        val currentBucket = resolveTimeOfDayBucket(nowMs)
         if (currentBucket != activeTodBucket) {
             activeTodBucket = currentBucket
             val list = when (currentBucket) {
@@ -94,12 +318,20 @@ class Rpf3RadioDirector<TSong, TClip>(
         allowTod: Boolean = true,
         nowMs: Long = System.currentTimeMillis()
     ): TClip? {
-        rebuildTimeOfDayQueueIfNeeded()
-        val currentBucket = activeTodBucket ?: BroadcastAtmosphereClock.getTimeOfDay(context, SeriesEra.GEN3_RPF3)
+        rebuildTimeOfDayQueueIfNeeded(nowMs)
+        val currentBucket = activeTodBucket ?: resolveTimeOfDayBucket(nowMs)
+        val todCooldownMs = if (engineMode == Rpf3BroadcastEngineMode.AUTHENTIC_1TO1) {
+            AUTHENTIC_TOD_COOLDOWN_MS
+        } else {
+            HYBRID_TOD_COOLDOWN_MS
+        }
+        val cooldownSatisfied = currentBucket != lastTodBucketPlayed ||
+            (songsSinceLastTod >= 3 && (lastTodPlayedAtMs == 0L || (nowMs - lastTodPlayedAtMs) >= todCooldownMs))
+
         val todEligible = allowTod &&
+            currentBucket != TimeOfDayBucket.GENERAL &&
             timeOfDayDjQueue.isNotEmpty() &&
-            (currentBucket != lastTodBucketPlayed ||
-                (songsSinceLastTod >= 3 && (nowMs - lastTodPlayedAtMs) >= 8 * 60_000L))
+            cooldownSatisfied
 
         if (todEligible) {
             val isFreshBucket = currentBucket != lastTodBucketPlayed
@@ -109,25 +341,39 @@ class Rpf3RadioDirector<TSong, TClip>(
                 else -> rng.nextInt(100) < 35
             }
             if (useTod) {
-                val clip = timeOfDayDjQueue.next()
+                val clip = timeOfDayDjQueue.next(engineMode)
                 lastTodBucketPlayed = currentBucket
                 songsSinceLastTod = 0
                 lastTodPlayedAtMs = nowMs
                 return clip
             }
-            return generalDjQueue.next()
+            return generalDjQueue.next(engineMode)
         }
 
-        return if (generalDjQueue.isNotEmpty()) generalDjQueue.next() else null
+        return if (generalDjQueue.isNotEmpty()) generalDjQueue.next(engineMode) else null
     }
 
-    fun hasAnyWeather(): Boolean {
-        return weatherSunQueue.isNotEmpty() || weatherCloudQueue.isNotEmpty() ||
-                weatherFogQueue.isNotEmpty() || weatherRainQueue.isNotEmpty() ||
-                weatherWindQueue.isNotEmpty() || weatherQueue.isNotEmpty()
+    fun shouldPlayDryOutro(): Boolean {
+        return !isTalkRadio && !isContinuousMix && rng.nextInt(100) < OUTRO_DRY_OVERLAY_PERCENT
     }
 
-    private fun pickWeatherClip(state: WeatherState): TClip? {
+    private fun isDaylightWeatherAllowed(state: WeatherState, nowMs: Long): Boolean {
+        if (state != WeatherState.SUN && state != WeatherState.CLOUD) return true
+        val hour = getEffectiveClockHour(nowMs)
+        return hour in 6..18
+    }
+
+    fun hasAnyWeather(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val daylight = getEffectiveClockHour(nowMs) in 6..18
+        return (daylight && (weatherSunQueue.isNotEmpty() || weatherCloudQueue.isNotEmpty())) ||
+            weatherFogQueue.isNotEmpty() ||
+            weatherRainQueue.isNotEmpty() ||
+            weatherWindQueue.isNotEmpty() ||
+            weatherQueue.isNotEmpty()
+    }
+
+    private fun pickWeatherClip(state: WeatherState, nowMs: Long): TClip? {
+        if (!isDaylightWeatherAllowed(state, nowMs)) return null
         val q = when (state) {
             WeatherState.SUN -> weatherSunQueue
             WeatherState.CLOUD -> weatherCloudQueue
@@ -135,22 +381,53 @@ class Rpf3RadioDirector<TSong, TClip>(
             WeatherState.RAIN, WeatherState.STORM -> weatherRainQueue
             WeatherState.WIND -> weatherWindQueue
         }
-        return if (q.isNotEmpty()) q.next() else if (weatherQueue.isNotEmpty()) weatherQueue.next() else null
+        return when {
+            q.isNotEmpty() -> q.next(engineMode)
+            weatherQueue.isNotEmpty() -> weatherQueue.next(engineMode)
+            else -> null
+        }
     }
 
-    fun canRunBreak(): Boolean {
-        if (isNoCommercialStation || isTalkRadio || isContinuousMix) return false
-        val canAd = adsEnabled && advertQueue.isNotEmpty()
-        val canNews = newsReportsEnabled && newsQueue.isNotEmpty()
-        val canWeather = weatherChatterEnabled && hasAnyWeather()
-        return canAd || canNews || canWeather
+    private fun isNewsEligible(nowMs: Long): Boolean {
+        if (!newsReportsEnabled || stationFlags.identsInsteadOfAds || isNoCommercialStation) return false
+        if (newsQueue.isEmpty()) return false
+        return lastNewsPlayedAtMs == 0L || (nowMs - lastNewsPlayedAtMs) >= NEWS_WEATHER_COOLDOWN_MS
     }
 
-    private fun planBreakBlock(): Gen3BroadcastEvent.BreakBlockEvent<TClip> {
+    private fun isWeatherEligible(nowMs: Long): Boolean {
+        if (!weatherChatterEnabled || stationFlags.identsInsteadOfAds || isNoCommercialStation) return false
+        if (!hasAnyWeather(nowMs)) return false
+        if (lastWeatherPlayedAtMs != 0L && (nowMs - lastWeatherPlayedAtMs) < NEWS_WEATHER_COOLDOWN_MS) return false
+        val targetWeather = BroadcastAtmosphereClock.getWeather(context, SeriesEra.GEN3_RPF3, nowMs, log = false)
+        return isDaylightWeatherAllowed(targetWeather, nowMs)
+    }
+
+    private fun isAdvertEligible(): Boolean {
+        return adsEnabled && !stationFlags.identsInsteadOfAds && !isNoCommercialStation && advertQueue.isNotEmpty()
+    }
+
+    fun canRunBreak(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (isNoCommercialStation || isContinuousMix || stationFlags.identsInsteadOfAds) return false
+        return isAdvertEligible() || isNewsEligible(nowMs) || isWeatherEligible(nowMs)
+    }
+
+    private fun appendCommercialBreakAds(standalone: MutableList<StandaloneBreakClip<TClip>>) {
+        if (!isAdvertEligible()) return
+        standalone.add(StandaloneBreakClip(advertQueue.next(engineMode), RadioSegmentType.Commercial, "AD_1"))
+        val canSecondAd = stationFlags.allowBackToBackAds &&
+            maxAdsPerBreak >= 2 &&
+            advertQueue.size() >= 2 &&
+            rng.nextInt(100) < BACK_TO_BACK_AD_PERCENT
+        if (canSecondAd) {
+            standalone.add(StandaloneBreakClip(advertQueue.next(engineMode), RadioSegmentType.Commercial, "AD_2"))
+        }
+    }
+
+    private fun planBreakBlock(nowMs: Long): Gen3BroadcastEvent.BreakBlockEvent<TClip> {
         val standalone = ArrayList<StandaloneBreakClip<TClip>>()
-        val canAd = adsEnabled && advertQueue.isNotEmpty()
-        val canNews = newsReportsEnabled && newsQueue.isNotEmpty()
-        val canWeather = weatherChatterEnabled && hasAnyWeather()
+        val canAd = isAdvertEligible()
+        val canNews = isNewsEligible(nowMs)
+        val canWeather = isWeatherEligible(nowMs)
 
         var outroLeadIn: TClip? = null
         var outroLeadInRole: String? = null
@@ -158,65 +435,43 @@ class Rpf3RadioDirector<TSong, TClip>(
 
         val weatherRoll = if (canWeather) rng.nextInt(100) else 100
         if (canWeather && weatherRoll < 25) {
-            // Weather block
             if (toWeatherQueue.isNotEmpty() && rng.nextInt(100) < 65) {
-                outroLeadIn = toWeatherQueue.next()
+                outroLeadIn = toWeatherQueue.next(engineMode)
                 outroLeadInRole = "TO_WEATHER"
             }
-            val targetWeather = BroadcastAtmosphereClock.getWeather(context, SeriesEra.GEN3_RPF3)
-            val wClip = pickWeatherClip(targetWeather)
+            val targetWeather = BroadcastAtmosphereClock.getWeather(context, SeriesEra.GEN3_RPF3, nowMs, log = false)
+            val wClip = pickWeatherClip(targetWeather, nowMs)
             if (wClip != null) {
+                lastWeatherPlayedAtMs = nowMs
                 plannedWeather = targetWeather
                 standalone.add(StandaloneBreakClip(wClip, RadioSegmentType.WeatherReport, "WEATHER_$targetWeather"))
             }
-            if (canAd) {
-                val rawAdCount = if (rng.nextBoolean()) 1 else 2
-                val adCount = minOf(maxAdsPerBreak, rawAdCount)
-                repeat(adCount) { i ->
-                    if (advertQueue.isNotEmpty()) {
-                        standalone.add(StandaloneBreakClip(advertQueue.next(), RadioSegmentType.Commercial, "AD_${i + 1}"))
-                    }
-                }
+            if (canAd && maxAdsPerBreak >= 1) {
+                appendCommercialBreakAds(standalone)
             }
         } else if (canNews && (!canAd || rng.nextInt(100) < 35)) {
-            // News block: 1-2 news clips (50% 1, 50% 2) + optional ad
             if (toNewsQueue.isNotEmpty() && rng.nextInt(100) < 65) {
-                outroLeadIn = toNewsQueue.next()
+                outroLeadIn = toNewsQueue.next(engineMode)
                 outroLeadInRole = "TO_NEWS"
             }
-            val newsCount = if (newsQueue.size() >= 2 && rng.nextBoolean()) 2 else 1
-            repeat(newsCount) { i ->
-                if (newsQueue.isNotEmpty()) {
-                    standalone.add(StandaloneBreakClip(newsQueue.next(), RadioSegmentType.NewsReport, "NEWS_${i + 1}"))
-                }
+            if (newsQueue.isNotEmpty()) {
+                lastNewsPlayedAtMs = nowMs
+                standalone.add(StandaloneBreakClip(newsQueue.next(engineMode), RadioSegmentType.NewsReport, "NEWS_1"))
             }
-            if (canAd) {
-                val rawAdCount = if (rng.nextBoolean()) 1 else 2
-                val adCount = minOf(maxAdsPerBreak, rawAdCount)
-                repeat(adCount) { i ->
-                    if (advertQueue.isNotEmpty()) {
-                        standalone.add(StandaloneBreakClip(advertQueue.next(), RadioSegmentType.Commercial, "AD_${i + 1}"))
-                    }
-                }
+            if (canAd && maxAdsPerBreak >= 1 && rng.nextInt(100) < 35) {
+                appendCommercialBreakAds(standalone)
             }
         } else if (canAd) {
-            // Commercial block: capped by maxAdsPerBreak (Russian/Spanish = 1 ad; English = 60% 1 ad / 40% 2 ads)
             if (toAdQueue.isNotEmpty() && rng.nextInt(100) < 65) {
-                outroLeadIn = toAdQueue.next()
+                outroLeadIn = toAdQueue.next(engineMode)
                 outroLeadInRole = "TO_AD"
             }
-            val rawAdCount = if (maxAdsPerBreak <= 1) 1 else if (rng.nextInt(100) < 60) 1 else 2
-            val adCount = minOf(maxAdsPerBreak, rawAdCount)
-            repeat(adCount) { i ->
-                if (advertQueue.isNotEmpty()) {
-                    standalone.add(StandaloneBreakClip(advertQueue.next(), RadioSegmentType.Commercial, "AD_${i + 1}"))
-                }
-            }
+            appendCommercialBreakAds(standalone)
         }
 
-        // Return imaging (~85% Station ID in standaloneClips)
-        if (standalone.isNotEmpty() && idQueue.isNotEmpty() && rng.nextInt(100) < 85) {
-            standalone.add(StandaloneBreakClip(idQueue.next(), RadioSegmentType.Announcer, "RETURN_ID"))
+        // Authentic post-break return imaging: 100% IDENT after NEWS/WEATHER/AD
+        if (standalone.isNotEmpty() && idQueue.isNotEmpty()) {
+            standalone.add(StandaloneBreakClip(idQueue.next(engineMode), RadioSegmentType.Announcer, "RETURN_ID"))
         }
 
         return Gen3BroadcastEvent.BreakBlockEvent(
@@ -229,28 +484,41 @@ class Rpf3RadioDirector<TSong, TClip>(
 
     @Synchronized
     fun pickNextEvent(pickIntro: (TSong) -> TClip? = { null }): Gen3BroadcastEvent<TSong, TClip> {
-        rebuildTimeOfDayQueueIfNeeded()
+        val nowMs = System.currentTimeMillis()
+        rebuildTimeOfDayQueueIfNeeded(nowMs)
 
         if (songsRemainingInSweep <= 0 && !breakScheduled) {
             if (isTalkRadio) {
-                if (lastSegmentType == RadioSegmentType.Song && idQueue.isNotEmpty()) {
-                    val idInterlude = Gen3BroadcastEvent.InterludeEvent(
-                        clip = idQueue.next(),
-                        segmentType = RadioSegmentType.Announcer,
-                        role = "TALK_STATION_ID",
-                        isDryOverlayEligible = false
-                    )
-                    currentPhase = Gen3DirectorPhase.INTERLUDE
-                    lastSegmentType = RadioSegmentType.Announcer
-                    consecutiveSongs = 0
-                    nextPlannedAction = "TALK_STATION_ID"
-                    logSnapshot()
-                    return idInterlude
+                if (lastSegmentType == RadioSegmentType.Song) {
+                    if (canRunBreak(nowMs) && rng.nextInt(100) < 55) {
+                        val breakBlock = planBreakBlock(nowMs)
+                        if (breakBlock.standaloneClips.isNotEmpty()) {
+                            breakScheduled = true
+                            currentPhase = Gen3DirectorPhase.BREAK_BLOCK
+                            nextPlannedAction = "TALK_BREAK_BLOCK (${breakBlock.standaloneClips.size})"
+                            logSnapshot()
+                            return breakBlock
+                        }
+                    }
+                    if (idQueue.isNotEmpty()) {
+                        val idInterlude = Gen3BroadcastEvent.InterludeEvent(
+                            clip = idQueue.next(engineMode),
+                            segmentType = RadioSegmentType.Announcer,
+                            role = "TALK_STATION_ID",
+                            isDryOverlayEligible = false
+                        )
+                        currentPhase = Gen3DirectorPhase.INTERLUDE
+                        lastSegmentType = RadioSegmentType.Announcer
+                        consecutiveSongs = 0
+                        nextPlannedAction = "TALK_STATION_ID"
+                        logSnapshot()
+                        return idInterlude
+                    }
                 }
                 startNewSweep()
             } else {
-                if (canRunBreak()) {
-                    val breakBlock = planBreakBlock()
+                if (canRunBreak(nowMs)) {
+                    val breakBlock = planBreakBlock(nowMs)
                     if (breakBlock.standaloneClips.isNotEmpty()) {
                         breakScheduled = true
                         currentPhase = Gen3DirectorPhase.BREAK_BLOCK
@@ -258,6 +526,19 @@ class Rpf3RadioDirector<TSong, TClip>(
                         logSnapshot()
                         return breakBlock
                     }
+                } else if (stationFlags.identsInsteadOfAds && idQueue.isNotEmpty() && lastSegmentType == RadioSegmentType.Song) {
+                    val idInterlude = Gen3BroadcastEvent.InterludeEvent(
+                        clip = idQueue.next(engineMode),
+                        segmentType = RadioSegmentType.Announcer,
+                        role = "NO_AD_IDENT",
+                        isDryOverlayEligible = false
+                    )
+                    currentPhase = Gen3DirectorPhase.INTERLUDE
+                    lastSegmentType = RadioSegmentType.Announcer
+                    consecutiveSongs = 0
+                    nextPlannedAction = "NO_AD_IDENT"
+                    logSnapshot()
+                    return idInterlude
                 }
                 startNewSweep()
             }
@@ -267,13 +548,18 @@ class Rpf3RadioDirector<TSong, TClip>(
             startNewSweep()
         }
 
-        // Mid-sweep interlude (~40% if no intro on next song, ~18% otherwise)
-        if (!isTalkRadio && currentPhase == Gen3DirectorPhase.MUSIC_SWEEP && lastSegmentType == RadioSegmentType.Song && consecutiveSongs >= 1) {
+        // Between-song state machine: 2-song cap, or mandatory non-music transition for noBackToBackMusic stations.
+        if (!isTalkRadio && !isContinuousMix && currentPhase == Gen3DirectorPhase.MUSIC_SWEEP && lastSegmentType == RadioSegmentType.Song && consecutiveSongs >= 1) {
+            val forceExitMusic = stationFlags.noBackToBackMusic || consecutiveSongs >= MAX_CONSECUTIVE_SONGS
             val nextSong = songQueue.peek()
-            val nextSongHasIntro = nextSong != null && !isTalkRadio && pickIntro(nextSong) != null
-            val interludeChance = if (!nextSongHasIntro) 40 else 18
+            val nextSongHasIntro = nextSong != null && pickIntro(nextSong) != null
+            val interludeChance = when {
+                forceExitMusic -> 100
+                !nextSongHasIntro -> 42
+                else -> 25
+            }
             if (rng.nextInt(100) < interludeChance) {
-                val interlude = pickMidSweepInterlude()
+                val interlude = pickMidSweepInterlude(nowMs)
                 if (interlude != null) {
                     currentPhase = Gen3DirectorPhase.INTERLUDE
                     lastSegmentType = interlude.segmentType
@@ -289,20 +575,29 @@ class Rpf3RadioDirector<TSong, TClip>(
         if (songQueue.isEmpty()) {
             throw IllegalStateException("Rpf3RadioDirector[$stationName]: songQueue is empty")
         }
-        val song = songQueue.next()
+        val song = songQueue.next(engineMode, isSequential = isContinuousMix && stationFlags.isSequentialMix)
         if (songsSinceLastTod < Int.MAX_VALUE) {
             songsSinceLastTod++
         }
-        val intro = if (!isTalkRadio && rng.nextInt(100) < 72) pickIntro(song) else null
-        songsRemainingInSweep--
+        val rawIntro = if (!isTalkRadio && !isContinuousMix && rng.nextInt(100) < INTRO_DRY_OVERLAY_PERCENT) {
+            pickIntro(song)
+        } else null
+        val (intro, isFallbackIntro) = if (rawIntro != null) {
+            rawIntro to false
+        } else if (!isTalkRadio && !isContinuousMix && !stationFlags.identsInsteadOfAds && rng.nextInt(100) < 35) {
+            drawDryDjChatter(nowMs = nowMs) to true
+        } else {
+            null to false
+        }
+        songsRemainingInSweep = (songsRemainingInSweep - 1).coerceAtLeast(0)
         consecutiveSongs++
         lastSegmentType = RadioSegmentType.Song
-        nextPlannedAction = "PLAY_SONG (remainingInSweep=$songsRemainingInSweep)"
+        nextPlannedAction = "PLAY_SONG (remainingInSweep=$songsRemainingInSweep, consec=$consecutiveSongs)"
         logSnapshot()
-        return Gen3BroadcastEvent.SongEvent(song, intro, isFallbackIntroOverlay = false)
+        return Gen3BroadcastEvent.SongEvent(song, intro, isFallbackIntroOverlay = isFallbackIntro)
     }
 
-    private fun pickMidSweepInterlude(): Gen3BroadcastEvent.InterludeEvent<TClip>? {
+    private fun pickMidSweepInterlude(nowMs: Long): Gen3BroadcastEvent.InterludeEvent<TClip>? {
         val hasDj = timeOfDayDjQueue.isNotEmpty() || generalDjQueue.isNotEmpty()
         val hasId = idQueue.isNotEmpty()
         val hasSolo = soloQueue.isNotEmpty()
@@ -310,29 +605,27 @@ class Rpf3RadioDirector<TSong, TClip>(
 
         val roll = rng.nextInt(100)
         return when {
-            hasDj && roll < 50 -> {
-                val clip = drawDryDjChatter()
+            hasDj && roll < 45 -> {
+                val clip = drawDryDjChatter(nowMs = nowMs)
                 when {
                     clip != null -> Gen3BroadcastEvent.InterludeEvent(clip, RadioSegmentType.DJChatter, "INTERLUDE_CHATTER", isDryOverlayEligible = true)
-                    hasId -> Gen3BroadcastEvent.InterludeEvent(idQueue.next(), RadioSegmentType.Announcer, "INTERLUDE_ID", isDryOverlayEligible = false)
-                    hasSolo -> Gen3BroadcastEvent.InterludeEvent(soloQueue.next(), RadioSegmentType.DJChatter, "INTERLUDE_SOLO", isDryOverlayEligible = false)
+                    hasId -> Gen3BroadcastEvent.InterludeEvent(idQueue.next(engineMode), RadioSegmentType.Announcer, "INTERLUDE_ID", isDryOverlayEligible = false)
+                    hasSolo -> Gen3BroadcastEvent.InterludeEvent(soloQueue.next(engineMode), RadioSegmentType.DJChatter, "INTERLUDE_SOLO", isDryOverlayEligible = false)
                     else -> null
                 }
             }
-            hasId && roll < 80 -> {
-                Gen3BroadcastEvent.InterludeEvent(idQueue.next(), RadioSegmentType.Announcer, "INTERLUDE_ID", isDryOverlayEligible = false)
+            hasId && roll < 75 -> {
+                Gen3BroadcastEvent.InterludeEvent(idQueue.next(engineMode), RadioSegmentType.Announcer, "INTERLUDE_ID", isDryOverlayEligible = false)
             }
             hasSolo -> {
-                Gen3BroadcastEvent.InterludeEvent(soloQueue.next(), RadioSegmentType.DJChatter, "INTERLUDE_SOLO", isDryOverlayEligible = false)
+                Gen3BroadcastEvent.InterludeEvent(soloQueue.next(engineMode), RadioSegmentType.DJChatter, "INTERLUDE_SOLO", isDryOverlayEligible = false)
             }
             hasId -> {
-                Gen3BroadcastEvent.InterludeEvent(idQueue.next(), RadioSegmentType.Announcer, "INTERLUDE_ID", isDryOverlayEligible = false)
+                Gen3BroadcastEvent.InterludeEvent(idQueue.next(engineMode), RadioSegmentType.Announcer, "INTERLUDE_ID", isDryOverlayEligible = false)
             }
             hasDj -> {
-                val clip = drawDryDjChatter()
-                if (clip != null) {
-                    Gen3BroadcastEvent.InterludeEvent(clip, RadioSegmentType.DJChatter, "INTERLUDE_CHATTER", isDryOverlayEligible = true)
-                } else null
+                val clip = drawDryDjChatter(nowMs = nowMs)
+                clip?.let { Gen3BroadcastEvent.InterludeEvent(it, RadioSegmentType.DJChatter, "INTERLUDE_CHATTER", isDryOverlayEligible = true) }
             }
             else -> null
         }
@@ -367,7 +660,19 @@ class Rpf3RadioDirector<TSong, TClip>(
 
     private fun logSnapshot() {
         GTRadioLogger.logVerbose("DIRECTOR") {
-            "Rpf3[$stationName]: phase=$currentPhase, sweepRemaining=$songsRemainingInSweep/$currentSweepLength, action=$nextPlannedAction"
+            "Rpf3[$stationName/$engineMode]: phase=$currentPhase, sweepRemaining=$songsRemainingInSweep/$currentSweepLength, action=$nextPlannedAction"
         }
+    }
+
+    companion object {
+        private const val SONG_HISTORY_CAPACITY = 10
+        private const val SPEECH_HISTORY_CAPACITY = 5
+        private const val MAX_CONSECUTIVE_SONGS = 2
+        private const val NEWS_WEATHER_COOLDOWN_MS = 300_000L
+        private const val HYBRID_TOD_COOLDOWN_MS = 12 * 60_000L
+        private const val AUTHENTIC_TOD_COOLDOWN_MS = 30 * 60_000L
+        private const val INTRO_DRY_OVERLAY_PERCENT = 95
+        private const val OUTRO_DRY_OVERLAY_PERCENT = 85
+        private const val BACK_TO_BACK_AD_PERCENT = 25
     }
 }

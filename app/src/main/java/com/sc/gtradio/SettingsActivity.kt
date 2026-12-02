@@ -370,6 +370,19 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
                 }
             }
 
+            val rpf3EnginePref = findPreference<ListPreference>(getString(R.string.rpf3_broadcast_engine_mode_key))
+            rpf3EnginePref?.let { pref ->
+                pref.summaryProvider = Preference.SummaryProvider<ListPreference> { listPref ->
+                    val valStr = listPref.value ?: "enhanced_hybrid"
+                    val label = listPref.entry ?: getString(R.string.rpf3_broadcast_engine_mode_hybrid)
+                    if (valStr == "authentic_1to1") {
+                        "$label — 10-slot song & 5-slot DJ history, authentic continuous mix stations, Hit-the-Post timing & -8 dB symmetric ducking, 30m TOD cooldown."
+                    } else {
+                        "$label — Age-biased anti-repeat selection, full discrete mix track rotation, 12m TOD cooldown, balanced -6 dB symmetric ducking."
+                    }
+                }
+            }
+
             val pathPref = findPreference<Preference>(getString(R.string.radio_folders_uri_key))
             pathPref?.setOnPreferenceClickListener {
                 libraryResultLauncher.launch(null)

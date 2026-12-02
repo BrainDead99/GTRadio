@@ -63,7 +63,8 @@ private val RPF3_INTRO_ALIASES = mapOf(
     private val context: Context,
     adsEnabled: Boolean,
     weatherChatterEnabled: Boolean,
-    newsReportsEnabled: Boolean
+    newsReportsEnabled: Boolean,
+    private val engineMode: Rpf3BroadcastEngineMode = Rpf3BroadcastEngineMode.ENHANCED_HYBRID
 ) : RadioStation, TracklistCapableStation {
 
     override var onMetadataChanged: ((MediaMetadata) -> Unit)? = null
@@ -101,25 +102,48 @@ private val RPF3_INTRO_ALIASES = mapOf(
             a.contains("wktt") || a.contains("plr") || a.contains("lazlow")
     }
 
+    private val stationFlags: Rpf3StationFlags = Rpf3StationFlags.resolve(stationKey.ifBlank { stationArchive.rpfName })
+
     private val isContinuousMix: Boolean get() = isContinuousMixStation()
-    private val isAmbient: Boolean get() = isAmbientJourneyStation()
+    private val isAmbient: Boolean get() = isAmbientJourneyStation() || stationFlags.identsInsteadOfAds
     private val isNoCommercial: Boolean get() = isTalkRadio || isContinuousMix || isAmbient
 
-    private val maxAds: Int get() {
-        val isVlad = isVladivostokStation()
-        val isSanJ = isSanJuanStation()
-        return if (isVlad || isSanJ) 1 else 2
+    private val djDuckGain: Float
+        get() = if (engineMode == Rpf3BroadcastEngineMode.AUTHENTIC_1TO1) 0.3981f else 0.5012f
+    private val djDuckRampMs: Long = 227L
+    private val useEqualPowerDuck: Boolean
+        get() = engineMode == Rpf3BroadcastEngineMode.AUTHENTIC_1TO1
+
+    private val maxAds: Int
+        get() = when {
+            stationFlags.identsInsteadOfAds -> 0
+            stationFlags.allowBackToBackAds -> 2
+            else -> 1
+        }
+
+    fun refreshVolumeTrim() {
+        player.setStationTrimGain(computeStationTrimGain())
+    }
+
+    private fun computeStationTrimGain(): Float {
+        if (stationFlags.volumeTrimDb >= 0) return 1.0f
+        val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+        val loudnessEnabled = prefs.getBoolean("loudness_normalization_enabled", true)
+        if (loudnessEnabled) return 1.0f
+        return Math.pow(10.0, stationFlags.volumeTrimDb / 20.0).toFloat().coerceIn(0f, 1f)
     }
 
     private val director by lazy {
         Rpf3RadioDirector<Rpf3SongItem, Rpf3ClipRef>(
             context = context,
             stationName = stationTitle,
-            isTalkRadio = isTalkRadio,
+            isTalkRadio = isTalkRadio || stationFlags.isTalkShowStation,
             isContinuousMix = isContinuousMix,
             isNoCommercialStation = isNoCommercial,
             maxAdsPerBreak = maxAds,
-            rng = rng
+            rng = rng,
+            engineMode = engineMode,
+            stationFlags = stationFlags
         ).also { d ->
             d.adsEnabled = if (isNoCommercial) false else this.adsEnabled
             d.weatherChatterEnabled = if (isNoCommercial) false else this.weatherChatterEnabled
@@ -503,30 +527,27 @@ private val RPF3_INTRO_ALIASES = mapOf(
         }
         director.rebuildTimeOfDayQueueIfNeeded()
 
-        // Authentic Game Config: continuous mixes (including hybrids), ambient journey, and talk stations disable external breaks
         val isContinuous = isContinuousMixStation()
         val isPureMix = isPureContinuousMixStation()
-        val isAmbient = isAmbientJourneyStation()
+        val isAmbient = isAmbientJourneyStation() || stationFlags.identsInsteadOfAds
         director.isContinuousMix = isPureMix
-        director.isNoCommercialStation = isTalkRadio || isContinuous || isAmbient
-        if (isContinuous || isAmbient || isTalkRadio) {
+        director.isNoCommercialStation = isTalkRadio || stationFlags.isTalkShowStation || isContinuous || isAmbient
+        if (isContinuous || isAmbient) {
             director.adsEnabled = false
             director.newsReportsEnabled = false
             director.weatherChatterEnabled = false
         }
 
-        val isVlad = isVladivostokStation()
-        val isSanJ = isSanJuanStation()
-        if (isVlad || isSanJ) {
-            director.maxAdsPerBreak = 1
-        }
+        val isVlad = isVladivostokStation() || stationFlags.isRussianStation
+        val isSanJ = isSanJuanStation() || stationFlags.isSpanishStation
+        director.maxAdsPerBreak = maxAds
 
         val allAdverts = ArrayList<Rpf3ClipRef>()
         fun shouldIncludeAd(adName: String): Boolean {
             val u = adName.uppercase(Locale.ROOT)
             return when {
-                isVlad -> u.contains("RUSSIAN")
-                isSanJ -> u.contains("SPANISH")
+                isVlad -> !u.contains("SPANISH")
+                isSanJ -> !u.contains("RUSSIAN")
                 else -> !u.contains("RUSSIAN") && !u.contains("SPANISH")
             }
         }
@@ -540,7 +561,10 @@ private val RPF3_INTRO_ALIASES = mapOf(
         ep2SfxArchive?.getFileEntries()?.filter { !it.isWaveBank && it.name.uppercase(Locale.ROOT).startsWith("AD1") && shouldIncludeAd(it.name) }?.forEach {
             allAdverts.add(Rpf3ClipRef(ep2SfxArchive, it.name))
         }
-        director.advertQueue.reset(allAdverts)
+        director.advertQueue.reset(allAdverts) { clip ->
+            val u = clip.trackKey.uppercase(Locale.ROOT)
+            if (u.contains("AD037_RUSSIAN_WHIZ") || u.contains("AD038_SPANISH_WHIZ")) 2.0f else 1.0f
+        }
 
         val allNews = ArrayList<Rpf3ClipRef>()
         newsArchive?.getFileEntries()?.filter { !it.isWaveBank }?.forEach {
@@ -1736,6 +1760,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
         plannedPreRollCue = null
         player.djVoiceOverlayPlayer?.stopOverlay()
         player.resetMusicDuckGain()
+        player.resetStationTrimGain()
         stopMixPoller(clearMarkers = true)
         lookAheadJob?.cancel()
         lookAheadJob = null
@@ -1821,6 +1846,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
         GTRadioLogger.log("Rpf3RadioStation[$stationTitle]: play() called (gen=$currentGen)")
         player.djVoiceOverlayPlayer?.stopOverlay()
         player.resetMusicDuckGain()
+        player.resetStationTrimGain()
         isStationActive = true
         _playing = true
         player.radioPlaybackState = GTRadioPlayer.RadioState.PLAYING
@@ -1956,7 +1982,8 @@ private val RPF3_INTRO_ALIASES = mapOf(
         var djIntroUri: Uri? = null
         var djDurMs = 0L
         if (!skipIntroDecode && event.songIntroOverlay != null) {
-            val u = materializeClip(event.songIntroOverlay.trackKey)
+            val u = event.songIntroOverlay.archive.materializeAudioUri(event.songIntroOverlay.trackKey)
+                ?: materializeClip(event.songIntroOverlay.trackKey)
             if (u != null) {
                 if (pinToActive) {
                     pinAudioUri(u)
@@ -1989,10 +2016,11 @@ private val RPF3_INTRO_ALIASES = mapOf(
         var preRollCue: PlannedPreRollCue? = null
         var introCount = 0
 
+        val hitThePostPadMs = if (engineMode == Rpf3BroadcastEngineMode.AUTHENTIC_1TO1) 0L else 250L
         when {
             fitsInIntro -> {
                 mainUri?.let { uris.add(it) }
-                val djStartMs = maxOf(markers!!.effectiveIntroStartMs, markers.introEndMs - djDurMs - 250L)
+                val djStartMs = maxOf(markers!!.effectiveIntroStartMs, markers.introEndMs - djDurMs - hitThePostPadMs)
                 overlayCue = PlannedOverlayCue(djIntroUri!!, djStartMs, markers.introEndMs)
                 GTRadioLogger.logVerbose("DJ-OVERLAY") {
                     "${event.song.trackName}: fits-in-intro [${markers.effectiveIntroStartMs}..${markers.introEndMs}ms], djDur=${djDurMs}ms, fireAt=${djStartMs}ms"
@@ -2000,7 +2028,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
             }
             canPreRoll -> {
                 mainUri?.let { uris.add(it) }
-                val preRollDelayMs = (djDurMs - markers!!.introEndMs + 250L).coerceIn(500L, (djDurMs - 500L).coerceAtLeast(500L))
+                val preRollDelayMs = (djDurMs - markers!!.introEndMs + hitThePostPadMs).coerceIn(500L, (djDurMs - 500L).coerceAtLeast(500L))
                 preRollCue = PlannedPreRollCue(djIntroUri!!, preRollDelayMs, markers.introEndMs)
                 GTRadioLogger.logVerbose("DJ-OVERLAY") {
                     "${event.song.trackName}: pre-roll djDur=${djDurMs}ms, introEnd=${markers.introEndMs}ms, delay=${preRollDelayMs}ms"
@@ -2374,7 +2402,9 @@ private val RPF3_INTRO_ALIASES = mapOf(
     }
 
     private fun isPureContinuousMixStation(): Boolean {
-        return hasMixEntries() && !hasDiscreteEntries()
+        if (!hasMixEntries()) return false
+        if (!hasDiscreteEntries()) return true
+        return engineMode == Rpf3BroadcastEngineMode.AUTHENTIC_1TO1 && stationFlags.isStockContinuousMix
     }
 
     private fun computeRandomMixStartOffsetMs(durationMs: Long): Long {
@@ -2478,6 +2508,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
         activeOverlayJob = null
         player.djVoiceOverlayPlayer?.stopOverlay()
         player.resetMusicDuckGain()
+        player.resetStationTrimGain()
         activeDecodeJob?.cancel()
         activeDecodeJob = stationScope.launch(StationDispatchers.ioDispatcher) {
             try {
@@ -2762,15 +2793,15 @@ private val RPF3_INTRO_ALIASES = mapOf(
                                                 player.djVoiceOverlayPlayer?.playOverlay(voiceUri, expectedGen.toLong(), player.isMutedForTuningStatic) {
                                                     isOutroOverlaySpeaking = false
                                                     unpinAudioUri(voiceUri)
-                                                    player.setMusicDuckGain(1.0f, 500L, stationScope)
+                                                    player.setMusicDuckGain(1.0f, djDuckRampMs, stationScope, useEqualPowerDuck)
                                                 }
-                                                player.setMusicDuckGain(0.60f, 300L, stationScope)
+                                                player.setMusicDuckGain(djDuckGain, djDuckRampMs, stationScope, useEqualPowerDuck)
                                             }
                                         }
                                     }
                                 }
                                 is Gen3BroadcastEvent.InterludeEvent -> {
-                                    if (ev.isDryOverlayEligible) {
+                                    if (ev.isDryOverlayEligible && director.shouldPlayDryOutro()) {
                                         val voiceUri = ev.clip.archive.materializeAudioUri(ev.clip.trackKey)
                                         val djDur = if (voiceUri != null) getFileDurationMs(voiceUri) else 0L
                                         if (voiceUri != null && djDur in 1..12_000L) {
@@ -2785,9 +2816,9 @@ private val RPF3_INTRO_ALIASES = mapOf(
                                                 player.djVoiceOverlayPlayer?.playOverlay(voiceUri, expectedGen.toLong(), player.isMutedForTuningStatic) {
                                                     isOutroOverlaySpeaking = false
                                                     unpinAudioUri(voiceUri)
-                                                    player.setMusicDuckGain(1.0f, 500L, stationScope)
+                                                    player.setMusicDuckGain(1.0f, djDuckRampMs, stationScope, useEqualPowerDuck)
                                                 }
-                                                player.setMusicDuckGain(0.60f, 300L, stationScope)
+                                                player.setMusicDuckGain(djDuckGain, djDuckRampMs, stationScope, useEqualPowerDuck)
                                             }
                                         }
                                     }
@@ -2939,7 +2970,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
             val startPreRollOverlay = {
                 if (_playing && playGeneration.get() == expectedGen) {
                     player.djVoiceOverlayPlayer?.playOverlay(preRoll.djUri, expectedGen.toLong(), player.isMutedForTuningStatic) {
-                        player.setMusicDuckGain(1.0f, 400L, stationScope)
+                        player.setMusicDuckGain(1.0f, djDuckRampMs, stationScope, useEqualPowerDuck)
                         unpinAudioUri(preRoll.djUri)
                     }
                 }
@@ -2960,7 +2991,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
                 }
                 if (!_playing || playGeneration.get() != expectedGen) return@launch
                 withContext(Dispatchers.Main.immediate) {
-                    player.setMusicDuckGain(0.60f, 0L, stationScope)
+                    player.setMusicDuckGain(djDuckGain, 0L, stationScope, useEqualPowerDuck)
                     executeStartPlayback(uris, startWindowIndex, startPositionMs, expectedGen, totalDur)
                 }
             }
@@ -2977,16 +3008,16 @@ private val RPF3_INTRO_ALIASES = mapOf(
                         if (!overlayFired && pos >= overlayCue.djStartMs) {
                             overlayFired = true
                             withContext(Dispatchers.Main.immediate) {
-                                player.setMusicDuckGain(0.60f, 300L, stationScope)
+                                player.setMusicDuckGain(djDuckGain, djDuckRampMs, stationScope, useEqualPowerDuck)
                                 player.djVoiceOverlayPlayer?.playOverlay(overlayCue.djUri, expectedGen.toLong(), player.isMutedForTuningStatic) {
-                                    player.setMusicDuckGain(1.0f, 400L, stationScope)
+                                    player.setMusicDuckGain(1.0f, djDuckRampMs, stationScope, useEqualPowerDuck)
                                     unpinAudioUri(overlayCue.djUri)
                                 }
                             }
                         }
                         if (overlayFired && pos >= overlayCue.introEndMs) {
                             withContext(Dispatchers.Main.immediate) {
-                                player.setMusicDuckGain(1.0f, 400L, stationScope)
+                                player.setMusicDuckGain(1.0f, djDuckRampMs, stationScope, useEqualPowerDuck)
                             }
                             break
                         }
@@ -3019,6 +3050,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
                 }
 
                 player.exoPlayer.clearMediaItems()
+                applyStationTrimGain()
                 val isSinglePartMix = isPureContinuousMixStation() && isMixItem(currentSongItem) && getMixSeriesPartsFor(currentSongItem!!).size <= 1
                 player.repeatMode = if (isSinglePartMix) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
                 for (u in uris) {
@@ -3355,7 +3387,11 @@ private val RPF3_INTRO_ALIASES = mapOf(
     }
 
     private fun isContinuousMixStation(): Boolean {
-        return hasMixEntries()
+        return if (engineMode == Rpf3BroadcastEngineMode.AUTHENTIC_1TO1) {
+            isPureContinuousMixStation()
+        } else {
+            hasMixEntries()
+        }
     }
 
     private fun isAmbientJourneyStation(): Boolean {
@@ -3378,7 +3414,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
 
     private fun getDiscreteSongItems(): List<Rpf3SongItem> {
         ensureStationIndexed()
-        if (isTalkRadio || isPureContinuousMixStation()) return emptyList()
+        if (isTalkRadio || !hasDiscreteEntries()) return emptyList()
         return allSongItems.filter { item ->
             !isMixEntryName(item.trackName) &&
                 Rpf3MetadataRepository.getTrackMeta(context, item.trackName, stationTitle)?.isTalkShow != true
@@ -3387,7 +3423,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
 
     override fun supportsTracklist(): Boolean {
         ensureStationIndexed()
-        if (isTalkRadio || isPureContinuousMixStation()) return false
+        if (isTalkRadio || !hasDiscreteEntries()) return false
         return getDiscreteSongItems().isNotEmpty()
     }
 

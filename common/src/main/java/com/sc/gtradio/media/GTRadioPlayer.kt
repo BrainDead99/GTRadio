@@ -259,13 +259,28 @@ class GTRadioPlayer(val exoPlayer: ExoPlayer) : ForwardingPlayer(exoPlayer) {
     private var duckRampJob: Job? = null
     private var switchFadeGain: Float = 1.0f
     private var switchFadeJob: Job? = null
+    var stationTrimGain: Float = 1.0f
+        private set
 
     fun getSwitchFadeGain(): Float = switchFadeGain
 
     private fun applyEffectiveVolume() {
-        val effective = if (isMutedForTuningStatic) 0f else (musicDuckGain * switchFadeGain).coerceIn(0f, 1f)
+        val effective = if (isMutedForTuningStatic) 0f else (musicDuckGain * switchFadeGain * stationTrimGain).coerceIn(0f, 1f)
         exoPlayer.volume = effective
-        djVoiceOverlayPlayer?.setFadeGain(switchFadeGain)
+        djVoiceOverlayPlayer?.setFadeGain((switchFadeGain * stationTrimGain).coerceIn(0f, 1f))
+    }
+
+    fun setStationTrimGain(gain: Float) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { setStationTrimGain(gain) }
+            return
+        }
+        stationTrimGain = gain.coerceIn(0f, 1f)
+        applyEffectiveVolume()
+    }
+
+    fun resetStationTrimGain() {
+        setStationTrimGain(1.0f)
     }
 
     fun setStreamMuted(muted: Boolean) {
@@ -274,7 +289,12 @@ class GTRadioPlayer(val exoPlayer: ExoPlayer) : ForwardingPlayer(exoPlayer) {
         djVoiceOverlayPlayer?.setMuted(muted)
     }
 
-    fun setMusicDuckGain(targetGain: Float, rampMs: Long, scope: CoroutineScope) {
+    fun setMusicDuckGain(
+        targetGain: Float,
+        rampMs: Long,
+        scope: CoroutineScope,
+        equalPower: Boolean = false
+    ) {
         duckRampJob?.cancel()
         val startGain = musicDuckGain
         val target = targetGain.coerceIn(0f, 1f)
@@ -285,12 +305,13 @@ class GTRadioPlayer(val exoPlayer: ExoPlayer) : ForwardingPlayer(exoPlayer) {
             return
         }
         duckRampJob = scope.launch(Dispatchers.Main.immediate) {
-            val steps = (rampMs / 20L).coerceAtLeast(1L).toInt()
-            val stepDelay = rampMs / steps
-            val delta = (target - startGain) / steps
+            val steps = (rampMs / 16L).coerceAtLeast(1L).toInt()
+            val stepDelay = (rampMs / steps).coerceAtLeast(1L)
             for (step in 1..steps) {
                 delay(stepDelay)
-                musicDuckGain = (startGain + delta * step).coerceIn(0f, 1f)
+                val linearT = step.toFloat() / steps.toFloat()
+                val progress = if (equalPower) kotlin.math.sqrt(linearT) else linearT
+                musicDuckGain = (startGain + (target - startGain) * progress).coerceIn(0f, 1f)
                 applyEffectiveVolume()
             }
             musicDuckGain = target
@@ -307,7 +328,7 @@ class GTRadioPlayer(val exoPlayer: ExoPlayer) : ForwardingPlayer(exoPlayer) {
         RadioTelemetryBridge.updateDjDucking(false)
     }
 
-    suspend fun fadeSwitchGain(targetGain: Float, durationMs: Long) {
+    suspend fun fadeSwitchGain(targetGain: Float, durationMs: Long, equalPower: Boolean = false) {
         switchFadeJob?.cancel()
         val target = targetGain.coerceIn(0f, 1f)
         withContext(Dispatchers.Main.immediate) {
@@ -320,11 +341,12 @@ class GTRadioPlayer(val exoPlayer: ExoPlayer) : ForwardingPlayer(exoPlayer) {
             val startGain = switchFadeGain
             val steps = (durationMs / 12L).coerceAtLeast(1L).toInt()
             val stepDelay = (durationMs / steps).coerceAtLeast(1L)
-            val delta = (target - startGain) / steps
             val fadeJob = launch {
                 for (step in 1..steps) {
                     delay(stepDelay)
-                    switchFadeGain = (startGain + delta * step).coerceIn(0f, 1f)
+                    val linearT = step.toFloat() / steps.toFloat()
+                    val progress = if (equalPower) kotlin.math.sqrt(linearT) else linearT
+                    switchFadeGain = (startGain + (target - startGain) * progress).coerceIn(0f, 1f)
                     applyEffectiveVolume()
                 }
                 switchFadeGain = target
@@ -355,6 +377,7 @@ class GTRadioPlayer(val exoPlayer: ExoPlayer) : ForwardingPlayer(exoPlayer) {
     fun resetForStationSwitch(keepFadeMuted: Boolean = false) {
         djVoiceOverlayPlayer?.stopOverlay()
         resetMusicDuckGain()
+        resetStationTrimGain()
         setSwitchFadeGainImmediate(if (keepFadeMuted) 0f else 1.0f)
         cleanTrackListener?.let {
             exoPlayer.removeListener(it)

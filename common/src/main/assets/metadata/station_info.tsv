@@ -147,8 +147,8 @@ san_juan_sounds	LATIN / REGGAETON	Daddy Yankee	HENRY SANTOS=Henry Santos Jeter
 radio_san_juan_sounds	LATIN / REGGAETON	Daddy Yankee	HENRY SANTOS=Henry Santos Jeter
 the_vibe_98_8	SOUL / R&B	Vaughn Harper	
 radio_the_vibe	SOUL / R&B	Vaughn Harper	
-vladivostok_fm	EASTERN EUROPEAN / DANCE	Ruslana	OAKENFOLD=Paul Oakenfold|CLUB MIX=Paul Oakenfold
-radio_vladivostok	EASTERN EUROPEAN / DANCE	Ruslana	OAKENFOLD=Paul Oakenfold|CLUB MIX=Paul Oakenfold
+vladivostok_fm	EASTERN EUROPEAN / DANCE	Ruslana	PAUL MARTIN=DJ Paul Martin|CLUB MIX=DJ Paul Martin|EUROBEAT=DJ Paul Martin
+radio_vladivostok	EASTERN EUROPEAN / DANCE	Ruslana	PAUL MARTIN=DJ Paul Martin|CLUB MIX=DJ Paul Martin|EUROBEAT=DJ Paul Martin
 wktt_talk_radio	CONSERVATIVE TALK	Richard Bastion	JUST OR UNJUST=Judge Grady|FIZZ=Jane Labrador & Marcel|RICHARD BASTION=Richard Bastion|MARTIN SERIOUS=Martin Serious|CONSPIRE=John Smith|MORNING=Richard Bastion|AFTERNOON=Judge Grady|EVENING=Martin Serious|NIGHT=John Smith
 wktt	CONSERVATIVE TALK	Richard Bastion	JUST OR UNJUST=Judge Grady|FIZZ=Jane Labrador & Marcel|RICHARD BASTION=Richard Bastion|MARTIN SERIOUS=Martin Serious|CONSPIRE=John Smith|MORNING=Richard Bastion|AFTERNOON=Judge Grady|EVENING=Martin Serious|NIGHT=John Smith
 radio_wktt	CONSERVATIVE TALK	Richard Bastion	JUST OR UNJUST=Judge Grady|FIZZ=Jane Labrador & Marcel|RICHARD BASTION=Richard Bastion|MARTIN SERIOUS=Martin Serious|CONSPIRE=John Smith|MORNING=Richard Bastion|AFTERNOON=Judge Grady|EVENING=Martin Serious|NIGHT=John Smith
@@ -161,6 +161,21 @@ radio_ramjam	REGGAE / DANCEHALL	David Rodigan
 self_actualization_fm	NEW AGE / AMBIENT	Audrey	
 radio_meditation	NEW AGE / AMBIENT	Audrey	
 radio_self	NEW AGE / AMBIENT	Audrey	
+gen3_eflc:vladivostok_fm	DANCE / HOUSE / ELECTRO	DJ Paul Martin	
+gen3_eflc:radio_vladivostok	DANCE / HOUSE / ELECTRO	DJ Paul Martin	
+gen3_eflc:liberty_city_hardcore	EXTREME METAL	Max Cavalera	
+gen3_eflc:lchc	EXTREME METAL	Max Cavalera	
+gen3_eflc:radio_hardcore	EXTREME METAL	Max Cavalera	
+gen3_eflc:electro_choc	ELECTRO / HOUSE	Crookers	
+gen3_eflc:radio_dance_mix	ELECTRO / HOUSE	Crookers	
+gen3_eflc:the_beat_102_7	HIP-HOP / RAP	Funkmaster Flex & Statik Selektah	FLEX=Funkmaster Flex|STATIK=Statik Selektah
+gen3_eflc:the_beat	HIP-HOP / RAP	Funkmaster Flex & Statik Selektah	FLEX=Funkmaster Flex|STATIK=Statik Selektah
+gen3_eflc:radio_beat_95	HIP-HOP / RAP	Funkmaster Flex & Statik Selektah	FLEX=Funkmaster Flex|STATIK=Statik Selektah
+gen3_eflc:san_juan_sounds	LATIN / MERENGUE / REGGAETON	Henry Santos Jeter	
+gen3_eflc:radio_san_juan_sounds	LATIN / MERENGUE / REGGAETON	Henry Santos Jeter	
+gen3_eflc:integrity_2_0	TALK RADIO	Lazlow & Jorge	
+gen3_eflc:integrity	TALK RADIO	Lazlow & Jorge	
+gen3_eflc:radio_lazlow	TALK RADIO	Lazlow & Jorge	
 los_santos_rock_radio	CLASSIC ROCK	Kenny Loggins	
 radio_01_class_rock	CLASSIC ROCK	Kenny Loggins	
 non_stop_pop_fm	POP / DANCE-POP	Cara Delevingne	

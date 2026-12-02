@@ -298,6 +298,7 @@ open class GTRadioMusicService : MediaLibraryService() {
                     }
                     "loudness_normalization_enabled", "car_stereo_eq_enabled" -> {
                         radioAudioProcessor.updateSettings(prefs)
+                        (this@GTRadioMusicService.activeStation as? Rpf3RadioStation)?.refreshVolumeTrim()
                     }
                     resources.getString(R.string.news_reports_preference_key) -> {
                         if (this@GTRadioMusicService.activeStation != null) {
@@ -310,6 +311,12 @@ open class GTRadioMusicService : MediaLibraryService() {
                             prefs.getString(Gen2BroadcastEngineMode.PREF_KEY, Gen2BroadcastEngineMode.ENHANCED_RDHQ_HYBRID.prefValue)
                         )
                         applyGen2EngineModeChange(mode)
+                    }
+                    Rpf3BroadcastEngineMode.PREF_KEY -> {
+                        val mode = Rpf3BroadcastEngineMode.fromPref(
+                            prefs.getString(Rpf3BroadcastEngineMode.PREF_KEY, Rpf3BroadcastEngineMode.ENHANCED_HYBRID.prefValue)
+                        )
+                        applyRpf3EngineModeChange(mode)
                     }
                 }
             }
@@ -351,6 +358,45 @@ open class GTRadioMusicService : MediaLibraryService() {
                 if (freshStation != null) {
                     val idx = targetGroup.getStationIndex(targetMediaId)
                     startStationWithTuningNoise(targetGroup, freshStation, idx, trigger = "gen2_engine_mode_change")
+                }
+            }
+        }
+    }
+
+    private fun applyRpf3EngineModeChange(mode: Rpf3BroadcastEngineMode) {
+        serviceScope.launch(Dispatchers.Main.immediate) {
+            cancelPendingSeamlessSwitch(restoreFadeGain = true)
+            cancelNeighborPrewarm(discardSnapshots = true)
+
+            val currentSt = activeStation
+            val wasPlayingRpf3Radio = playbackMode == PlaybackMode.RADIO && currentSt is Rpf3RadioStation
+            val targetMediaId = currentSt?.mediaId
+            val targetGroup = activePlaybackStationGroup ?: targetMediaId?.let { getStationGroupContainingMedia(it) }
+
+            if (wasPlayingRpf3Radio) {
+                DynamicThemeManager.stopTuningNoise("rpf3_engine_mode_change")
+                radioPlayer.setStreamMuted(false)
+                currentSt?.stop()
+                activeStation = null
+            }
+
+            val iter = stationCache.entries.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                val st = entry.value
+                if (st is Rpf3RadioStation && st !== activeTracklistStation) {
+                    prewarmedNeighbors.remove(st)
+                    st.release()
+                    iter.remove()
+                }
+            }
+
+            GTRadioLogger.log("GTRadioMusicService: Applied Gen3.1 broadcast engine mode=${mode.name} (liveRetune=$wasPlayingRpf3Radio)")
+            if (wasPlayingRpf3Radio && targetMediaId != null && targetGroup != null) {
+                val freshStation = getRadioStation(targetGroup, targetMediaId)
+                if (freshStation != null) {
+                    val idx = targetGroup.getStationIndex(targetMediaId)
+                    startStationWithTuningNoise(targetGroup, freshStation, idx, trigger = "rpf3_engine_mode_change")
                 }
             }
         }
@@ -1741,6 +1787,9 @@ open class GTRadioMusicService : MediaLibraryService() {
         val gen2EngineMode = Gen2BroadcastEngineMode.fromPref(
             sharedPref?.getString(Gen2BroadcastEngineMode.PREF_KEY, Gen2BroadcastEngineMode.ENHANCED_RDHQ_HYBRID.prefValue)
         )
+        val rpf3EngineMode = Rpf3BroadcastEngineMode.fromPref(
+            sharedPref?.getString(Rpf3BroadcastEngineMode.PREF_KEY, Rpf3BroadcastEngineMode.ENHANCED_HYBRID.prefValue)
+        )
 
         val stationMedia = group.stationList.find { x -> x.mediaId == mediaId } ?: return null
         if (group.isGen1RawGroup) {
@@ -1779,7 +1828,8 @@ open class GTRadioMusicService : MediaLibraryService() {
                 applicationContext,
                 adsEnabled,
                 weatherChatterEnabled,
-                newsReportsEnabled
+                newsReportsEnabled,
+                rpf3EngineMode
             )
         }
         if (group.isRpf7Group) {

@@ -16,4 +16,12 @@
         <item>enhanced_rdhq_hybrid</item>
         <item>authentic_1to1</item>
     </string-array>
+    <string-array name="rpf3_broadcast_engine_entries">
+        <item>@string/rpf3_broadcast_engine_mode_hybrid</item>
+        <item>@string/rpf3_broadcast_engine_mode_authentic</item>
+    </string-array>
+    <string-array name="rpf3_broadcast_engine_values">
+        <item>enhanced_hybrid</item>
+        <item>authentic_1to1</item>
+    </string-array>
 </resources>

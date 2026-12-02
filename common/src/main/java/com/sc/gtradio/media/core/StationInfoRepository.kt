@@ -103,15 +103,15 @@ object StationInfoRepository {
 
         val normName = normalizeKey(rawName)
         val strippedName = stripFrequencyKey(rawName)
-        val prefix = resolvePrefix(era, seriesHint)
+        val prefixes = resolvePrefixes(era, seriesHint)
 
-        val entry = findEntry(prefix, normName, strippedName) ?: return null
+        val entry = findEntry(prefixes, normName, strippedName) ?: return null
         val host = resolveHost(entry, currentTrackTitle, currentTrackArtist, timeBucket, isTalkStation)
         return ResolvedStationInfo(genre = entry.genre, djHost = host)
     }
 
-    private fun findEntry(prefix: String?, normName: String, strippedName: String): StationInfoEntry? {
-        if (prefix != null) {
+    private fun findEntry(prefixes: List<String>, normName: String, strippedName: String): StationInfoEntry? {
+        for (prefix in prefixes) {
             entries["$prefix:$normName"]?.let { return it }
             if (strippedName.isNotEmpty()) {
                 entries["$prefix:$strippedName"]?.let { return it }
@@ -178,18 +178,24 @@ object StationInfoRepository {
         return map
     }
 
-    private fun resolvePrefix(era: SeriesEra?, seriesHint: String?): String? {
+    private fun resolvePrefixes(era: SeriesEra?, seriesHint: String?): List<String> {
+        val hint = seriesHint?.uppercase(Locale.ROOT).orEmpty()
         return when (era) {
-            SeriesEra.GEN2 -> "gen2"
-            SeriesEra.GEN3_RPF7 -> "gen3_rpf7"
-            SeriesEra.GEN3_RPF3 -> "gen3_rpf3"
+            SeriesEra.GEN2 -> listOf("gen2")
+            SeriesEra.GEN3_RPF7 -> listOf("gen3_rpf7")
+            SeriesEra.GEN3_RPF3 -> {
+                val isEflc = hint.contains("EPISODES") ||
+                    hint.contains("EFLC") ||
+                    hint.contains("TLAD") ||
+                    hint.contains("TBOGT")
+                if (isEflc) listOf("gen3_eflc", "gen3_rpf3") else listOf("gen3_rpf3")
+            }
             null -> {
-                val hint = seriesHint?.uppercase(Locale.ROOT).orEmpty()
                 when {
-                    hint.contains("VICE CITY STORIES") || hint.contains("VCS") -> "gen1_vcs"
-                    hint.contains("LIBERTY CITY STORIES") || hint.contains("LCS") -> "gen1_lcs"
-                    hint.contains("III") || hint.contains("3") -> "gen1_iii"
-                    else -> null
+                    hint.contains("VICE CITY STORIES") || hint.contains("VCS") -> listOf("gen1_vcs")
+                    hint.contains("LIBERTY CITY STORIES") || hint.contains("LCS") -> listOf("gen1_lcs")
+                    hint.contains("III") || hint.contains("3") -> listOf("gen1_iii")
+                    else -> emptyList()
                 }
             }
         }
