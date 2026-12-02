@@ -588,7 +588,8 @@ class StationGroup private constructor(
         }
 
         private fun shouldInspectFingerprintSubdir(lowerDirName: String): Boolean {
-            if (lowerDirName in DLC_CONTAINER_DIRS || lowerDirName == "dlc_radio_19_user" || lowerDirName == "radio_19_user") {
+            if (lowerDirName in DLC_CONTAINER_DIRS || lowerDirName == "dlc_radio_19_user" || lowerDirName == "radio_19_user" ||
+                lowerDirName == "tlad" || lowerDirName == "tbogt") {
                 return true
             }
             val matchesStation = RPF7_DLC_REGISTRY.any { d ->
@@ -1001,6 +1002,25 @@ init {
         return matched
     }
 
+    private fun archiveHasStandalonePlayableSongs(arch: Rpf3Archive): Boolean {
+        if (!Rpf3KeyManager.isUnlocked(context)) return false
+        val ignoredNames = setOf("TIME", "GENERAL", "INTRO", "TO", "NULLTRACK")
+        return arch.getFileEntries().any { entry ->
+            if (entry.isWaveBank) return@any false
+            val eName = entry.name.uppercase(Locale.ROOT)
+            eName !in ignoredNames &&
+                !eName.startsWith("ID_") &&
+                !eName.startsWith("SOLO_") &&
+                !eName.startsWith("MORNING_") &&
+                !eName.startsWith("AFTERNOON_") &&
+                !eName.startsWith("EVENING_") &&
+                !eName.startsWith("NIGHT_") &&
+                !eName.startsWith("TO_AD") &&
+                !eName.startsWith("TO_NEWS") &&
+                !eName.startsWith("TO_WEATHER")
+        }
+    }
+
     private fun setupRpf3Group(allFiles: Array<SimpleFileInfo>, stationRpfFiles: List<SimpleFileInfo>) {
         isRpf3Group = true
         generation = 3
@@ -1009,17 +1029,6 @@ init {
         if (!Rpf3KeyManager.isUnlocked(context)) {
             tryAutoImportRpf3Keys()
         }
-        val isEflc = stationRpfFiles.any { it.name.lowercase() in setOf("radio_vcfm.rpf", "radio_ramjamfm.rpf", "radio_meditation.rpf") } ||
-            allFiles.any { it.name.lowercase() in setOf("ep1_sfx.rpf", "ep2_sfx.rpf") } ||
-            folderDoc.name?.uppercase()?.contains("EFLC") == true
-        groupName = if (isEflc) "GTA: Episodes from Liberty City (PC)" else "GTA IV (PC)"
-        mediaId = UUID.randomUUID().toString()
-
-        val themePack = DynamicThemeManager.findThemeForSeries(context, groupName)
-        val logoUri = allFiles.find { !it.isDirectory && it.name.uppercase().contains("LOGO") }?.uri
-            ?: themePack?.groupLogoUri
-        val logoBitmap = DynamicThemeManager.loadBitmap(context, logoUri, 512)
-            ?: FileUtils.getBitmapFromUri(context.contentResolver, logoUri)
 
         for (f in allFiles) {
             if (f.isDirectory) continue
@@ -1033,6 +1042,47 @@ init {
             }
         }
 
+        // Fallback: check nested TLAD/ and TBoGT/ subfolders for EP1_SFX.rpf / EP2_SFX.rpf if missing at root
+        if (rpf3Ep1SfxArchive == null || rpf3Ep2SfxArchive == null) {
+            for (dir in allFiles) {
+                if (!dir.isDirectory) continue
+                val dName = dir.name.lowercase(Locale.ROOT)
+                if (dName != "tlad" && dName != "tbogt") continue
+                val subFiles = listChildFilesForDoc(folderDoc, context, dir)
+                for (sf in subFiles) {
+                    if (sf.isDirectory) continue
+                    when (sf.name.lowercase(Locale.ROOT)) {
+                        "ep1_sfx.rpf" -> if (rpf3Ep1SfxArchive == null) {
+                            rpf3Ep1SfxArchive = Rpf3Archive(context, sf.name, sf.uri)
+                            GTRadioLogger.log("setupRpf3Group: Found EP1_SFX.rpf in '${dir.name}/${sf.name}'")
+                        }
+                        "ep2_sfx.rpf" -> if (rpf3Ep2SfxArchive == null) {
+                            rpf3Ep2SfxArchive = Rpf3Archive(context, sf.name, sf.uri)
+                            GTRadioLogger.log("setupRpf3Group: Found EP2_SFX.rpf in '${dir.name}/${sf.name}'")
+                        }
+                    }
+                }
+            }
+        }
+
+        val isEflc = stationRpfFiles.any {
+            it.name.lowercase() in setOf(
+                "radio_vcfm.rpf", "radio_ramjamfm.rpf", "radio_meditation.rpf",
+                "radio_vice.rpf", "radio_ramjam.rpf", "radio_self.rpf"
+            )
+        } ||
+            rpf3Ep1SfxArchive != null ||
+            rpf3Ep2SfxArchive != null ||
+            folderDoc.name?.uppercase()?.contains("EFLC") == true
+        groupName = if (isEflc) "GTA: Episodes from Liberty City (PC)" else "GTA IV (PC)"
+        mediaId = UUID.randomUUID().toString()
+
+        val themePack = DynamicThemeManager.findThemeForSeries(context, groupName)
+        val logoUri = allFiles.find { !it.isDirectory && it.name.uppercase().contains("LOGO") }?.uri
+            ?: themePack?.groupLogoUri
+        val logoBitmap = DynamicThemeManager.loadBitmap(context, logoUri, 512)
+            ?: FileUtils.getBitmapFromUri(context.contentResolver, logoUri)
+
         data class PendingRpfStation(val stationKey: String, val displayName: String, val archive: Rpf3Archive)
         val pendingStations = ArrayList<PendingRpfStation>()
         val presentDisplayNames = HashSet<String>()
@@ -1041,6 +1091,21 @@ init {
             val stKey = stFile.name.lowercase()
             val stDisplayName = Rpf3MetadataRepository.stationNamesByRpf[stKey] ?: stFile.name
             val arch = Rpf3Archive(context, stFile.name, stFile.uri)
+            if (isEflc) {
+                val missingRequiredEflcArchive = when (stKey) {
+                    "radio_liberty_rock.rpf", "radio_dance_rock.rpf" ->
+                        if (rpf3Ep1SfxArchive == null) "EP1_SFX.rpf" else null
+                    "radio_k109_the_studio.rpf", "radio_lazlow.rpf" ->
+                        if (rpf3Ep2SfxArchive == null) "EP2_SFX.rpf" else null
+                    "radio_wktt.rpf" ->
+                        if (rpf3Ep1SfxArchive == null && rpf3Ep2SfxArchive == null) "EP1_SFX.rpf / EP2_SFX.rpf" else null
+                    else -> null
+                }
+                if (missingRequiredEflcArchive != null && !archiveHasStandalonePlayableSongs(arch)) {
+                    GTRadioLogger.w("setupRpf3Group: Skipping EFLC split station '$stDisplayName' ($stKey) — missing $missingRequiredEflcArchive and no standalone songs in archive")
+                    continue
+                }
+            }
             pendingStations.add(PendingRpfStation(stKey, stDisplayName, arch))
             presentDisplayNames.add(stDisplayName)
         }
@@ -1052,6 +1117,8 @@ init {
                     presentDisplayNames.add(vDisplayName)
                 }
             }
+        } else if (isEflc) {
+            GTRadioLogger.w("setupRpf3Group: EP1_SFX.rpf not found in '${folderDoc.name}' (checked root & TLAD/TBoGT) — EP1 virtual stations skipped")
         }
 
         if (isEflc && rpf3Ep2SfxArchive != null) {
@@ -1061,6 +1128,8 @@ init {
                     presentDisplayNames.add(vDisplayName)
                 }
             }
+        } else if (isEflc) {
+            GTRadioLogger.w("setupRpf3Group: EP2_SFX.rpf not found in '${folderDoc.name}' (checked root & TLAD/TBoGT) — EP2 virtual stations skipped")
         }
 
         pendingStations.sortBy { it.displayName }

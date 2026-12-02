@@ -355,7 +355,7 @@ data class Rpf7ClipRef(
             val stem = entry.name.removeSuffix(".awc").lowercase(Locale.ROOT)
             if (isNonSongStem(stem)) continue
             val lookupStem = RPF7_INTRO_ALIASES[stem] ?: stem
-            for (num in 1..8) {
+            for (num in 1..12) {
                 val pad = String.format(Locale.ROOT, "%02d", num)
                 introHashMap[Rpf7Crypto.jenkHashString("${lookupStem}_$pad") and 0x1FFFFFFF] = stem
                 introHashMap[Rpf7Crypto.jenkHashString("intro_${lookupStem}_$pad") and 0x1FFFFFFF] = stem
@@ -1177,13 +1177,7 @@ data class Rpf7ClipRef(
                             Rpf7ClipRef(song.archive, song.introKeys[rng.nextInt(song.introKeys.size)])
                         } else null
                     },
-                    pickFallbackIntro = {
-                        if (director.timeOfDayDjQueue.isNotEmpty()) {
-                            director.timeOfDayDjQueue.next()
-                        } else if (director.generalDjQueue.isNotEmpty()) {
-                            director.generalDjQueue.next()
-                        } else null
-                    }
+                    pickFallbackIntro = { director.drawDryDjChatter() }
                 )
                 val resolved = resolveEventForPrewarm(
                     event = event,
@@ -1211,13 +1205,7 @@ data class Rpf7ClipRef(
                     Rpf7ClipRef(song.archive, song.introKeys[rng.nextInt(song.introKeys.size)])
                 } else null
             },
-            pickFallbackIntro = {
-                if (director.timeOfDayDjQueue.isNotEmpty()) {
-                    director.timeOfDayDjQueue.next()
-                } else if (director.generalDjQueue.isNotEmpty()) {
-                    director.generalDjQueue.next()
-                } else null
-            }
+            pickFallbackIntro = { director.drawDryDjChatter() }
         )
         return resolveEventForPrewarm(
             event = event,
@@ -2076,14 +2064,7 @@ data class Rpf7ClipRef(
                         Rpf7ClipRef(song.archive, intro)
                     } else null
                 },
-                pickFallbackIntro = {
-                    val clip = if (director.timeOfDayDjQueue.isNotEmpty()) {
-                        director.timeOfDayDjQueue.next()
-                    } else if (director.generalDjQueue.isNotEmpty()) {
-                        director.generalDjQueue.next()
-                    } else null
-                    clip
-                }
+                pickFallbackIntro = { director.drawDryDjChatter() }
             )
 
             when (event) {
@@ -2297,14 +2278,7 @@ data class Rpf7ClipRef(
                     Rpf7ClipRef(song.archive, intro)
                 } else null
             },
-            pickFallbackIntro = {
-                val clip = if (director.timeOfDayDjQueue.isNotEmpty()) {
-                    director.timeOfDayDjQueue.next()
-                } else if (director.generalDjQueue.isNotEmpty()) {
-                    director.generalDjQueue.next()
-                } else null
-                clip
-            }
+            pickFallbackIntro = { director.drawDryDjChatter() }
         )
         if (emitMetadata) setStationOnlyMetadata()
         when (event) {
@@ -2534,14 +2508,7 @@ data class Rpf7ClipRef(
                     Rpf7ClipRef(song.archive, intro)
                 } else null
             },
-            pickFallbackIntro = {
-                val clip = if (director.timeOfDayDjQueue.isNotEmpty()) {
-                    director.timeOfDayDjQueue.next()
-                } else if (director.generalDjQueue.isNotEmpty()) {
-                    director.generalDjQueue.next()
-                } else null
-                clip
-            }
+            pickFallbackIntro = { director.drawDryDjChatter() }
         )
         when (event) {
             is Gen3BroadcastEvent.SongEvent -> {
@@ -3248,7 +3215,9 @@ data class Rpf7ClipRef(
 
         private val RPF7_INTRO_ALIASES = mapOf(
             "heart_beat" to "heartbeat",
-            "tell_to_my_heart" to "tell_it_to_my_heart"
+            "tell_to_my_heart" to "tell_it_to_my_heart",
+            "carry_on_my_wayward_sun" to "carry_on_my_wayward_son",
+            "something_got_me_started_remix" to "something_got_me_started"
         )
         val COUNTRY_ONLY_AD_STEMS = setOf(
             "mono_ad032_larrys_rv_sales",

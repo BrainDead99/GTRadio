@@ -237,7 +237,9 @@ private val RPF3_INTRO_ALIASES = mapOf(
         val pendingBreakClips: List<StandaloneBreakClip<Rpf3ClipRef>>? = null,
         val plannedOverlayCue: PlannedOverlayCue? = null,
         val plannedPreRollCue: PlannedPreRollCue? = null,
-        val plannedWeatherState: WeatherState? = null
+        val plannedWeatherState: WeatherState? = null,
+        val mixMarkers: List<Rpf3TrackMarker> = emptyList(),
+        val startOffsetMs: Long = 0L
     )
 
     private var prefetchedItem: PrefetchedBroadcastItem? = null
@@ -496,11 +498,17 @@ private val RPF3_INTRO_ALIASES = mapOf(
         director.nightDjList = nightDjList
         allSongItems.clear()
         allSongItems.addAll(songItems)
+        if (songItems.isEmpty()) {
+            GTRadioLogger.w("Rpf3RadioStation[$stationTitle]: Indexed 0 playable songs (key='$stationKey', archive='${stationArchive.rpfName}')")
+        }
         director.rebuildTimeOfDayQueueIfNeeded()
 
-        // Authentic Game Config: continuous mixes, ambient journey, and talk stations disable external breaks
+        // Authentic Game Config: continuous mixes (including hybrids), ambient journey, and talk stations disable external breaks
         val isContinuous = isContinuousMixStation()
+        val isPureMix = isPureContinuousMixStation()
         val isAmbient = isAmbientJourneyStation()
+        director.isContinuousMix = isPureMix
+        director.isNoCommercialStation = isTalkRadio || isContinuous || isAmbient
         if (isContinuous || isAmbient || isTalkRadio) {
             director.adsEnabled = false
             director.newsReportsEnabled = false
@@ -925,6 +933,10 @@ private val RPF3_INTRO_ALIASES = mapOf(
             pendingMixStartOffsetMs = 0L
             savedMixAbsMs = 0L
             continuousMixItem = prewarmed.songItem
+        } else {
+            pendingMixStartOffsetMs = 0L
+            savedMixAbsMs = 0L
+            continuousMixItem = null
         }
         if (prewarmed.mixMarkers.isNotEmpty()) {
             activeMixMarkers = prewarmed.mixMarkers
@@ -1049,16 +1061,19 @@ private val RPF3_INTRO_ALIASES = mapOf(
     }
 
     private fun resolvePrewarmedTakeOver(isValid: () -> Boolean): PrewarmedTakeOver? {
-        val isMix = isContinuousMixStation()
-        val canResumeMix = isMix && savedMixAbsMs > 0L && continuousMixItem != null && lastStoppedTimeMs > 0L
+        val isPureMix = isPureContinuousMixStation()
+        val canResumeMix = (isPureMix || isMixItem(continuousMixItem)) &&
+            savedMixAbsMs > 0L && continuousMixItem != null && lastStoppedTimeMs > 0L
+        var hybridMixOverflowMs: Long? = null
         if (canResumeMix) {
             var item = continuousMixItem ?: return null
             val elapsedMs = (System.currentTimeMillis() - lastStoppedTimeMs).coerceAtLeast(0L)
             var absMs = savedMixAbsMs + elapsedMs
             val parts = getMixSeriesPartsFor(item)
+            var seriesFinished = false
             if (parts.size > 1) {
                 val totalCycleMs = parts.sumOf { it.archive.getOrBuildStreamIndex(it.trackName)?.durationMs ?: 0L }
-                if (totalCycleMs > 0L) {
+                if (isPureMix && totalCycleMs > 0L) {
                     absMs %= totalCycleMs
                 }
                 var guard = 0
@@ -1067,88 +1082,98 @@ private val RPF3_INTRO_ALIASES = mapOf(
                     if (pDurMs <= 0L || absMs < pDurMs) break
                     absMs -= pDurMs
                     val idx = parts.indexOfFirst { it.trackName.equals(item.trackName, ignoreCase = true) }
+                    if (!isPureMix && (idx < 0 || idx == parts.lastIndex)) {
+                        seriesFinished = true
+                        break
+                    }
                     item = parts[if (idx >= 0) (idx + 1) % parts.size else 0]
                     guard++
                 }
             }
-            val streamIdx = item.archive.getOrBuildStreamIndex(item.trackName) ?: return null
-            val totalMixDur = streamIdx.durationMs
-            val targetMixMs = if (totalMixDur > 0L) absMs % totalMixDur else 0L
-            val mainUri = item.archive.buildStreamUri(streamIdx.entryName)
-            durationCache[mainUri] = totalMixDur
-            if (!isValid()) return null
-            val markers = item.archive.readTrackMarkers(streamIdx.entryName)
-            return PrewarmedTakeOver(
-                createdAtElapsedMs = SystemClock.elapsedRealtime(),
-                uris = listOf(mainUri),
-                windowDurationsMs = listOf(totalMixDur),
-                baseWindowIndex = 0,
-                basePositionMs = targetMixMs,
-                totalDurMs = totalMixDur,
-                songItem = item,
-                segmentType = RadioSegmentType.Song,
-                introItemCount = 0,
-                pendingBreakClips = emptyList(),
-                preRoll = null,
-                overlayCue = null,
-                pinnedFiles = emptyList(),
-                isContinuousMix = true,
-                markContinuousMixStarted = true,
-                mixMarkers = markers,
-                consumedPreviousSegment = true,
-                usedPrefetchedItem = false
-            )
+            val streamIdx = item.archive.getOrBuildStreamIndex(item.trackName)
+            val totalMixDur = streamIdx?.durationMs ?: 0L
+            if (!isPureMix && (seriesFinished || (totalMixDur > 0L && absMs >= totalMixDur))) {
+                hybridMixOverflowMs = if (seriesFinished) absMs else (absMs - totalMixDur).coerceAtLeast(0L)
+            } else {
+                if (streamIdx == null) return null
+                val targetMixMs = if (totalMixDur > 0L) absMs % totalMixDur else 0L
+                val mainUri = item.archive.buildStreamUri(streamIdx.entryName)
+                durationCache[mainUri] = totalMixDur
+                if (!isValid()) return null
+                val markers = item.archive.readTrackMarkers(streamIdx.entryName)
+                return PrewarmedTakeOver(
+                    createdAtElapsedMs = SystemClock.elapsedRealtime(),
+                    uris = listOf(mainUri),
+                    windowDurationsMs = listOf(totalMixDur),
+                    baseWindowIndex = 0,
+                    basePositionMs = targetMixMs,
+                    totalDurMs = totalMixDur,
+                    songItem = item,
+                    segmentType = RadioSegmentType.Song,
+                    introItemCount = 0,
+                    pendingBreakClips = emptyList(),
+                    preRoll = null,
+                    overlayCue = null,
+                    pinnedFiles = emptyList(),
+                    isContinuousMix = true,
+                    markContinuousMixStarted = true,
+                    mixMarkers = markers,
+                    consumedPreviousSegment = true,
+                    usedPrefetchedItem = false
+                )
+            }
         }
 
         val prevUris = currentSegmentUris.toList()
-        val canResumeTrack = !isMix &&
-            director.currentPhase != Gen3DirectorPhase.BREAK_BLOCK &&
-            lastStoppedTimeMs > 0L &&
-            areSegmentFilesValid(prevUris)
+        val canResumeTrack = !isPureMix &&
+            ((!canResumeMix && director.currentPhase != Gen3DirectorPhase.BREAK_BLOCK &&
+                lastStoppedTimeMs > 0L && areSegmentFilesValid(prevUris)) || hybridMixOverflowMs != null)
         if (canResumeTrack) {
-            var remainingMs = (System.currentTimeMillis() - lastStoppedTimeMs).coerceAtLeast(0L)
-            val prevDurs = prevUris.map { getFileDurationMs(it) }
-            val winIdx = stoppedWindowIndex.coerceIn(0, (prevUris.size - 1).coerceAtLeast(0))
-            var posMs = stoppedPositionMs.coerceAtLeast(0L)
+            var remainingMs = hybridMixOverflowMs ?: (System.currentTimeMillis() - lastStoppedTimeMs).coerceAtLeast(0L)
+            if (hybridMixOverflowMs == null) {
+                val prevDurs = prevUris.map { getFileDurationMs(it) }
+                val winIdx = stoppedWindowIndex.coerceIn(0, (prevUris.size - 1).coerceAtLeast(0))
+                var posMs = stoppedPositionMs.coerceAtLeast(0L)
 
-            val markers = if (isMix && currentSongItem != null) {
-                activeMixMarkers.ifEmpty { currentSongItem!!.archive.readTrackMarkers(currentSongItem!!.trackName) }
-            } else {
-                activeMixMarkers
-            }
-
-            for (i in winIdx until prevUris.size) {
-                val durMs = prevDurs[i]
-                val timeLeftMs = (durMs - posMs).coerceAtLeast(0L)
-                if (remainingMs < timeLeftMs && areSegmentFilesValid(prevUris.subList(i, prevUris.size))) {
-                    if (!isValid()) return null
-                    val pins = collectAndPinNonStreamingFiles(
-                        prevUris,
-                        listOfNotNull(plannedPreRollCue?.djUri, plannedOverlayCue?.djUri)
-                    )
-                    return PrewarmedTakeOver(
-                        createdAtElapsedMs = SystemClock.elapsedRealtime(),
-                        uris = prevUris,
-                        windowDurationsMs = prevDurs,
-                        baseWindowIndex = i,
-                        basePositionMs = posMs + remainingMs,
-                        totalDurMs = prevDurs.sum(),
-                        songItem = currentSongItem,
-                        segmentType = lastSegment,
-                        introItemCount = introItemCount,
-                        pendingBreakClips = pendingBreakClips.toList(),
-                        preRoll = plannedPreRollCue,
-                        overlayCue = plannedOverlayCue,
-                        pinnedFiles = pins,
-                        isContinuousMix = false,
-                        markContinuousMixStarted = false,
-                        mixMarkers = markers,
-                        consumedPreviousSegment = false,
-                        usedPrefetchedItem = false
-                    )
+                val markers = if (isMixItem(currentSongItem) && currentSongItem != null) {
+                    activeMixMarkers.ifEmpty { currentSongItem!!.archive.readTrackMarkers(currentSongItem!!.trackName) }
                 } else {
-                    remainingMs -= timeLeftMs
-                    posMs = 0L
+                    emptyList()
+                }
+
+                for (i in winIdx until prevUris.size) {
+                    val durMs = prevDurs[i]
+                    val timeLeftMs = (durMs - posMs).coerceAtLeast(0L)
+                    if (remainingMs < timeLeftMs && areSegmentFilesValid(prevUris.subList(i, prevUris.size))) {
+                        if (!isValid()) return null
+                        val pins = collectAndPinNonStreamingFiles(
+                            prevUris,
+                            listOfNotNull(plannedPreRollCue?.djUri, plannedOverlayCue?.djUri)
+                        )
+                        return PrewarmedTakeOver(
+                            createdAtElapsedMs = SystemClock.elapsedRealtime(),
+                            uris = prevUris,
+                            windowDurationsMs = prevDurs,
+                            baseWindowIndex = i,
+                            basePositionMs = posMs + remainingMs,
+                            totalDurMs = prevDurs.sum(),
+                            songItem = currentSongItem,
+                            segmentType = lastSegment,
+                            introItemCount = introItemCount,
+                            pendingBreakClips = pendingBreakClips.toList(),
+                            preRoll = plannedPreRollCue,
+                            overlayCue = plannedOverlayCue,
+                            pinnedFiles = pins,
+                            isContinuousMix = isMixItem(currentSongItem),
+                            markContinuousMixStarted = false,
+                            mixMarkers = markers,
+                            consumedPreviousSegment = false,
+                            usedPrefetchedItem = false
+                        )
+                    } else {
+                        remainingMs -= timeLeftMs
+                        posMs = 0L
+                    }
                 }
             }
 
@@ -1233,7 +1258,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
                     }
                 }
 
-                if (isMix) {
+                if (isPureMix) {
                     return buildColdContinuousMixPrewarmSnapshot(isValid)
                 }
                 if (director.songQueue.isEmpty()) return null
@@ -1258,7 +1283,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
             return null
         }
 
-        if (isMix) {
+        if (isPureMix) {
             return buildColdContinuousMixPrewarmSnapshot(isValid)
         }
         if (director.songQueue.isEmpty()) return null
@@ -1330,11 +1355,47 @@ private val RPF3_INTRO_ALIASES = mapOf(
         when (event) {
             is Gen3BroadcastEvent.SongEvent -> {
                 val item = event.song
+                val itemIsMix = isMixItem(item)
                 val mainUri = resolvePlaybackUri(item.archive, item.trackName)
                 val mainDurMs = if (mainUri != null) getFileDurationMs(mainUri) else 0L
                 if (!isColdStart && !forceLand && mainDurMs > 0L && rem >= mainDurMs) {
                     rem -= mainDurMs
                     return EventPrewarmResult(null, rem)
+                }
+
+                if (itemIsMix) {
+                    if (mainUri == null || !isValid()) return EventPrewarmResult(null, rem)
+                    val seekPos = if (isColdStart) {
+                        computeRandomMixStartOffsetMs(mainDurMs)
+                    } else if (forceLand && rem >= mainDurMs) {
+                        0L
+                    } else {
+                        rem.coerceIn(0L, (mainDurMs - 1L).coerceAtLeast(0L))
+                    }
+                    val snapMarkers = item.archive.readTrackMarkers(item.trackName)
+                    return EventPrewarmResult(
+                        snapshot = PrewarmedTakeOver(
+                            createdAtElapsedMs = SystemClock.elapsedRealtime(),
+                            uris = listOf(mainUri),
+                            windowDurationsMs = listOf(mainDurMs),
+                            baseWindowIndex = 0,
+                            basePositionMs = seekPos,
+                            totalDurMs = mainDurMs,
+                            songItem = item,
+                            segmentType = RadioSegmentType.Song,
+                            introItemCount = 0,
+                            pendingBreakClips = emptyList(),
+                            preRoll = null,
+                            overlayCue = null,
+                            pinnedFiles = emptyList(),
+                            isContinuousMix = true,
+                            markContinuousMixStarted = true,
+                            mixMarkers = snapMarkers,
+                            consumedPreviousSegment = true,
+                            usedPrefetchedItem = false
+                        ),
+                        remainingMs = rem
+                    )
                 }
 
                 val markers = item.archive.readDjMarkers(item.trackName)
@@ -1686,7 +1747,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
         activeBreakStagingJob = null
         isOutroOverlaySpeaking = false
 
-        val isMix = isContinuousMixStation()
+        val isMix = isMixItem(currentSongItem)
         if (isMix && currentSongItem != null) {
             val exo = player.exoPlayer
             if (exo.playbackState == Player.STATE_READY) {
@@ -1766,9 +1827,12 @@ private val RPF3_INTRO_ALIASES = mapOf(
         player.repeatMode = Player.REPEAT_MODE_OFF
         player.playWhenReady = false
 
-        val isMix = isContinuousMixStation()
-        val canResumeMix = isMix && savedMixAbsMs > 0L && continuousMixItem != null && lastStoppedTimeMs > 0L
-        val canResumeTrack = !isMix && director.currentPhase != Gen3DirectorPhase.BREAK_BLOCK && lastStoppedTimeMs > 0L && areSegmentFilesValid(currentSegmentUris)
+        val isPureMix = isPureContinuousMixStation()
+        val canResumeMix = (isPureMix || isMixItem(continuousMixItem)) &&
+            savedMixAbsMs > 0L && continuousMixItem != null && lastStoppedTimeMs > 0L
+        val canResumeTrack = !isPureMix && !canResumeMix &&
+            director.currentPhase != Gen3DirectorPhase.BREAK_BLOCK &&
+            lastStoppedTimeMs > 0L && areSegmentFilesValid(currentSegmentUris)
         if (!canResumeMix && !canResumeTrack) {
             setStationOnlyMetadata()
         }
@@ -1780,9 +1844,24 @@ private val RPF3_INTRO_ALIASES = mapOf(
                 if (!isValid()) return@launch
                 ensureStationIndexed()
                 if (!isValid()) return@launch
+                if (allSongItems.isEmpty()) {
+                    GTRadioLogger.w("Rpf3RadioStation[$stationTitle]: Cannot play — no playable songs in archive")
+                    withContext(Dispatchers.Main.immediate) {
+                        if (playGeneration.get() == currentGen) {
+                            stop()
+                        }
+                    }
+                    return@launch
+                }
                 val prepared = resolvePlaybackForStart(emitMetadata = true, isValid = isValid)
                 if (prepared != null && isValid()) {
                     launchPreparedPlayback(prepared, currentGen)
+                } else if (isValid()) {
+                    withContext(Dispatchers.Main.immediate) {
+                        if (playGeneration.get() == currentGen) {
+                            stop()
+                        }
+                    }
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -1796,12 +1875,34 @@ private val RPF3_INTRO_ALIASES = mapOf(
         emitMetadata: Boolean,
         isValid: () -> Boolean
     ): PreparedPlayback? {
-        val isMix = isContinuousMixStation()
-        val canResumeMix = isMix && savedMixAbsMs > 0L && continuousMixItem != null && lastStoppedTimeMs > 0L
-        val canResumeTrack = !isMix && director.currentPhase != Gen3DirectorPhase.BREAK_BLOCK && lastStoppedTimeMs > 0L && areSegmentFilesValid(currentSegmentUris)
+        val isPureMix = isPureContinuousMixStation()
+        if (allSongItems.isEmpty() || (!isPureMix && director.songQueue.isEmpty())) {
+            GTRadioLogger.w("Rpf3RadioStation[$stationTitle]: songQueue is empty; skipping start")
+            return null
+        }
+        val canResumeMix = (isPureMix || isMixItem(continuousMixItem)) &&
+            savedMixAbsMs > 0L && continuousMixItem != null && lastStoppedTimeMs > 0L
+        val canResumeTrack = !isPureMix && !canResumeMix &&
+            director.currentPhase != Gen3DirectorPhase.BREAK_BLOCK &&
+            lastStoppedTimeMs > 0L && areSegmentFilesValid(currentSegmentUris)
         if (canResumeMix) {
             val elapsedMs = (System.currentTimeMillis() - lastStoppedTimeMs).coerceAtLeast(0L)
-            return resolveContinuousMixPrepared(elapsedMs, isValid)
+            if (isPureMix) {
+                return resolveContinuousMixPrepared(elapsedMs, isValid)
+            }
+            val mixItem = continuousMixItem!!
+            val streamIdx = mixItem.archive.getOrBuildStreamIndex(mixItem.trackName)
+            val totalMixDur = streamIdx?.durationMs ?: 0L
+            val absMs = savedMixAbsMs + elapsedMs
+            if (streamIdx != null && (totalMixDur <= 0L || absMs < totalMixDur)) {
+                return resolveContinuousMixPrepared(elapsedMs, isValid)
+            }
+            savedMixAbsMs = 0L
+            continuousMixItem = null
+            for (u in currentSegmentUris) unpinAudioUri(u)
+            currentSegmentUris = emptyList()
+            val overflowMs = if (totalMixDur > 0L) (absMs - totalMixDur).coerceAtLeast(0L) else 0L
+            return resolveResumeFromRealTimePrepared(overflowMs, emitMetadata, isValid)
         }
         if (canResumeTrack) {
             val elapsedMs = (System.currentTimeMillis() - lastStoppedTimeMs).coerceAtLeast(0L)
@@ -1820,17 +1921,17 @@ private val RPF3_INTRO_ALIASES = mapOf(
         val mainDur = getFileDurationMs(currentSegmentUris[lastIdx])
         val mixOffset = pendingMixStartOffsetMs
         pendingMixStartOffsetMs = 0L
-        val startOffset = when {
-            isMixItem(currentSongItem) -> mixOffset.coerceIn(0L, (mainDur - 1L).coerceAtLeast(0L))
-            lastSegment == RadioSegmentType.Song && currentSegmentUris.size == 1 && mainDur > 45_000L ->
-                rng.nextInt(25_000).toLong()
-            else -> 0L
-        }
         val totalDur = currentSegmentUris.sumOf { getFileDurationMs(it) }
         val preRoll = plannedPreRollCue
         plannedPreRollCue = null
         val overlay = plannedOverlayCue
         plannedOverlayCue = null
+        val startOffset = when {
+            isMixItem(currentSongItem) -> mixOffset.coerceIn(0L, (mainDur - 1L).coerceAtLeast(0L))
+            lastSegment == RadioSegmentType.Song && currentSegmentUris.size == 1 && mainDur > 45_000L && preRoll == null && overlay == null ->
+                rng.nextInt(25_000).toLong()
+            else -> 0L
+        }
         return PreparedPlayback(currentSegmentUris, 0, startOffset, totalDur, preRoll, overlay)
     }
 
@@ -1946,7 +2047,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
         val winIdx = stoppedWindowIndex.coerceIn(0, (currentSegmentUris.size - 1).coerceAtLeast(0))
         var posMs = stoppedPositionMs.coerceAtLeast(0L)
 
-        if (isContinuousMixStation() && currentSongItem != null && activeMixMarkers.isEmpty()) {
+        if (isMixItem(currentSongItem) && currentSongItem != null && activeMixMarkers.isEmpty()) {
             val markers = currentSongItem!!.archive.readTrackMarkers(currentSongItem!!.trackName)
             if (markers.isNotEmpty()) {
                 activeMixMarkers = markers
@@ -2035,7 +2136,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
                 }
             }
 
-            if (isContinuousMixStation()) {
+            if (isPureContinuousMixStation()) {
                 prepareContinuousMixSegment()
                 if (currentSegmentUris.isNotEmpty() && isValid()) {
                     val startOff = pendingMixStartOffsetMs
@@ -2043,6 +2144,11 @@ private val RPF3_INTRO_ALIASES = mapOf(
                     return PreparedPlayback(currentSegmentUris, 0, startOff, getFileDurationMs(currentSegmentUris[0]), null, null)
                 }
                 break
+            }
+
+            if (director.songQueue.isEmpty()) {
+                GTRadioLogger.w("Rpf3RadioStation[$stationTitle]: songQueue is empty during real-time resume")
+                return null
             }
 
             val event = director.pickNextEvent { song ->
@@ -2055,6 +2161,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
             when (event) {
                 is Gen3BroadcastEvent.SongEvent -> {
                     val item = event.song
+                    val itemIsMix = isMixItem(item)
                     val mainUri = resolvePlaybackUri(item.archive, item.trackName)
                     val mainDurMs = if (mainUri != null) getFileDurationMs(mainUri) else 0L
                     if (!forceLand && mainDurMs > 0L && remainingMs >= mainDurMs) {
@@ -2064,6 +2171,33 @@ private val RPF3_INTRO_ALIASES = mapOf(
                         }
                         continue
                     }
+
+                    if (itemIsMix) {
+                        if (mainUri == null || !isValid()) return null
+                        val landedSeekMs = if (forceLand && remainingMs >= mainDurMs) {
+                            0L
+                        } else {
+                            remainingMs.coerceIn(0L, (mainDurMs - 1L).coerceAtLeast(0L))
+                        }
+                        pinAudioUri(mainUri)
+                        currentSegmentUris = listOf(mainUri)
+                        currentSongItem = item
+                        lastSegment = RadioSegmentType.Song
+                        introItemCount = 0
+                        pendingBreakClips.clear()
+                        stagedBreakSegmentTypes.clear()
+                        RadioTelemetryBridge.updatePlannedWeather(null)
+                        plannedOverlayCue = null
+                        plannedPreRollCue = null
+                        pendingMixStartOffsetMs = 0L
+                        applyMixMarkersState(item.archive.readTrackMarkers(item.trackName), item)
+                        return PreparedPlayback(listOf(mainUri), 0, landedSeekMs, mainDurMs, null, null)
+                    }
+
+                    stopMixPoller(clearMarkers = true)
+                    continuousMixItem = null
+                    savedMixAbsMs = 0L
+                    pendingMixStartOffsetMs = 0L
 
                     var landedSeekMs = if (forceLand && remainingMs >= mainDurMs) 0L else remainingMs.coerceAtLeast(0L)
                     val markers = item.archive.readDjMarkers(item.trackName)
@@ -2098,6 +2232,10 @@ private val RPF3_INTRO_ALIASES = mapOf(
                     return resolveLandedWindowPlayback(built.uris, landedSeekMs, built.preRollCue, built.overlayCue)
                 }
                 is Gen3BroadcastEvent.BreakBlockEvent -> {
+                    stopMixPoller(clearMarkers = true)
+                    continuousMixItem = null
+                    savedMixAbsMs = 0L
+                    pendingMixStartOffsetMs = 0L
                     val standalone = ArrayList(event.standaloneClips)
                     if (standalone.isEmpty()) continue
                     if (!forceLand) {
@@ -2160,6 +2298,10 @@ private val RPF3_INTRO_ALIASES = mapOf(
                     }
                 }
                 is Gen3BroadcastEvent.InterludeEvent -> {
+                    stopMixPoller(clearMarkers = true)
+                    continuousMixItem = null
+                    savedMixAbsMs = 0L
+                    pendingMixStartOffsetMs = 0L
                     val ref = event.clip
                     val clipDurMs = ref.archive.getEntryDurationMs(ref.trackKey) ?: 0L
                     if (!forceLand && clipDurMs > 0L && remainingMs >= clipDurMs) {
@@ -2199,19 +2341,60 @@ private val RPF3_INTRO_ALIASES = mapOf(
 
     private fun isMixEntryName(trackName: String): Boolean {
         if (isTalkRadio) return false
-        val u = trackName.uppercase(Locale.ROOT)
-        val meta = Rpf3MetadataRepository.getTrackMeta(context, u, stationTitle)
-        return meta?.isTalkShow == true ||
-            u.contains("MIX") ||
-            u == "BEAT" ||
-            u == "FK" ||
-            u.contains("LCHC_32K_PH") ||
-            u.contains("EUROBEAT_MIX") ||
-            u.contains("CROOKERS_MIX")
+        val upper = trackName.uppercase(Locale.ROOT)
+        if (upper.contains("REMIX")) return false
+        return upper == "BEAT" ||
+            upper == "FK" ||
+            upper == "DANCE_" ||
+            upper == "PREMIER_MIX" ||
+            upper == "CLASSICS_MIX" ||
+            upper == "MASSIVEB_MIX" ||
+            upper == "RAMJAM_MIX" ||
+            upper == "LCHC_32K_PH" ||
+            upper == "EUROBEAT_MIX" ||
+            upper == "CROOKERS_MIX" ||
+            upper == "SANTIAGO_SOUNDS" ||
+            upper.endsWith("_MIX") ||
+            upper.contains("_MIX_P")
     }
 
     private fun isMixItem(item: Rpf3SongItem?): Boolean {
-        return item != null && isContinuousMixStation() && isMixEntryName(item.trackName)
+        return item != null && isMixEntryName(item.trackName)
+    }
+
+    private fun hasMixEntries(): Boolean {
+        return allSongItems.any { isMixEntryName(it.trackName) }
+    }
+
+    private fun hasDiscreteEntries(): Boolean {
+        return allSongItems.any {
+            !isMixEntryName(it.trackName) &&
+                Rpf3MetadataRepository.getTrackMeta(context, it.trackName, stationTitle)?.isTalkShow != true
+        }
+    }
+
+    private fun isPureContinuousMixStation(): Boolean {
+        return hasMixEntries() && !hasDiscreteEntries()
+    }
+
+    private fun computeRandomMixStartOffsetMs(durationMs: Long): Long {
+        return if (durationMs > 30_000L) {
+            rng.nextInt((durationMs - 30_000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()).toLong()
+        } else {
+            0L
+        }
+    }
+
+    private fun applyMixMarkersState(markers: List<Rpf3TrackMarker>, mixItem: Rpf3SongItem?) {
+        continuousMixItem = mixItem
+        savedMixAbsMs = 0L
+        if (markers.isNotEmpty()) {
+            activeMixMarkers = markers
+            lastDisplayedMixTrackId = -1
+            lastPolledMixPosMs = -1L
+        } else {
+            stopMixPoller(clearMarkers = true)
+        }
     }
 
     private fun getAllMixEntries(): List<Rpf3SongItem> {
@@ -2304,6 +2487,12 @@ private val RPF3_INTRO_ALIASES = mapOf(
                     val startPosMs = pendingMixStartOffsetMs
                     pendingMixStartOffsetMs = 0L
                     startPlayback(currentSegmentUris, 0, startPosMs, currentGen)
+                } else if (allSongItems.isEmpty() && _playing && playGeneration.get() == currentGen) {
+                    withContext(Dispatchers.Main.immediate) {
+                        if (playGeneration.get() == currentGen) {
+                            stop()
+                        }
+                    }
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -2319,7 +2508,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
             unpinAudioUri(u)
         }
 
-        if (isContinuousMixStation()) {
+        if (isPureContinuousMixStation()) {
             prepareContinuousMixSegment()
             return
         }
@@ -2345,6 +2534,22 @@ private val RPF3_INTRO_ALIASES = mapOf(
             plannedOverlayCue = prefetched.plannedOverlayCue
             plannedPreRollCue = prefetched.plannedPreRollCue
             introItemCount = if (prefetched.plannedOverlayCue != null || prefetched.plannedPreRollCue != null) 0 else if (currentSegmentUris.size > 1 && lastSegment == RadioSegmentType.Song) 1 else 0
+            pendingMixStartOffsetMs = prefetched.startOffsetMs
+            if (isMixItem(prefetched.songItem)) {
+                applyMixMarkersState(prefetched.mixMarkers, prefetched.songItem)
+            } else {
+                stopMixPoller(clearMarkers = true)
+                continuousMixItem = null
+                savedMixAbsMs = 0L
+            }
+            return
+        }
+
+        if (director.songQueue.isEmpty()) {
+            GTRadioLogger.w("Rpf3RadioStation[$stationTitle]: songQueue is empty in pickNextSegment")
+            stopMixPoller(clearMarkers = true)
+            currentSegmentUris = emptyList()
+            currentSongItem = null
             return
         }
 
@@ -2360,27 +2565,56 @@ private val RPF3_INTRO_ALIASES = mapOf(
         when (event) {
             is Gen3BroadcastEvent.SongEvent -> {
                 val item = event.song
-                val markers = item.archive.readDjMarkers(item.trackName)
-                val mainUri = resolvePlaybackUri(item.archive, item.trackName)
-                val built = buildSongSegmentMedia(
-                    event = event,
-                    mainUri = mainUri,
-                    markers = markers,
-                    skipIntroDecode = false,
-                    pinToActive = true
-                )
+                if (isMixItem(item)) {
+                    val mainUri = resolvePlaybackUri(item.archive, item.trackName)
+                    val durMs = mainUri?.let { getFileDurationMs(it) } ?: 0L
+                    pendingMixStartOffsetMs = computeRandomMixStartOffsetMs(durMs)
+                    applyMixMarkersState(item.archive.readTrackMarkers(item.trackName), item)
+                    plannedOverlayCue = null
+                    plannedPreRollCue = null
+                    introItemCount = 0
+                    if (mainUri != null) {
+                        pinAudioUri(mainUri)
+                        currentSegmentUris = listOf(mainUri)
+                    } else {
+                        currentSegmentUris = emptyList()
+                    }
+                    currentSongItem = item
+                    lastSegment = RadioSegmentType.Song
+                    pendingBreakClips.clear()
+                    stagedBreakSegmentTypes.clear()
+                    RadioTelemetryBridge.updatePlannedWeather(null)
+                } else {
+                    stopMixPoller(clearMarkers = true)
+                    continuousMixItem = null
+                    savedMixAbsMs = 0L
+                    pendingMixStartOffsetMs = 0L
+                    val markers = item.archive.readDjMarkers(item.trackName)
+                    val mainUri = resolvePlaybackUri(item.archive, item.trackName)
+                    val built = buildSongSegmentMedia(
+                        event = event,
+                        mainUri = mainUri,
+                        markers = markers,
+                        skipIntroDecode = false,
+                        pinToActive = true
+                    )
 
-                plannedOverlayCue = built.overlayCue
-                plannedPreRollCue = built.preRollCue
-                introItemCount = built.introCount
-                currentSegmentUris = built.uris
-                currentSongItem = item
-                lastSegment = RadioSegmentType.Song
-                pendingBreakClips.clear()
-                stagedBreakSegmentTypes.clear()
-                RadioTelemetryBridge.updatePlannedWeather(null)
+                    plannedOverlayCue = built.overlayCue
+                    plannedPreRollCue = built.preRollCue
+                    introItemCount = built.introCount
+                    currentSegmentUris = built.uris
+                    currentSongItem = item
+                    lastSegment = RadioSegmentType.Song
+                    pendingBreakClips.clear()
+                    stagedBreakSegmentTypes.clear()
+                    RadioTelemetryBridge.updatePlannedWeather(null)
+                }
             }
             is Gen3BroadcastEvent.BreakBlockEvent -> {
+                stopMixPoller(clearMarkers = true)
+                continuousMixItem = null
+                savedMixAbsMs = 0L
+                pendingMixStartOffsetMs = 0L
                 val uris = ArrayList<Uri>()
                 val clips = ArrayList(event.standaloneClips)
                 if (clips.isNotEmpty()) {
@@ -2406,6 +2640,10 @@ private val RPF3_INTRO_ALIASES = mapOf(
                 }
             }
             is Gen3BroadcastEvent.InterludeEvent -> {
+                stopMixPoller(clearMarkers = true)
+                continuousMixItem = null
+                savedMixAbsMs = 0L
+                pendingMixStartOffsetMs = 0L
                 val ref = event.clip
                 val u = resolvePlaybackUri(ref.archive, ref.trackKey)
                 if (u != null) {
@@ -2446,20 +2684,10 @@ private val RPF3_INTRO_ALIASES = mapOf(
         val streamIdx = item.archive.getOrBuildStreamIndex(item.trackName) ?: return
         val mainUri = item.archive.buildStreamUri(streamIdx.entryName)
         durationCache[mainUri] = streamIdx.durationMs
-        pendingMixStartOffsetMs = if (coldStart && streamIdx.durationMs > 30_000L) {
-            rng.nextInt((streamIdx.durationMs - 30_000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()).toLong()
-        } else {
-            0L
-        }
+        pendingMixStartOffsetMs = if (coldStart) computeRandomMixStartOffsetMs(streamIdx.durationMs) else 0L
 
         val markers = item.archive.readTrackMarkers(streamIdx.entryName)
-        if (markers.isNotEmpty()) {
-            activeMixMarkers = markers
-            lastDisplayedMixTrackId = -1
-            lastPolledMixPosMs = -1L
-        } else {
-            stopMixPoller(clearMarkers = true)
-        }
+        applyMixMarkersState(markers, item)
 
         introItemCount = 0
         currentSongItem = item
@@ -2468,8 +2696,6 @@ private val RPF3_INTRO_ALIASES = mapOf(
         pendingBreakClips.clear()
         stagedBreakSegmentTypes.clear()
         RadioTelemetryBridge.updatePlannedWeather(null)
-        savedMixAbsMs = 0L
-        continuousMixItem = item
     }
 
     private fun startLookAheadMonitor(expectedGen: Int, totalDurationMs: Long) {
@@ -2579,6 +2805,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
 
     private fun prefetchNextEvent(expectedGen: Int) {
         if (!_playing || playGeneration.get() != expectedGen) return
+        if (director.songQueue.isEmpty()) return
         val event = director.pickNextEvent { song ->
             if (song.introNames.isNotEmpty()) {
                 val intro = song.introNames[rng.nextInt(song.introNames.size)]
@@ -2588,6 +2815,27 @@ private val RPF3_INTRO_ALIASES = mapOf(
         when (event) {
             is Gen3BroadcastEvent.SongEvent -> {
                 val item = event.song
+                if (isMixItem(item)) {
+                    val mainUri = resolvePlaybackUri(item.archive, item.trackName) ?: return
+                    val durMs = getFileDurationMs(mainUri)
+                    val markers = item.archive.readTrackMarkers(item.trackName)
+                    val offset = computeRandomMixStartOffsetMs(durMs)
+                    if (_playing && playGeneration.get() == expectedGen) {
+                        prefetchedItem = PrefetchedBroadcastItem(
+                            uris = listOf(mainUri),
+                            pinnedFiles = emptyList(),
+                            event = event,
+                            songItem = item,
+                            segmentType = RadioSegmentType.Song,
+                            mixMarkers = markers,
+                            startOffsetMs = offset
+                        )
+                        GTRadioLogger.logVerbose("DIRECTOR") {
+                            "Rpf3[$stationTitle]: Look-ahead prefetched mix '${item.trackName}' (markers=${markers.size}, offset=${offset}ms)"
+                        }
+                    }
+                    return
+                }
                 val markers = item.archive.readDjMarkers(item.trackName)
                 val mainUri = resolvePlaybackUri(item.archive, item.trackName)
                 val built = buildSongSegmentMedia(
@@ -2771,7 +3019,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
                 }
 
                 player.exoPlayer.clearMediaItems()
-                val isSinglePartMix = isMixItem(currentSongItem) && getMixSeriesPartsFor(currentSongItem!!).size <= 1
+                val isSinglePartMix = isPureContinuousMixStation() && isMixItem(currentSongItem) && getMixSeriesPartsFor(currentSongItem!!).size <= 1
                 player.repeatMode = if (isSinglePartMix) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
                 for (u in uris) {
                     player.exoPlayer.addMediaItem(MediaItem.fromUri(u))
@@ -2866,7 +3114,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
                     }
 
                     // Start look-ahead prefetch monitor for discrete songs
-                    if (!isContinuousMixStation() && currentSongItem != null) {
+                    if (currentSongItem != null && !isMixItem(currentSongItem)) {
                         startLookAheadMonitor(expectedGen, totalDur)
                     }
                 }
@@ -3107,32 +3355,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
     }
 
     private fun isContinuousMixStation(): Boolean {
-        val archName = stationArchive.rpfName.lowercase(Locale.ROOT)
-        val key = stationKey.lowercase(Locale.ROOT)
-        if (archName.contains("radio_ny_classics") || archName.contains("ny_classics") ||
-            archName.contains("radio_dance_mix") || archName.contains("dance_mix") ||
-            archName.contains("radio_bobby_konders") || archName.contains("bobby_konders") ||
-            archName.contains("radio_beat_95") || archName.contains("beat_95") ||
-            archName.contains("radio_ramjamfm") || archName.contains("ramjam") ||
-            key.contains("radio_ny_classics") || key.contains("ny_classics") ||
-            key.contains("radio_dance_mix") || key.contains("dance_mix") ||
-            key.contains("radio_bobby_konders") || key.contains("bobby_konders") ||
-            key.contains("radio_beat_95") || key.contains("beat_95") ||
-            key.contains("radio_ramjamfm") || key.contains("ramjam")
-        ) {
-            return true
-        }
-        for (entry in stationArchive.getFileEntries()) {
-            val upper = entry.name.uppercase(Locale.ROOT)
-            if (upper.contains("MIX") ||
-                upper.contains("LCHC_32K_PH") ||
-                upper.contains("EUROBEAT_MIX") ||
-                upper.contains("CROOKERS_MIX")
-            ) {
-                return true
-            }
-        }
-        return false
+        return hasMixEntries()
     }
 
     private fun isAmbientJourneyStation(): Boolean {
@@ -3155,20 +3378,16 @@ private val RPF3_INTRO_ALIASES = mapOf(
 
     private fun getDiscreteSongItems(): List<Rpf3SongItem> {
         ensureStationIndexed()
-        if (isTalkRadio || isContinuousMixStation()) return emptyList()
+        if (isTalkRadio || isPureContinuousMixStation()) return emptyList()
         return allSongItems.filter { item ->
-            val upper = item.trackName.uppercase(Locale.ROOT)
-            !upper.contains("MIX") &&
-                !upper.contains("LCHC_32K_PH") &&
-                !upper.contains("EUROBEAT_MIX") &&
-                !upper.contains("CROOKERS_MIX") &&
+            !isMixEntryName(item.trackName) &&
                 Rpf3MetadataRepository.getTrackMeta(context, item.trackName, stationTitle)?.isTalkShow != true
         }
     }
 
     override fun supportsTracklist(): Boolean {
         ensureStationIndexed()
-        if (isTalkRadio || isContinuousMixStation()) return false
+        if (isTalkRadio || isPureContinuousMixStation()) return false
         return getDiscreteSongItems().isNotEmpty()
     }
 
