@@ -30,6 +30,16 @@
     <string name="news_reports_enabled_title">Play News Reports</string>
     <string name="news_reports_summary">Note: This setting only affects gen 3 stations.</string>
 
+    <string name="broadcast_engine_flow_screen_key">broadcast_engine_flow_screen</string>
+    <string name="broadcast_engine_flow_title">Broadcast Engine &amp; Flow</string>
+    <string name="broadcast_engine_flow_summary">Per-era radio scheduling and RNG modes (applies live)</string>
+    <string name="gen2_broadcast_engine_category_title">Gen2 (Streams / OSW)</string>
+    <string name="gen2_broadcast_engine_mode_key">gen2_broadcast_engine_mode</string>
+    <string name="gen2_broadcast_engine_mode_title">Gen2 (Streams / OSW) Engine</string>
+    <string name="gen2_broadcast_engine_mode_dialog_title">Choose Gen2 Engine Mode</string>
+    <string name="gen2_broadcast_engine_mode_hybrid">Enhanced RDHQ Hybrid (Default)</string>
+    <string name="gen2_broadcast_engine_mode_authentic">Authentic 1:1 (Original Engine)</string>
+
     <string name="appearance_header">Appearance &amp; UI Skin</string>
     <string name="built_in_skin_key">built_in_ui_skin</string>
     <string name="built_in_skin_title">Built-In UI Skin</string>

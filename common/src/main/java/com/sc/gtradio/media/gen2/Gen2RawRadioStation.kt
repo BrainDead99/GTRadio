@@ -35,7 +35,8 @@ import java.util.*
     private val player: GTRadioPlayer,
     private val context: Context,
     override var adsEnabled: Boolean,
-    private var _weatherChatterEnabled: Boolean
+    private var _weatherChatterEnabled: Boolean,
+    val engineMode: Gen2BroadcastEngineMode = Gen2BroadcastEngineMode.ENHANCED_RDHQ_HYBRID
 ) : RadioStation, TracklistCapableStation {
 
     private val stationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -131,7 +132,7 @@ import java.util.*
         set(enabled) {
             if (enabled != _weatherChatterEnabled) {
                 _weatherChatterEnabled = enabled
-                rebuildDjQueues()
+                director.onAtmospherePreferencesChanged(enabled)
             }
         }
 
@@ -147,28 +148,12 @@ import java.util.*
         get() = _currentMetadata
 
     private val rng = Random()
-    private val advertQueue = RandomizedDualHeadQueue<Int>(emptyList(), rng)
-    private val announcerQueue = RandomizedDualHeadQueue<Int>(stationMeta.idTracks, rng)
-    private val djTalkQueue = RandomizedDualHeadQueue<Int>(stationMeta.djOtherTracks, rng)
-    private val callerStoryQueue = RandomizedDualHeadQueue<Int>(stationMeta.djCallerStoryTracks, rng)
-    private val timeOfDayQueue = RandomizedDualHeadQueue<Int>(emptyList(), rng)
-    private val weatherSunQueue = RandomizedDualHeadQueue<Int>(stationMeta.djWeatherSunTracks, rng)
-    private val weatherFogQueue = RandomizedDualHeadQueue<Int>(stationMeta.djWeatherFogTracks, rng)
-    private val weatherRainQueue = RandomizedDualHeadQueue<Int>(stationMeta.djWeatherRainTracks, rng)
-    private val weatherStormQueue = RandomizedDualHeadQueue<Int>(stationMeta.djWeatherStormTracks, rng)
-    private val weatherQueue = RandomizedDualHeadQueue<Int>(stationMeta.djWeatherTracks, rng)
-    private val songQueue = RandomizedDualHeadQueue<Gen2SongGroup>(stationMeta.songGroups, rng)
+    private val director: Gen2BroadcastDirector<Int, Gen2SongGroup>
 
     private var _playing = false
     private var lastSegment = RadioSegmentType.None
-    private var songsSinceLastBreak = 0
-    private var consecutiveSongs = 0
-    private var interludeChainCount = 0
-    private var lastDjSubCategory = -1
-    private var activeTodBucket: TimeOfDayBucket? = null
     private var activeListener: Player.Listener? = null
     private var pendingPlannedWeather: WeatherState? = null
-    private var lastPickedIsWeather: Boolean = false
 
     // Real-time radio state tracking
     private var currentSegmentUris: List<Uri> = emptyList()
@@ -183,12 +168,64 @@ import java.util.*
     private val episodeRegex = Regex("\\s*(?:-\\s*)?(?:Episode|Teaser)\\s*#?\\d+.*$", RegexOption.IGNORE_CASE)
 
     init {
-        if (advertsArchive != null) {
+        val advertTracks = if (advertsArchive != null) {
             val adMeta = Gen2MetadataRepository.getByStreamCode(context, "ADVERTS")
-            val adTrackList = (adMeta?.tracks?.keys ?: advertsArchive.getTrackNumbers()).toList()
-            advertQueue.reset(adTrackList)
+            val rawAds = (adMeta?.tracks?.keys ?: advertsArchive.getTrackNumbers()).toList()
+            Gen2MetadataRepository.filterAdvertsForStation(stationMeta.streamCode, rawAds)
+        } else {
+            emptyList()
         }
-        rebuildDjQueues()
+
+        val directorSongs = stationMeta.songGroups.map { sg ->
+            Gen2DirectorSong(
+                id = sg.midTrack.toString(),
+                mid = sg.midTrack,
+                cleanIntro = sg.cleanIntroTrack,
+                cleanOutro = sg.cleanOutroTrack,
+                djIntros = sg.djIntroTracks,
+                djOutros = sg.djOutroTracks,
+                meta = sg
+            )
+        }
+        val talkLadders = if (isWctr) {
+            Gen2MetadataRepository.buildTalkShowLadder(stationMeta).map { ladder ->
+                Gen2DirectorTalkShow(
+                    showTitle = ladder.showTitle,
+                    episodes = ladder.episodes.map { sg ->
+                        Gen2DirectorSong(
+                            id = sg.midTrack.toString(),
+                            mid = sg.midTrack,
+                            cleanIntro = sg.cleanIntroTrack,
+                            cleanOutro = sg.cleanOutroTrack,
+                            djIntros = sg.djIntroTracks,
+                            djOutros = sg.djOutroTracks,
+                            meta = sg
+                        )
+                    }
+                )
+            }
+        } else {
+            emptyList()
+        }
+
+        val pools = Gen2DirectorPools(
+            stationName = stationTitle,
+            isTalkStation = isWctr,
+            idents = stationMeta.idTracks,
+            adverts = advertTracks,
+            djBanterAndCallers = stationMeta.djOtherTracks + stationMeta.djCallerTracks,
+            djMorning = stationMeta.djMorningTracks,
+            djEvening = stationMeta.djEveningTracks,
+            djNight = stationMeta.djNightTracks,
+            djWeatherSun = stationMeta.djWeatherSunTracks,
+            djWeatherFog = stationMeta.djWeatherFogTracks,
+            djWeatherRain = stationMeta.djWeatherRainTracks,
+            djWeatherStorm = stationMeta.djWeatherStormTracks,
+            djWeatherAll = stationMeta.djWeatherTracks,
+            songs = directorSongs,
+            talkShows = talkLadders
+        )
+        director = Gen2BroadcastDirector(context, engineMode, pools, rng)
     }
 
     private fun isMetadataEnabled(): Boolean {
@@ -345,117 +382,6 @@ import java.util.*
         updateMetadataForWindowIndex(player.exoPlayer.currentMediaItemIndex)
     }
 
-    private fun rebuildDjQueues() {
-        val bucket = BroadcastAtmosphereClock.getTimeOfDay(context, SeriesEra.GEN2)
-        activeTodBucket = bucket
-        val todTracks = when (bucket) {
-            TimeOfDayBucket.MORNING -> stationMeta.djMorningTracks
-            TimeOfDayBucket.EVENING -> stationMeta.djEveningTracks.ifEmpty { stationMeta.djMorningTracks }
-            TimeOfDayBucket.NIGHT -> stationMeta.djNightTracks.ifEmpty { stationMeta.djEveningTracks }
-            else -> emptyList()
-        }
-        timeOfDayQueue.reset(todTracks)
-        if (weatherChatterEnabled) {
-            weatherSunQueue.reset(stationMeta.djWeatherSunTracks)
-            weatherFogQueue.reset(stationMeta.djWeatherFogTracks)
-            weatherRainQueue.reset(stationMeta.djWeatherRainTracks)
-            weatherStormQueue.reset(stationMeta.djWeatherStormTracks)
-            weatherQueue.reset(stationMeta.djWeatherTracks)
-        } else {
-            weatherSunQueue.reset(emptyList())
-            weatherFogQueue.reset(emptyList())
-            weatherRainQueue.reset(emptyList())
-            weatherStormQueue.reset(emptyList())
-            weatherQueue.reset(emptyList())
-        }
-    }
-
-    private fun hasAnyWeatherTracks(): Boolean {
-        return weatherChatterEnabled && (weatherSunQueue.isNotEmpty() || weatherFogQueue.isNotEmpty() ||
-                weatherRainQueue.isNotEmpty() || weatherStormQueue.isNotEmpty() || weatherQueue.isNotEmpty())
-    }
-
-    private fun hasAnyDjContent(): Boolean {
-        return djTalkQueue.isNotEmpty() || callerStoryQueue.isNotEmpty() ||
-               timeOfDayQueue.isNotEmpty() || hasAnyWeatherTracks()
-    }
-
-    private fun pickNextWeatherTrack(): Int? {
-        if (!weatherChatterEnabled) return null
-        val targetWeather = BroadcastAtmosphereClock.getWeather(context, SeriesEra.GEN2)
-        GTRadioLogger.logVerbose("ATMOS") {
-            "[ATMOS] Gen2Raw[$stationTitle]: Choosing weather track for condition $targetWeather"
-        }
-        val chosenQueue = when (targetWeather) {
-            WeatherState.SUN -> weatherSunQueue
-            WeatherState.FOG -> weatherFogQueue
-            WeatherState.RAIN -> weatherRainQueue
-            WeatherState.STORM -> weatherStormQueue
-            else -> weatherSunQueue
-        }
-        val picked = if (chosenQueue.isNotEmpty()) {
-            chosenQueue.next()
-        } else if (weatherQueue.isNotEmpty()) {
-            weatherQueue.next()
-        } else null
-        if (picked != null) {
-            pendingPlannedWeather = targetWeather
-        }
-        return picked
-    }
-
-    private fun pickNextDjTrack(): Int? {
-        val currentBucket = BroadcastAtmosphereClock.getTimeOfDay(context, SeriesEra.GEN2)
-        if (currentBucket != activeTodBucket) {
-            rebuildDjQueues()
-        }
-        // Build weighted candidate pools:
-        // 0 = DJ Banter (38%), 1 = Caller/Story/Bridge (26%), 2 = Time-of-Day (20%), 3 = Weather (16%)
-        val available = ArrayList<Pair<Int, Int>>()
-        if (djTalkQueue.isNotEmpty()) available.add(Pair(0, 38))
-        if (callerStoryQueue.isNotEmpty()) available.add(Pair(1, 26))
-        if (timeOfDayQueue.isNotEmpty()) available.add(Pair(2, 20))
-        if (hasAnyWeatherTracks()) available.add(Pair(3, 16))
-        if (available.isEmpty()) return null
-
-        // Avoid repeating the exact same sub-category twice in a row if another is available
-        val filtered = if (available.size > 1) {
-            available.filter { it.first != lastDjSubCategory }.ifEmpty { available }
-        } else {
-            available
-        }
-
-        val totalWeight = filtered.sumOf { it.second }
-        var roll = rng.nextInt(totalWeight)
-        var chosenCat = filtered.first().first
-        for ((cat, weight) in filtered) {
-            if (roll < weight) {
-                chosenCat = cat
-                break
-            }
-            roll -= weight
-        }
-        lastDjSubCategory = chosenCat
-
-        lastPickedIsWeather = false
-        return when (chosenCat) {
-            0 -> djTalkQueue.next()
-            1 -> callerStoryQueue.next()
-            2 -> timeOfDayQueue.next()
-            3 -> {
-                val w = pickNextWeatherTrack()
-                if (w != null) {
-                    lastPickedIsWeather = true
-                    w
-                } else {
-                    pendingPlannedWeather = null
-                    djTalkQueue.next()
-                }
-            }
-            else -> djTalkQueue.next()
-        }
-    }
-
     private fun getFileDurationMs(uri: Uri): Long {
         durationCache[uri]?.let { return it }
         val dur = readAudioDurationMs(context, uri).takeIf { it > 0L } ?: 30_000L
@@ -490,13 +416,20 @@ import java.util.*
             try {
                 if (playGeneration.get() != prepGen || !isActive) return@launch
                 val resolved = if (lastStoppedTimeMs > 0L && currentSegmentUris.isNotEmpty() && currentSegmentUris.all { u -> u.path?.let { File(it).exists() } == true }) {
-                    val elapsedMs = (System.currentTimeMillis() - lastStoppedTimeMs).coerceAtLeast(0L)
-                    resolveStartPlaybackArgs(elapsedMs) { playGeneration.get() == prepGen && isActive }
+                    val rawElapsedMs = (System.currentTimeMillis() - lastStoppedTimeMs).coerceAtLeast(0L)
+                    if (director.shouldResetForTimeAway(rawElapsedMs)) {
+                        val coldSeg = pickColdStartSegment()
+                        stoppedWindowIndex = 0
+                        stoppedPositionMs = 0L
+                        resolveStartPlaybackArgs(computeColdStartOffsetMs(coldSeg)) { playGeneration.get() == prepGen && isActive }
+                    } else {
+                        resolveStartPlaybackArgs(director.effectiveResumeElapsedMs(rawElapsedMs)) { playGeneration.get() == prepGen && isActive }
+                    }
                 } else {
-                    pickNextSegment()
+                    val coldSeg = pickColdStartSegment()
                     stoppedWindowIndex = 0
                     stoppedPositionMs = 0L
-                    resolveStartPlaybackArgs(rng.nextInt(45_000).toLong()) { playGeneration.get() == prepGen && isActive }
+                    resolveStartPlaybackArgs(computeColdStartOffsetMs(coldSeg)) { playGeneration.get() == prepGen && isActive }
                 }
                 if (playGeneration.get() != prepGen || !isActive) return@launch
                 if (resolved == null || resolved.first.isEmpty()) {
@@ -589,13 +522,20 @@ import java.util.*
         activeDecodeJob = stationScope.launch(StationDispatchers.ioDispatcher) {
             if (!_playing || playGeneration.get() != currentGen) return@launch
             if (lastStoppedTimeMs > 0L && currentSegmentUris.isNotEmpty() && currentSegmentUris.all { u -> u.path?.let { File(it).exists() } == true }) {
-                val elapsedMs = (System.currentTimeMillis() - lastStoppedTimeMs).coerceAtLeast(0L)
-                resumeFromRealTime(elapsedMs, currentGen)
+                val rawElapsedMs = (System.currentTimeMillis() - lastStoppedTimeMs).coerceAtLeast(0L)
+                if (director.shouldResetForTimeAway(rawElapsedMs)) {
+                    val coldSeg = pickColdStartSegment()
+                    stoppedWindowIndex = 0
+                    stoppedPositionMs = 0L
+                    resumeFromRealTime(computeColdStartOffsetMs(coldSeg), currentGen)
+                } else {
+                    resumeFromRealTime(director.effectiveResumeElapsedMs(rawElapsedMs), currentGen)
+                }
             } else {
-                pickNextSegment()
+                val coldSeg = pickColdStartSegment()
                 stoppedWindowIndex = 0
                 stoppedPositionMs = 0L
-                resumeFromRealTime(rng.nextInt(45_000).toLong(), currentGen)
+                resumeFromRealTime(computeColdStartOffsetMs(coldSeg), currentGen)
             }
         }
     }
@@ -660,183 +600,98 @@ import java.util.*
         }
     }
 
+    private fun computeColdStartOffsetMs(coldSeg: Gen2PlannedSegment<Int, Gen2SongGroup>?): Long {
+        if (coldSeg is Gen2PlannedSegment.SongSegment && coldSeg.isMidDropIn) {
+            val midUri = currentSongMainUri
+            if (midUri != null) {
+                val midDur = getFileDurationMs(midUri)
+                if (midDur > 20_000L) {
+                    val maxSeek = minOf(300_000L, (midDur - 15_000L).coerceAtLeast(10_000L))
+                    return rng.nextInt(maxSeek.toInt()).toLong()
+                }
+            }
+        }
+        return rng.nextInt(45_000).toLong()
+    }
+
+    private fun pickColdStartSegment(): Gen2PlannedSegment<Int, Gen2SongGroup>? {
+        var attempts = 0
+        while (attempts < 15) {
+            attempts++
+            val seg = if (attempts == 1) {
+                director.planColdStart(adsEnabled, weatherChatterEnabled)
+            } else {
+                director.planNextSegment(adsEnabled, weatherChatterEnabled)
+            } ?: continue
+            if (applyPlannedSegment(seg)) return seg
+        }
+        return null
+    }
+
     private fun pickNextSegment() {
         var attempts = 0
         while (attempts < 15) {
             attempts++
-            when (lastSegment) {
-                RadioSegmentType.None -> lastSegment = RadioSegmentType.fromInt(rng.nextInt(5))
-                RadioSegmentType.Commercial -> {
-                    // After commercial: 60% Station ID, 20% DJ/Caller/Weather, 20% Song with DJ intro
-                    val roll = rng.nextInt(10)
-                    if (interludeChainCount < 2 && announcerQueue.isNotEmpty() && roll < 6) {
-                        if (prepareAnnouncerSegment()) return
-                    } else if (interludeChainCount < 2 && hasAnyDjContent() && roll < 8) {
-                        if (prepareDjSegment()) return
-                    } else if (prepareSongSegment(true)) return
+            val seg = director.planNextSegment(adsEnabled, weatherChatterEnabled) ?: continue
+            if (applyPlannedSegment(seg)) return
+        }
+    }
+
+    private fun applyPlannedSegment(seg: Gen2PlannedSegment<Int, Gen2SongGroup>): Boolean {
+        return when (seg) {
+            is Gen2PlannedSegment.SingleClipSegment -> {
+                val archive = if (seg.segmentType == RadioSegmentType.Commercial) advertsArchive else stationArchive
+                if (archive == null) return false
+                val uris = seg.clips.mapNotNull { archive.materializeTrackUri(it) }
+                if (uris.isEmpty()) return false
+                lastSegment = seg.segmentType
+                pendingPlannedWeather = seg.plannedWeather
+                currentSongGroup = null
+                currentSongMainUri = null
+                currentSongWindowIndices = emptySet()
+                currentSongWindowSegmentTypes = emptyList()
+                currentSegmentUris = uris
+                true
+            }
+            is Gen2PlannedSegment.SongSegment -> {
+                val mainUri = stationArchive.materializeTrackUri(seg.mid) ?: return false
+                val mainSegType = if (isWctr && seg.song.meta.cleanTitle.contains("News", ignoreCase = true)) {
+                    RadioSegmentType.NewsReport
+                } else {
+                    RadioSegmentType.Song
                 }
-                RadioSegmentType.Announcer -> {
-                    // After Station ID: if we haven't chained 2 interludes yet, 55% chance to play DJ/Caller/Story/Weather
-                    if (interludeChainCount < 2 && hasAnyDjContent() && rng.nextInt(100) < 55) {
-                        if (prepareDjSegment()) return
-                    } else if (prepareSongSegment(true)) return
-                }
-                RadioSegmentType.DJChatter, RadioSegmentType.WeatherReport -> {
-                    // After DJ/Caller/Story/Weather: if we only did 1 interlude, 25% chance for a quick Station ID before the song
-                    val adThreshold = rng.nextInt(3) + 2 // 2 to 4 songs
-                    if (adsEnabled && advertQueue.isNotEmpty() && songsSinceLastBreak >= adThreshold && interludeChainCount < 2) {
-                        if (prepareAdvertSegment()) return
-                    } else if (interludeChainCount < 2 && announcerQueue.isNotEmpty() && rng.nextInt(100) < 25) {
-                        if (prepareAnnouncerSegment()) return
-                    } else if (prepareSongSegment(false)) return
-                }
-                RadioSegmentType.Song -> {
-                    val adThreshold = rng.nextInt(3) + 2 // 2 to 4 songs before commercial break
-                    if (isWctr && adsEnabled && advertQueue.isNotEmpty()) {
-                        if (rng.nextInt(10) < 6 && prepareAdvertSegment()) return
-                        if (announcerQueue.isNotEmpty() && prepareAnnouncerSegment()) return
-                    }
-                    if (adsEnabled && advertQueue.isNotEmpty() && songsSinceLastBreak >= adThreshold) {
-                        if (prepareAdvertSegment()) return
-                    } else {
-                        // Only allow back-to-back song 20% of the time (and never 3 songs in a row without a break)
-                        val allowBackToBackSong = consecutiveSongs < 2 && rng.nextInt(100) < 20
-                        if (allowBackToBackSong || (!hasAnyDjContent() && announcerQueue.isEmpty())) {
-                            if (prepareSongSegment(false)) return
-                        } else if (hasAnyDjContent() && announcerQueue.isNotEmpty()) {
-                            // 60% DJ/Caller/Story/Time/Weather, 40% Station ID
-                            if (rng.nextInt(100) < 60) {
-                                if (prepareDjSegment()) return
-                            } else {
-                                if (prepareAnnouncerSegment()) return
-                            }
-                        } else if (hasAnyDjContent()) {
-                            if (prepareDjSegment()) return
-                        } else {
-                            if (prepareAnnouncerSegment()) return
+                val list = ArrayList<Uri>(3)
+                val segTypes = ArrayList<RadioSegmentType>(3)
+                if (!seg.isOutroOnlyDropIn) {
+                    seg.intro?.let { tr ->
+                        stationArchive.materializeTrackUri(tr)?.let {
+                            list.add(it)
+                            segTypes.add(if (seg.isDjIntro) RadioSegmentType.DJChatter else mainSegType)
                         }
                     }
+                    list.add(mainUri)
+                    segTypes.add(mainSegType)
                 }
-                else -> lastSegment = RadioSegmentType.fromInt(rng.nextInt(5) + 1)
+                seg.outro?.let { tr ->
+                    stationArchive.materializeTrackUri(tr)?.let {
+                        list.add(it)
+                        segTypes.add(if (seg.isDjOutro) RadioSegmentType.DJChatter else mainSegType)
+                    }
+                }
+                if (list.isEmpty()) {
+                    list.add(mainUri)
+                    segTypes.add(mainSegType)
+                }
+                lastSegment = RadioSegmentType.Song
+                pendingPlannedWeather = null
+                currentSongGroup = seg.song.meta
+                currentSongMainUri = mainUri
+                currentSegmentUris = list
+                currentSongWindowIndices = list.indices.toSet()
+                currentSongWindowSegmentTypes = segTypes
+                true
             }
         }
-    }
-
-    private fun prepareAnnouncerSegment(): Boolean {
-        lastSegment = RadioSegmentType.Announcer
-        pendingPlannedWeather = null
-        if (announcerQueue.isEmpty()) return false
-        val tr = announcerQueue.next()
-        val uri = stationArchive.materializeTrackUri(tr) ?: return false
-        consecutiveSongs = 0
-        interludeChainCount += 1
-        currentSongGroup = null
-        currentSongMainUri = null
-        currentSongWindowIndices = emptySet()
-        currentSongWindowSegmentTypes = emptyList()
-        currentSegmentUris = listOf(uri)
-        return true
-    }
-
-    private fun prepareDjSegment(): Boolean {
-        pendingPlannedWeather = null
-        val tr = pickNextDjTrack() ?: return false
-        lastSegment = if (lastPickedIsWeather) RadioSegmentType.WeatherReport else RadioSegmentType.DJChatter
-        val uri = stationArchive.materializeTrackUri(tr) ?: return false
-        consecutiveSongs = 0
-        interludeChainCount += 1
-        currentSongGroup = null
-        currentSongMainUri = null
-        currentSongWindowIndices = emptySet()
-        currentSongWindowSegmentTypes = emptyList()
-        currentSegmentUris = listOf(uri)
-        return true
-    }
-
-    private fun prepareAdvertSegment(): Boolean {
-        lastSegment = RadioSegmentType.Commercial
-        pendingPlannedWeather = null
-        songsSinceLastBreak = 0
-        if (!adsEnabled || advertsArchive == null || advertQueue.isEmpty()) return false
-        val tr1 = advertQueue.next()
-        val uri1 = advertsArchive.materializeTrackUri(tr1) ?: return false
-        val list = ArrayList<Uri>(2)
-        list.add(uri1)
-        // 25% chance to play a 2-ad commercial pod
-        if (advertQueue.size() > 2 && rng.nextInt(100) < 25) {
-            val tr2 = advertQueue.next()
-            advertsArchive.materializeTrackUri(tr2)?.let { list.add(it) }
-        }
-        consecutiveSongs = 0
-        interludeChainCount += 1
-        currentSongGroup = null
-        currentSongMainUri = null
-        currentSongWindowIndices = emptySet()
-        currentSongWindowSegmentTypes = emptyList()
-        currentSegmentUris = list
-        return true
-    }
-
-    private fun prepareSongSegment(requireDjIntro: Boolean = false): Boolean {
-        songsSinceLastBreak += 1
-        consecutiveSongs += 1
-        interludeChainCount = 0
-        lastSegment = RadioSegmentType.Song
-        pendingPlannedWeather = null
-        if (songQueue.isEmpty()) return false
-        val song = songQueue.next()
-        val mainUri = stationArchive.materializeTrackUri(song.midTrack) ?: return false
-
-        val isDjIntro: Boolean
-        val introTrack = if (requireDjIntro && song.djIntroTracks.isNotEmpty()) {
-            isDjIntro = true
-            song.djIntroTracks[rng.nextInt(song.djIntroTracks.size)]
-        } else if (rng.nextInt(100) < 65 && song.djIntroTracks.isNotEmpty()) {
-            isDjIntro = true
-            song.djIntroTracks[rng.nextInt(song.djIntroTracks.size)]
-        } else {
-            isDjIntro = false
-            song.cleanIntroTrack
-        }
-
-        val isDjOutro: Boolean
-        val outroTrack = if (rng.nextInt(100) < 60 && song.djOutroTracks.isNotEmpty()) {
-            isDjOutro = true
-            song.djOutroTracks[rng.nextInt(song.djOutroTracks.size)]
-        } else {
-            isDjOutro = false
-            song.cleanOutroTrack
-        }
-
-        val mainSegType = if (isWctr && song.cleanTitle.contains("News", ignoreCase = true)) {
-            RadioSegmentType.NewsReport
-        } else {
-            RadioSegmentType.Song
-        }
-
-        val list = ArrayList<Uri>(3)
-        val segTypes = ArrayList<RadioSegmentType>(3)
-        if (introTrack != null) {
-            stationArchive.materializeTrackUri(introTrack)?.let {
-                list.add(it)
-                segTypes.add(if (isDjIntro) RadioSegmentType.DJChatter else mainSegType)
-            }
-        }
-        list.add(mainUri)
-        segTypes.add(mainSegType)
-        if (outroTrack != null) {
-            stationArchive.materializeTrackUri(outroTrack)?.let {
-                list.add(it)
-                segTypes.add(if (isDjOutro) RadioSegmentType.DJChatter else mainSegType)
-            }
-        }
-
-        currentSongGroup = song
-        currentSongMainUri = mainUri
-        currentSegmentUris = list
-        currentSongWindowIndices = list.indices.toSet()
-        currentSongWindowSegmentTypes = segTypes
-        return true
     }
 
     private fun buildConcatSource(uris: List<Uri>): ConcatenatingMediaSource {

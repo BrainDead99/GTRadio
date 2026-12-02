@@ -26,6 +26,11 @@ data class Gen2SongGroup(
     val djOutroTracks: List<Int>
 )
 
+data class Gen2TalkShowLadder(
+    val showTitle: String,
+    val episodes: List<Gen2SongGroup>
+)
+
 class Gen2StationMeta(
     val streamCode: String,
     val stationName: String,
@@ -37,7 +42,9 @@ class Gen2StationMeta(
     val djEveningTracks = ArrayList<Int>()
     val djNightTracks = ArrayList<Int>()
     val djOtherTracks = ArrayList<Int>()
-    val djCallerStoryTracks = ArrayList<Int>()
+    val djCallerTracks = ArrayList<Int>()
+    val djStoryTracks = ArrayList<Int>()
+    val djBridgeTracks = ArrayList<Int>()
     val djWeatherTracks = ArrayList<Int>()
     val djWeatherSunTracks = ArrayList<Int>()
     val djWeatherFogTracks = ArrayList<Int>()
@@ -54,9 +61,59 @@ object Gen2MetadataRepository {
 
     private val suffixRegex = Regex("\\s*\\((?:Mid|Intro(?:\\s*DJ\\s*#?\\d+)?|Outro(?:\\s*DJ\\s*#?\\d+)?)\\)\\s*$", RegexOption.IGNORE_CASE)
     private val wctrEpisodeRegex = Regex("\\s*-\\s*(?:Episode|Teaser)(?:\\s*#?\\d+)?.*$", RegexOption.IGNORE_CASE)
+    private val talkOrderRegex = Regex("(Teaser|Episode)(?:\\s*#?(\\d+))?", RegexOption.IGNORE_CASE)
     private val newsRegex = Regex("^News(?:\\s*-.*)?$", RegexOption.IGNORE_CASE)
     private val remasterBanRegex = Regex("remaster|deluxe|expanded|anniversary|reissue|greatest hits|best of|anthology|edition|live", RegexOption.IGNORE_CASE)
     private val yearRegex = Regex("^(\\d{4})")
+
+    /**
+     * Per-station 1-based ADVERTS track numbers excluded for each Gen2 stream.
+     */
+    val RESTRICTED_ADVERTS_BY_STREAM: Map<String, Set<Int>> = mapOf(
+        "CH" to setOf(5, 6, 7, 12, 29, 30, 38, 41, 42, 55, 56, 57, 60, 62, 63, 64),
+        "CO" to setOf(3, 4, 11, 34, 35, 56, 58, 62, 64, 65, 68, 69),
+        "CR" to setOf(11, 13, 27, 47, 53, 54, 57, 58, 61, 63, 65, 67, 68, 69),
+        "DS" to setOf(5, 7, 12, 16, 30, 57, 58, 61, 63, 65),
+        "HC" to setOf(2, 5, 7, 8, 9, 12, 13, 14, 16, 17, 18, 19, 21, 29, 48, 49, 56, 57, 58, 59, 61, 64, 65),
+        "MH" to setOf(6, 7, 12, 16, 17, 27, 30, 38, 41, 42, 50, 51, 55, 56, 57, 60, 62, 63, 65),
+        "MR" to setOf(5, 6, 8, 9, 10, 12, 13, 14, 21, 29, 48, 49, 56, 57, 62, 63, 64, 68, 69),
+        "NJ" to setOf(3, 4, 16, 20, 34, 53, 54, 57, 58, 61, 63, 64),
+        "RE" to setOf(5, 7, 10, 11, 13, 27, 30, 38, 50, 51, 56, 58, 61, 64, 65),
+        "RG" to setOf(3, 4, 7, 12, 30, 34, 56, 58, 62, 64, 65),
+        "TK" to setOf(1, 3, 4, 9, 13, 34, 45, 68, 69)
+    )
+
+    fun filterAdvertsForStation(streamCode: String, allAdvertTracks: List<Int>): List<Int> {
+        val restricted = RESTRICTED_ADVERTS_BY_STREAM[streamCode.uppercase()] ?: return allAdvertTracks
+        val filtered = allAdvertTracks.filter { it !in restricted }
+        return filtered.ifEmpty { allAdvertTracks }
+    }
+
+    fun buildTalkShowLadder(st: Gen2StationMeta): List<Gen2TalkShowLadder> {
+        if (st.songGroups.isEmpty()) return emptyList()
+        val grouped = LinkedHashMap<String, MutableList<Gen2SongGroup>>()
+        for (sg in st.songGroups) {
+            grouped.getOrPut(sg.cleanTitle) { ArrayList() }.add(sg)
+        }
+        return grouped.entries.map { (showTitle, groups) ->
+            val sorted = groups.sortedWith(
+                compareBy<Gen2SongGroup>(
+                    { sg ->
+                        val raw = st.tracks[sg.midTrack]?.rawTitle ?: sg.cleanTitle
+                        val m = talkOrderRegex.find(raw)
+                        if (m?.groupValues?.get(1)?.equals("Teaser", ignoreCase = true) == true) 0 else 1
+                    },
+                    { sg ->
+                        val raw = st.tracks[sg.midTrack]?.rawTitle ?: sg.cleanTitle
+                        val m = talkOrderRegex.find(raw)
+                        m?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
+                    },
+                    { it.midTrack }
+                )
+            )
+            Gen2TalkShowLadder(showTitle = showTitle, episodes = sorted)
+        }
+    }
 
     fun cleanTrackTitle(rawTitle: String, isWctr: Boolean = false): String {
         val noSeg = suffixRegex.replace(rawTitle, "").trim()
@@ -192,11 +249,11 @@ object Gen2MetadataRepository {
                         u.contains("MORNING") -> st.djMorningTracks.add(num)
                         u.contains("EVENING") -> st.djEveningTracks.add(num)
                         u.contains("NIGHT") -> st.djNightTracks.add(num)
-                        u.contains("FOG") || u.contains("RAIN") || u.contains("SUN") || u.contains("STORM") || u.contains("WEATHER") -> {
+                        u.contains("FOG") || u.contains("SMOG") || u.contains("RAIN") || u.contains("SUN") || u.contains("STORM") || u.contains("WEATHER") -> {
                             st.djWeatherTracks.add(num)
                             when {
                                 u.contains("SUN") -> st.djWeatherSunTracks.add(num)
-                                u.contains("FOG") -> st.djWeatherFogTracks.add(num)
+                                u.contains("FOG") || u.contains("SMOG") -> st.djWeatherFogTracks.add(num)
                                 u.contains("RAIN") -> st.djWeatherRainTracks.add(num)
                                 u.contains("STORM") -> st.djWeatherStormTracks.add(num)
                             }
@@ -204,8 +261,14 @@ object Gen2MetadataRepository {
                         else -> st.djOtherTracks.add(num)
                     }
                 }
-                !isWctr && (u.contains("(CALLER)") || u.contains("(STORY)") || u.contains("(BRIDGE ANNOUNCE")) -> {
-                    st.djCallerStoryTracks.add(num)
+                !isWctr && u.contains("(CALLER)") -> {
+                    st.djCallerTracks.add(num)
+                }
+                !isWctr && u.contains("(STORY)") -> {
+                    st.djStoryTracks.add(num)
+                }
+                !isWctr && u.contains("(BRIDGE ANNOUNCE") -> {
+                    st.djBridgeTracks.add(num)
                 }
                 !isWctr && u.contains("(DJ)") -> {
                     st.djOtherTracks.add(num)

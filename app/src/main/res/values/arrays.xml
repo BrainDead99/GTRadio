@@ -8,4 +8,12 @@
         <item>classic</item>
         <item>modern_head_unit</item>
     </string-array>
+    <string-array name="gen2_broadcast_engine_entries">
+        <item>@string/gen2_broadcast_engine_mode_hybrid</item>
+        <item>@string/gen2_broadcast_engine_mode_authentic</item>
+    </string-array>
+    <string-array name="gen2_broadcast_engine_values">
+        <item>enhanced_rdhq_hybrid</item>
+        <item>authentic_1to1</item>
+    </string-array>
 </resources>

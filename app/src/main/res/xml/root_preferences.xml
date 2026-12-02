@@ -95,6 +95,25 @@
             android:key="@string/news_reports_preference_key"
             android:summary="@string/news_reports_summary"
             android:title="@string/news_reports_enabled_title" />
+
+        <PreferenceScreen
+            app:iconSpaceReserved="false"
+            app:key="@string/broadcast_engine_flow_screen_key"
+            app:summary="@string/broadcast_engine_flow_summary"
+            app:title="@string/broadcast_engine_flow_title">
+            <PreferenceCategory
+                app:iconSpaceReserved="false"
+                app:title="@string/gen2_broadcast_engine_category_title">
+                <ListPreference
+                    android:defaultValue="enhanced_rdhq_hybrid"
+                    android:dialogTitle="@string/gen2_broadcast_engine_mode_dialog_title"
+                    android:entries="@array/gen2_broadcast_engine_entries"
+                    android:entryValues="@array/gen2_broadcast_engine_values"
+                    android:key="@string/gen2_broadcast_engine_mode_key"
+                    android:title="@string/gen2_broadcast_engine_mode_title"
+                    app:iconSpaceReserved="false" />
+            </PreferenceCategory>
+        </PreferenceScreen>
     </PreferenceCategory>
 
     <PreferenceCategory

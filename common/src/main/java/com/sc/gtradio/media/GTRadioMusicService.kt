@@ -305,6 +305,52 @@ open class GTRadioMusicService : MediaLibraryService() {
                             this@GTRadioMusicService.activeStation?.newsReportsEnabled = newValue
                         }
                     }
+                    Gen2BroadcastEngineMode.PREF_KEY -> {
+                        val mode = Gen2BroadcastEngineMode.fromPref(
+                            prefs.getString(Gen2BroadcastEngineMode.PREF_KEY, Gen2BroadcastEngineMode.ENHANCED_RDHQ_HYBRID.prefValue)
+                        )
+                        applyGen2EngineModeChange(mode)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyGen2EngineModeChange(mode: Gen2BroadcastEngineMode) {
+        serviceScope.launch(Dispatchers.Main.immediate) {
+            cancelPendingSeamlessSwitch(restoreFadeGain = true)
+            cancelNeighborPrewarm(discardSnapshots = true)
+
+            val currentSt = activeStation
+            val wasPlayingGen2Radio = playbackMode == PlaybackMode.RADIO &&
+                (currentSt is Gen2RawRadioStation || currentSt is Gen2RadioStation)
+            val targetMediaId = currentSt?.mediaId
+            val targetGroup = activePlaybackStationGroup ?: targetMediaId?.let { getStationGroupContainingMedia(it) }
+
+            if (wasPlayingGen2Radio) {
+                DynamicThemeManager.stopTuningNoise("gen2_engine_mode_change")
+                radioPlayer.setStreamMuted(false)
+                currentSt?.stop()
+                activeStation = null
+            }
+
+            val iter = stationCache.entries.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                val st = entry.value
+                if ((st is Gen2RawRadioStation || st is Gen2RadioStation) && st !== activeTracklistStation) {
+                    prewarmedNeighbors.remove(st)
+                    st.release()
+                    iter.remove()
+                }
+            }
+
+            GTRadioLogger.log("GTRadioMusicService: Applied Gen2 broadcast engine mode=${mode.name} (liveRetune=$wasPlayingGen2Radio)")
+            if (wasPlayingGen2Radio && targetMediaId != null && targetGroup != null) {
+                val freshStation = getRadioStation(targetGroup, targetMediaId)
+                if (freshStation != null) {
+                    val idx = targetGroup.getStationIndex(targetMediaId)
+                    startStationWithTuningNoise(targetGroup, freshStation, idx, trigger = "gen2_engine_mode_change")
                 }
             }
         }
@@ -1692,6 +1738,9 @@ open class GTRadioMusicService : MediaLibraryService() {
         val adsEnabled = sharedPref?.getBoolean(getString(R.string.ads_enabled_preference_key), false) ?: false
         val weatherChatterEnabled = sharedPref?.getBoolean(getString(R.string.weather_chatter_enabled_preference_key), false) ?: false
         val newsReportsEnabled = sharedPref?.getBoolean(getString(R.string.news_reports_preference_key), false) ?: false
+        val gen2EngineMode = Gen2BroadcastEngineMode.fromPref(
+            sharedPref?.getString(Gen2BroadcastEngineMode.PREF_KEY, Gen2BroadcastEngineMode.ENHANCED_RDHQ_HYBRID.prefValue)
+        )
 
         val stationMedia = group.stationList.find { x -> x.mediaId == mediaId } ?: return null
         if (group.isGen1RawGroup) {
@@ -1774,7 +1823,8 @@ open class GTRadioMusicService : MediaLibraryService() {
                 radioPlayer,
                 applicationContext,
                 adsEnabled,
-                weatherChatterEnabled
+                weatherChatterEnabled,
+                gen2EngineMode
             )
         }
         val folderContents = group.folderDoc.listFiles()
@@ -1786,7 +1836,7 @@ open class GTRadioMusicService : MediaLibraryService() {
             }
             2 -> {
                 val advertsDoc = folderContents.find { x -> x.name?.uppercase()?.contains("ADVERTS") == true } ?: return null
-                return Gen2RadioStation(group.mediaItem.mediaId, stationMedia.mediaId, stationMedia, stationDoc, advertsDoc, radioPlayer, applicationContext, adsEnabled, weatherChatterEnabled)
+                return Gen2RadioStation(group.mediaItem.mediaId, stationMedia.mediaId, stationMedia, stationDoc, advertsDoc, radioPlayer, applicationContext, adsEnabled, weatherChatterEnabled, gen2EngineMode)
             }
             3 -> {
                 val advertsDoc = folderContents.find { x -> x.name?.uppercase()?.contains("ADVERTS") == true } ?: return null

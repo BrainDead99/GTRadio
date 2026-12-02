@@ -16,6 +16,7 @@ import android.view.View
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -31,6 +32,7 @@ import androidx.preference.ListPreference
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
 import androidx.preference.PreferenceManager
+import androidx.preference.PreferenceScreen
 import com.sc.gtradio.common.DynamicThemeManager
 import com.sc.gtradio.common.GTRadioLogger
 import com.sc.gtradio.media.rpf3.Rpf3KeyManager
@@ -47,14 +49,24 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
-class SettingsActivity : AppCompatActivity() {
+class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPreferenceStartScreenCallback {
     private var appliedSkin: BuiltInSkin = BuiltInSkin.CLASSIC
     private var appliedDayMode: Boolean = false
+    private var activeSkinTokens: SkinStyleTokens? = null
+
+    private val subScreenBackCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            if (supportFragmentManager.backStackEntryCount > 0) {
+                supportFragmentManager.popBackStack()
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         appliedSkin = BuiltInSkin.fromPrefs(this)
         appliedDayMode = SkinStyleTokens.isDayMode(this)
         val skinTokens = SkinStyleTokens.forSkin(appliedSkin, appliedDayMode)
+        activeSkinTokens = skinTokens
         if (skinTokens != null) {
             setTheme(skinTokens.settingsThemeOverlayRes)
         }
@@ -87,18 +99,67 @@ class SettingsActivity : AppCompatActivity() {
                 .replace(R.id.settings, SettingsFragment())
                 .commit()
         }
+        onBackPressedDispatcher.addCallback(this, subScreenBackCallback)
+        supportFragmentManager.addOnBackStackChangedListener {
+            syncToolbarAndBackState()
+        }
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
         if (skinTokens != null) {
-            val rawTitle = supportActionBar?.title ?: getString(R.string.title_activity_settings)
-            val span = SpannableString(rawTitle)
-            span.setSpan(ForegroundColorSpan(skinTokens.toolbarTitleColor), 0, span.length, 0)
-            supportActionBar?.title = span
             ContextCompat.getDrawable(this, R.drawable.ic_skin_back_24)?.let { arrow ->
                 val wrapped = DrawableCompat.wrap(arrow).mutate()
                 DrawableCompat.setTint(wrapped, skinTokens.toolbarTitleColor)
                 supportActionBar?.setHomeAsUpIndicator(wrapped)
             }
         }
+        syncToolbarAndBackState()
+    }
+
+    private fun syncToolbarAndBackState() {
+        val hasBackStack = supportFragmentManager.backStackEntryCount > 0
+        subScreenBackCallback.isEnabled = hasBackStack
+        val topKey = if (hasBackStack) {
+            supportFragmentManager.getBackStackEntryAt(supportFragmentManager.backStackEntryCount - 1).name
+        } else {
+            null
+        }
+        val titleText = if (topKey == getString(R.string.broadcast_engine_flow_screen_key)) {
+            getString(R.string.broadcast_engine_flow_title)
+        } else {
+            getString(R.string.title_activity_settings)
+        }
+        val skinTokens = activeSkinTokens
+        if (skinTokens != null) {
+            val span = SpannableString(titleText)
+            span.setSpan(ForegroundColorSpan(skinTokens.toolbarTitleColor), 0, span.length, 0)
+            supportActionBar?.title = span
+        } else {
+            supportActionBar?.title = titleText
+        }
+    }
+
+    override fun onPreferenceStartScreen(
+        caller: PreferenceFragmentCompat,
+        pref: PreferenceScreen
+    ): Boolean {
+        val subFragment = SettingsFragment().apply {
+            arguments = Bundle().apply {
+                putString(PreferenceFragmentCompat.ARG_PREFERENCE_ROOT, pref.key)
+            }
+        }
+        supportFragmentManager
+            .beginTransaction()
+            .replace(R.id.settings, subFragment)
+            .addToBackStack(pref.key)
+            .commit()
+        return true
+    }
+
+    override fun onSupportNavigateUp(): Boolean {
+        if (supportFragmentManager.backStackEntryCount > 0) {
+            supportFragmentManager.popBackStack()
+            return true
+        }
+        return super.onSupportNavigateUp()
     }
 
     override fun onResume() {
@@ -293,6 +354,19 @@ class SettingsActivity : AppCompatActivity() {
                 pref.summaryProvider = Preference.SummaryProvider<ListPreference> { listPref ->
                     val label = listPref.entry ?: BuiltInSkin.CLASSIC.displayName
                     "$label — Matching Dynamic Themes automatically override the built-in skin on the Radio screen when Dynamic Theme is enabled."
+                }
+            }
+
+            val gen2EnginePref = findPreference<ListPreference>(getString(R.string.gen2_broadcast_engine_mode_key))
+            gen2EnginePref?.let { pref ->
+                pref.summaryProvider = Preference.SummaryProvider<ListPreference> { listPref ->
+                    val valStr = listPref.value ?: "enhanced_rdhq_hybrid"
+                    val label = listPref.entry ?: getString(R.string.gen2_broadcast_engine_mode_hybrid)
+                    if (valStr == "authentic_1to1") {
+                        "$label — Original per-category ring buffers (20/40/8/15), max 2 songs/break, uniform 3-part splicing, mid-song tune-in."
+                    } else {
+                        "$label — Anti-repeat RDHQ, station advert rules, clean talk-show progression, full intro/outro preservation."
+                    }
                 }
             }
 
