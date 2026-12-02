@@ -3050,7 +3050,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
                 }
 
                 player.exoPlayer.clearMediaItems()
-                applyStationTrimGain()
+                refreshVolumeTrim()
                 val isSinglePartMix = isPureContinuousMixStation() && isMixItem(currentSongItem) && getMixSeriesPartsFor(currentSongItem!!).size <= 1
                 player.repeatMode = if (isSinglePartMix) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
                 for (u in uris) {

@@ -3,10 +3,10 @@ package com.sc.gtradio.media.gen2
 import android.content.Context
 import com.sc.gtradio.common.GTRadioLogger
 import com.sc.gtradio.media.BroadcastAtmosphereClock
-import com.sc.gtradio.media.RadioSegmentType
 import com.sc.gtradio.media.SeriesEra
 import com.sc.gtradio.media.TimeOfDayBucket
 import com.sc.gtradio.media.WeatherState
+import com.sc.gtradio.media.core.RadioSegmentType
 import com.sc.gtradio.media.core.RandomizedDualHeadQueue
 import java.util.Random
 
