@@ -22,16 +22,61 @@ interface TracklistCapableStation : RadioStation {
     fun stopCleanTrackPlayback()
 }
 
+data class TalkEpisodeItem(
+    val showId: String,
+    val episodeKey: String,
+    val showTitle: String,
+    val episodeTitle: String,
+    val host: String,
+    val guests: String,
+    val stationLabel: String,
+    val durationSec: Int,
+    val description: String
+)
+
+interface TalkTracklistCapableStation : RadioStation {
+    fun supportsTalkTracklist(): Boolean
+    fun getTalkSeriesKeys(): List<String>
+    fun getTalkStationKey(): String
+    fun getAvailableTalkEpisodeKeys(): Set<String>
+    fun getTalkEpisodeDurationSec(audioKey: String): Int? = null
+    fun playTalkEpisode(
+        audioKey: String,
+        player: GTRadioPlayer,
+        onEpisodeFinished: () -> Unit,
+        onMetadataReady: (durationMs: Long) -> Unit
+    )
+    fun stopTalkEpisodePlayback()
+}
+
 object TracklistContract {
     const val ROOT_ID = "tracklist_root"
     const val GROUP_PREFIX = "tracklist_group::"
     const val STATION_PREFIX = "tracklist_station::"
     const val SONG_PREFIX = "tracklist_song::"
+    const val TALK_DIVIDER_PREFIX = "tracklist_talk_divider::"
+    const val TALK_SHOW_PREFIX = "tracklist_talk_show::"
+    const val TALK_EPISODE_PREFIX = "tracklist_talk_ep::"
     const val ACTION_TOGGLE_SHUFFLE = "com.sc.gtradio.ACTION_TOGGLE_SHUFFLE"
     const val ACTION_CYCLE_REPEAT = "com.sc.gtradio.ACTION_CYCLE_REPEAT"
+    const val ACTION_SEEK_BACK_15 = "com.sc.gtradio.ACTION_SEEK_BACK_15"
+    const val ACTION_SEEK_FORWARD_15 = "com.sc.gtradio.ACTION_SEEK_FORWARD_15"
     const val REPEAT_MODE_NONE = 0
     const val REPEAT_MODE_ONE = 1
     const val REPEAT_MODE_ALL = 2
+    const val ITEM_TYPE_STATION = "STATION"
+    const val ITEM_TYPE_TALK_DIVIDER = "TALK_DIVIDER"
+    const val ITEM_TYPE_TALK_SHOW = "TALK_SHOW"
+    const val ITEM_TYPE_TALK_EPISODE = "TALK_EPISODE"
+    const val EXTRA_ITEM_TYPE = "gtradio_tracklist_item_type"
+    const val EXTRA_IS_TALK_EPISODE = "gtradio_is_talk_episode"
+    const val EXTRA_SHOW_HOST = "gtradio_show_host"
+    const val EXTRA_SHOW_DESCRIPTION = "gtradio_show_description"
+    const val EXTRA_EPISODE_GUESTS = "gtradio_episode_guests"
+    const val EXTRA_EPISODE_DURATION_SEC = "gtradio_episode_duration_sec"
+    const val EXTRA_STATION_LABEL = "gtradio_station_label"
+    const val EXTRA_EPISODE_COUNT = "gtradio_episode_count"
+    const val EXTRA_TOTAL_DURATION_SEC = "gtradio_total_duration_sec"
     const val EXTRA_PLAYBACK_MODE = "com.sc.gtradio.EXTRA_PLAYBACK_MODE"
     const val EXTRA_SHUFFLE_ENABLED = "gtradio_shuffle_enabled"
     const val EXTRA_REPEAT_MODE = "gtradio_repeat_mode"

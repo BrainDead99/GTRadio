@@ -37,7 +37,7 @@ import java.util.*
     override var adsEnabled: Boolean,
     private var _weatherChatterEnabled: Boolean,
     val engineMode: Gen2BroadcastEngineMode = Gen2BroadcastEngineMode.ENHANCED_RDHQ_HYBRID
-) : RadioStation, TracklistCapableStation {
+) : RadioStation, TracklistCapableStation, TalkTracklistCapableStation {
 
     private val allSongs = ArrayList<Song>()
     private val cleanPlayGeneration = java.util.concurrent.atomic.AtomicInteger(0)
@@ -699,6 +699,92 @@ import java.util.*
         activeCleanJob?.cancel()
         activeCleanJob = null
         player.stopCleanQueue()
+    }
+
+    override fun supportsTalkTracklist(): Boolean = isWctr && allSongs.isNotEmpty()
+
+    override fun getTalkSeriesKeys(): List<String> = listOf("gen2")
+
+    override fun getTalkStationKey(): String = "tk"
+
+    private fun matchTalkSongForEpisode(showTitle: String, ep: TalkEpisodeInfo): Song? {
+        val normShow = showTitle.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
+        val normEp = ep.episodeTitle.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
+        return allSongs.find { s ->
+            val normFolder = s.folderName.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
+            normFolder.contains(normShow) && normFolder.contains(normEp)
+        }
+    }
+
+    override fun getAvailableTalkEpisodeKeys(): Set<String> {
+        if (!supportsTalkTracklist()) return emptySet()
+        val shows = TalkShowRepository.getShowsForSeriesAndStation(context, listOf("gen2"), "tk")
+        val available = HashSet<String>()
+        for (show in shows) {
+            for (ep in show.episodes) {
+                if (matchTalkSongForEpisode(show.showTitle, ep) != null) {
+                    available.add(ep.audioKey)
+                }
+            }
+        }
+        return available
+    }
+
+    override fun playTalkEpisode(
+        audioKey: String,
+        player: GTRadioPlayer,
+        onEpisodeFinished: () -> Unit,
+        onMetadataReady: (durationMs: Long) -> Unit
+    ) {
+        val shows = TalkShowRepository.getShowsForSeriesAndStation(context, listOf("gen2"), "tk")
+        var targetSong: Song? = null
+        for (show in shows) {
+            val ep = show.episodes.find { it.audioKey == audioKey }
+            if (ep != null) {
+                targetSong = matchTalkSongForEpisode(show.showTitle, ep)
+                break
+            }
+        }
+        val song = targetSong ?: run {
+            onEpisodeFinished()
+            return
+        }
+        val token = cleanPlayGeneration.incrementAndGet()
+        activeCleanJob?.cancel()
+        activeCleanJob = stationScope.launch(StationDispatchers.ioDispatcher) {
+            try {
+                val uris = listOfNotNull(song.mainIntroUri, song.mainSongUri, song.mainOutroUri)
+                val durations = uris.map { readAudioDurationMs(context, it) }
+                val totalDurMs = durations.sum().coerceAtLeast(0L)
+                withContext(Dispatchers.Main.immediate) {
+                    if (token == cleanPlayGeneration.get()) {
+                        onMetadataReady(totalDurMs)
+                        if (uris.isNotEmpty()) {
+                            player.playCleanQueue(uris, durations) {
+                                if (token == cleanPlayGeneration.get()) {
+                                    onEpisodeFinished()
+                                }
+                            }
+                        } else {
+                            onEpisodeFinished()
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                if (e !is CancellationException) {
+                    GTRadioLogger.log("Gen2RadioStation: Error playing talk episode '$audioKey'", e)
+                }
+                withContext(Dispatchers.Main.immediate) {
+                    if (token == cleanPlayGeneration.get()) {
+                        onEpisodeFinished()
+                    }
+                }
+            }
+        }
+    }
+
+    override fun stopTalkEpisodePlayback() {
+        stopCleanTrackPlayback()
     }
 
     private inner class Song(songFolderDoc: DocumentFile?) {

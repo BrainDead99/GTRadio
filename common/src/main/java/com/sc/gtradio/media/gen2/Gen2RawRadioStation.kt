@@ -37,7 +37,7 @@ import java.util.*
     override var adsEnabled: Boolean,
     private var _weatherChatterEnabled: Boolean,
     val engineMode: Gen2BroadcastEngineMode = Gen2BroadcastEngineMode.ENHANCED_RDHQ_HYBRID
-) : RadioStation, TracklistCapableStation {
+) : RadioStation, TracklistCapableStation, TalkTracklistCapableStation {
 
     private val stationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var activeDecodeJob: Job? = null
@@ -122,6 +122,80 @@ import java.util.*
         activeCleanJob?.cancel()
         activeCleanJob = null
         player.stopCleanQueue()
+    }
+
+    override fun supportsTalkTracklist(): Boolean = isWctr
+
+    override fun getTalkSeriesKeys(): List<String> = listOf("gen2")
+
+    override fun getTalkStationKey(): String = "tk"
+
+    override fun getAvailableTalkEpisodeKeys(): Set<String> {
+        if (!isWctr) return emptySet()
+        val trackSet = stationArchive.getTrackNumbers().toSet()
+        val shows = TalkShowRepository.getShowsForSeriesAndStation(context, listOf("gen2"), "tk")
+        val available = HashSet<String>()
+        for (show in shows) {
+            for (ep in show.episodes) {
+                val indices = ep.audioKey.split(',').mapNotNull { it.trim().toIntOrNull() }
+                if (indices.size == 3 && indices.all { it in trackSet }) {
+                    available.add(ep.audioKey)
+                }
+            }
+        }
+        return available
+    }
+
+    override fun playTalkEpisode(
+        audioKey: String,
+        player: GTRadioPlayer,
+        onEpisodeFinished: () -> Unit,
+        onMetadataReady: (durationMs: Long) -> Unit
+    ) {
+        val indices = audioKey.split(',').mapNotNull { it.trim().toIntOrNull() }
+        if (indices.size != 3) {
+            onEpisodeFinished()
+            return
+        }
+        val token = cleanPlayGeneration.incrementAndGet()
+        activeCleanJob?.cancel()
+        activeCleanJob = stationScope.launch(StationDispatchers.ioDispatcher) {
+            try {
+                val uris = ArrayList<Uri>(3)
+                for (idx in indices) {
+                    stationArchive.materializeTrackUri(idx)?.let { uris.add(it) }
+                }
+                val durations = uris.map { readAudioDurationMs(context, it) }
+                val totalDurMs = durations.sum().coerceAtLeast(0L)
+                withContext(Dispatchers.Main.immediate) {
+                    if (token == cleanPlayGeneration.get()) {
+                        onMetadataReady(totalDurMs)
+                        if (uris.isNotEmpty()) {
+                            player.playCleanQueue(uris, durations) {
+                                if (token == cleanPlayGeneration.get()) {
+                                    onEpisodeFinished()
+                                }
+                            }
+                        } else {
+                            onEpisodeFinished()
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                if (e !is CancellationException) {
+                    GTRadioLogger.log("Gen2RawRadioStation: Error materializing talk episode '$audioKey'", e)
+                }
+                withContext(Dispatchers.Main.immediate) {
+                    if (token == cleanPlayGeneration.get()) {
+                        onEpisodeFinished()
+                    }
+                }
+            }
+        }
+    }
+
+    override fun stopTalkEpisodePlayback() {
+        stopCleanTrackPlayback()
     }
 
     override var newsReportsEnabled: Boolean = false

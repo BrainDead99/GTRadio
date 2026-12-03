@@ -49,7 +49,10 @@ class NowPlayingFragment : Fragment() {
         binding.stationTitle.isSelected = true
 
         binding.playStopButton.setOnClickListener {
-            val isTracklist = musicServiceConnection?.nowPlaying?.value?.mediaId?.startsWith(TracklistContract.SONG_PREFIX) == true
+            val curId = musicServiceConnection?.nowPlaying?.value?.mediaId
+            val isTracklist = curId?.startsWith(TracklistContract.SONG_PREFIX) == true ||
+                curId?.startsWith(TracklistContract.TALK_EPISODE_PREFIX) == true ||
+                playbackState.extras?.getString(TracklistContract.EXTRA_PLAYBACK_MODE) == "TRACKLIST"
             if (playbackState.isPlaying) {
                 if (isTracklist) {
                     musicServiceConnection?.transportControls?.pause()
@@ -107,6 +110,7 @@ class NowPlayingFragment : Fragment() {
         if (_binding == null) return
 
         val isTracklist = mediaMetadata.mediaId?.startsWith(TracklistContract.SONG_PREFIX) == true ||
+            mediaMetadata.mediaId?.startsWith(TracklistContract.TALK_EPISODE_PREFIX) == true ||
             playbackState.extras?.getString(TracklistContract.EXTRA_PLAYBACK_MODE) == "TRACKLIST"
         val activeStationId = playbackState.extras?.getString(TracklistContract.EXTRA_STATION_ID)
         val isStoppedRadio = !playbackState.isPlaying && !isTracklist &&

@@ -66,7 +66,7 @@ data class Rpf7ClipRef(
     weatherChatterEnabled: Boolean = false,
     newsReportsEnabled: Boolean,
     private val engineMode: Rpf7BroadcastEngineMode = Rpf7BroadcastEngineMode.ENHANCED_HYBRID
-) : RadioStation, TracklistCapableStation {
+) : RadioStation, TracklistCapableStation, TalkTracklistCapableStation {
 
     override var onMetadataChanged: ((MediaMetadata) -> Unit)? = null
     override var stationName: String = (mediaItem.mediaMetadata.title ?: stationArchive.rpfName).toString()
@@ -3147,6 +3147,78 @@ data class Rpf7ClipRef(
         activeCleanJob?.cancel()
         activeCleanJob = null
         player.stopCleanQueue()
+    }
+
+    override fun supportsTalkTracklist(): Boolean {
+        if (!isTalk()) return false
+        ensureStationIndexed()
+        return allSongItems.isNotEmpty()
+    }
+
+    override fun getTalkSeriesKeys(): List<String> = listOf("gen3_rpf7")
+
+    override fun getTalkStationKey(): String {
+        val k = stationKey.lowercase(Locale.ROOT).ifBlank { stationArchive.rpfName.lowercase(Locale.ROOT) }
+        return k.removeSuffix(".rpf")
+    }
+
+    override fun getAvailableTalkEpisodeKeys(): Set<String> {
+        if (!isTalk()) return emptySet()
+        ensureStationIndexed()
+        return allSongItems.mapTo(HashSet()) { it.trackName }
+    }
+
+    override fun playTalkEpisode(
+        audioKey: String,
+        player: GTRadioPlayer,
+        onEpisodeFinished: () -> Unit,
+        onMetadataReady: (durationMs: Long) -> Unit
+    ) {
+        ensureStationIndexed()
+        val keyStem = audioKey.lowercase(Locale.ROOT).removeSuffix(".awc")
+        val targetItem = allSongItems.find {
+            val itemLower = it.trackName.lowercase(Locale.ROOT)
+            itemLower == audioKey.lowercase(Locale.ROOT) || itemLower.removeSuffix(".awc") == keyStem
+        } ?: run {
+            onEpisodeFinished()
+            return
+        }
+        val token = cleanPlayGeneration.incrementAndGet()
+        activeCleanJob?.cancel()
+        activeCleanJob = stationScope.launch(StationDispatchers.ioDispatcher) {
+            try {
+                val uri = resolvePlaybackUri(targetItem.archive, targetItem.trackName)
+                if (token != cleanPlayGeneration.get()) return@launch
+                if (uri == null) {
+                    GTRadioLogger.log("Rpf7RadioStation: Failed to build talk stream for '${targetItem.trackName}'")
+                    withContext(Dispatchers.Main.immediate) {
+                        if (token == cleanPlayGeneration.get()) onEpisodeFinished()
+                    }
+                    return@launch
+                }
+                val dur = getFileDurationMs(uri)
+                withContext(Dispatchers.Main.immediate) {
+                    if (token != cleanPlayGeneration.get()) return@withContext
+                    onMetadataReady(dur)
+                    player.playCleanQueue(listOf(uri), listOf(dur)) {
+                        if (token == cleanPlayGeneration.get()) {
+                            onEpisodeFinished()
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                if (e !is CancellationException) {
+                    GTRadioLogger.log("Rpf7RadioStation: Error playing talk episode '${targetItem.trackName}'", e)
+                }
+                withContext(Dispatchers.Main.immediate) {
+                    if (token == cleanPlayGeneration.get()) onEpisodeFinished()
+                }
+            }
+        }
+    }
+
+    override fun stopTalkEpisodePlayback() {
+        stopCleanTrackPlayback()
     }
 
     companion object {

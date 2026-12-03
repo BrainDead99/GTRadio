@@ -50,6 +50,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.ArrayList
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -77,6 +78,10 @@ open class GTRadioMusicService : MediaLibraryService() {
     private var activeTracklistStationId: String? = null
     private var activeTracklistTracks: List<TracklistTrack> = emptyList()
     private var activeTracklistIndex: Int = -1
+    private var isTalkPlayback: Boolean = false
+    private var activeTalkStation: TalkTracklistCapableStation? = null
+    private var activeTalkEpisodes: List<TalkEpisodeItem> = emptyList()
+    private var activeTalkIndex: Int = -1
     private var shuffleEnabled: Boolean = false
     private var repeatMode: Int = TracklistContract.REPEAT_MODE_NONE
     private val tracklistPlayedIndices = mutableListOf<Int>()
@@ -146,10 +151,22 @@ open class GTRadioMusicService : MediaLibraryService() {
             addListener(playerListener)
             onCleanQueuePrepared = { totalDur ->
                 if (playbackMode == PlaybackMode.TRACKLIST) {
-                    val currentTrack = activeTracklistTracks.getOrNull(activeTracklistIndex)
-                    if (currentTrack != null) {
-                        val art = AlbumArtDownloader.getCachedAlbumArt(applicationContext, currentTrack.artist, currentTrack.title)
-                        publishTracklistMetadata(currentTrack, activeTracklistIndex, art, totalDur)
+                    if (isTalkPlayback) {
+                        val currentEp = activeTalkEpisodes.getOrNull(activeTalkIndex)
+                        if (currentEp != null) {
+                            val st = activeTalkStation
+                            val seriesTitle = st?.let { getStationGroupContainingMedia(it.mediaId)?.groupName } ?: ""
+                            val iconUri = st?.mediaItem?.mediaMetadata?.artworkUri
+                                ?: DynamicThemeManager.resolveStationIconUriForSeries(applicationContext, seriesTitle, currentEp.stationLabel)
+                            val art = DynamicThemeManager.getCachedBitmap(iconUri, 512)
+                            publishTalkEpisodeMetadata(currentEp, seriesTitle, art, totalDur)
+                        }
+                    } else {
+                        val currentTrack = activeTracklistTracks.getOrNull(activeTracklistIndex)
+                        if (currentTrack != null) {
+                            val art = AlbumArtDownloader.getCachedAlbumArt(applicationContext, currentTrack.artist, currentTrack.title)
+                            publishTracklistMetadata(currentTrack, activeTracklistIndex, art, totalDur)
+                        }
                     }
                     mediaLibrarySession.setSessionExtras(buildSessionExtras())
                 }
@@ -460,6 +477,7 @@ open class GTRadioMusicService : MediaLibraryService() {
             activeTracklistStationId = null
             activeTracklistTracks = emptyList()
             activeTracklistIndex = -1
+            clearTalkPlaybackState()
             radioPlayer.stopCleanQueue()
             radioPlayer.isTracklistMode = false
             playbackMode = PlaybackMode.RADIO
@@ -559,6 +577,8 @@ open class GTRadioMusicService : MediaLibraryService() {
                 .add(SessionCommand(ACTION_SEEK_TO, Bundle.EMPTY))
                 .add(SessionCommand(TracklistContract.ACTION_TOGGLE_SHUFFLE, Bundle.EMPTY))
                 .add(SessionCommand(TracklistContract.ACTION_CYCLE_REPEAT, Bundle.EMPTY))
+                .add(SessionCommand(TracklistContract.ACTION_SEEK_BACK_15, Bundle.EMPTY))
+                .add(SessionCommand(TracklistContract.ACTION_SEEK_FORWARD_15, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_RELOAD_LIBRARY, Bundle.EMPTY))
                 .add(SessionCommand("setActiveStationGroupId", Bundle.EMPTY))
                 .add(SessionCommand("setStreamMuted", Bundle.EMPTY))
@@ -600,6 +620,20 @@ open class GTRadioMusicService : MediaLibraryService() {
                     val posMs = args.getLong("position_ms", -1L)
                     if (posMs >= 0L) {
                         radioPlayer.seekToMs(posMs)
+                    }
+                }
+                TracklistContract.ACTION_SEEK_BACK_15 -> {
+                    if (playbackMode == PlaybackMode.TRACKLIST) {
+                        val pos = radioPlayer.getCurrentTrackPosition()
+                        radioPlayer.seekToMs((pos - 15_000L).coerceAtLeast(0L))
+                    }
+                }
+                TracklistContract.ACTION_SEEK_FORWARD_15 -> {
+                    if (playbackMode == PlaybackMode.TRACKLIST) {
+                        val pos = radioPlayer.getCurrentTrackPosition()
+                        val dur = radioPlayer.getDurationMs()
+                        val target = if (dur > 0L) (pos + 15_000L).coerceAtMost(dur) else pos + 15_000L
+                        radioPlayer.seekToMs(target)
                     }
                 }
                 "setActiveStationGroupId" -> {
@@ -682,6 +716,10 @@ open class GTRadioMusicService : MediaLibraryService() {
                         parentId.startsWith(TracklistContract.STATION_PREFIX) -> {
                             val rawStationId = parentId.removePrefix(TracklistContract.STATION_PREFIX)
                             buildTracklistStationSongs(rawStationId)
+                        }
+                        parentId.startsWith(TracklistContract.TALK_SHOW_PREFIX) -> {
+                            val payload = parentId.removePrefix(TracklistContract.TALK_SHOW_PREFIX)
+                            buildTracklistTalkShowEpisodes(payload)
                         }
                         parentId.isBlank() || parentId == "root" -> {
                             stationGroups.map { it.mediaItem }
@@ -792,10 +830,17 @@ open class GTRadioMusicService : MediaLibraryService() {
         editor.putString("last_playback_mode", playbackMode.name)
         val mediaIdToSave = when (playbackMode) {
             PlaybackMode.TRACKLIST -> {
-                val track = activeTracklistTracks.getOrNull(activeTracklistIndex)
-                if (track != null && activeTracklistStationId != null) {
-                    TracklistContract.SONG_PREFIX + activeTracklistStationId + "::" + track.id
-                } else ""
+                if (isTalkPlayback) {
+                    val ep = activeTalkEpisodes.getOrNull(activeTalkIndex)
+                    if (ep != null && activeTracklistStationId != null) {
+                        TracklistContract.TALK_EPISODE_PREFIX + activeTracklistStationId + "::" + ep.showId + "::" + ep.episodeKey
+                    } else ""
+                } else {
+                    val track = activeTracklistTracks.getOrNull(activeTracklistIndex)
+                    if (track != null && activeTracklistStationId != null) {
+                        TracklistContract.SONG_PREFIX + activeTracklistStationId + "::" + track.id
+                    } else ""
+                }
             }
             PlaybackMode.RADIO -> activeStation?.mediaId ?: ""
         }
@@ -811,15 +856,30 @@ open class GTRadioMusicService : MediaLibraryService() {
             putBoolean(TracklistContract.EXTRA_SHUFFLE_ENABLED, shuffleEnabled)
             putInt(TracklistContract.EXTRA_REPEAT_MODE, repeatMode)
             putString(TracklistContract.EXTRA_STATION_GROUP_ID, activeStationGroupId ?: "")
+            putBoolean(TracklistContract.EXTRA_IS_TALK_EPISODE, playbackMode == PlaybackMode.TRACKLIST && isTalkPlayback)
             if (playbackMode == PlaybackMode.TRACKLIST) {
-                val currentTrack = activeTracklistTracks.getOrNull(activeTracklistIndex)
-                putString(TracklistContract.EXTRA_STATION_ID, activeTracklistStationId ?: "")
-                putString(TracklistContract.EXTRA_TRACK_ID, currentTrack?.id ?: "")
-                putString(TracklistContract.EXTRA_TRACK_TITLE, currentTrack?.title ?: "")
-                putString(TracklistContract.EXTRA_TRACK_ARTIST, currentTrack?.artist ?: "")
-                putString(TracklistContract.EXTRA_TRACK_ALBUM, currentTrack?.stationName ?: "")
-                putInt(TracklistContract.EXTRA_TRACK_INDEX, activeTracklistIndex)
-                putInt(TracklistContract.EXTRA_TRACK_COUNT, activeTracklistTracks.size)
+                if (isTalkPlayback) {
+                    val currentEp = activeTalkEpisodes.getOrNull(activeTalkIndex)
+                    val epTitle = currentEp?.let {
+                        if (it.episodeTitle.equals("Full Episode", ignoreCase = true)) it.showTitle else "${it.showTitle} — ${it.episodeTitle}"
+                    } ?: ""
+                    putString(TracklistContract.EXTRA_STATION_ID, activeTracklistStationId ?: "")
+                    putString(TracklistContract.EXTRA_TRACK_ID, currentEp?.episodeKey ?: "")
+                    putString(TracklistContract.EXTRA_TRACK_TITLE, epTitle)
+                    putString(TracklistContract.EXTRA_TRACK_ARTIST, currentEp?.host ?: "")
+                    putString(TracklistContract.EXTRA_TRACK_ALBUM, currentEp?.stationLabel ?: "")
+                    putInt(TracklistContract.EXTRA_TRACK_INDEX, activeTalkIndex)
+                    putInt(TracklistContract.EXTRA_TRACK_COUNT, activeTalkEpisodes.size)
+                } else {
+                    val currentTrack = activeTracklistTracks.getOrNull(activeTracklistIndex)
+                    putString(TracklistContract.EXTRA_STATION_ID, activeTracklistStationId ?: "")
+                    putString(TracklistContract.EXTRA_TRACK_ID, currentTrack?.id ?: "")
+                    putString(TracklistContract.EXTRA_TRACK_TITLE, currentTrack?.title ?: "")
+                    putString(TracklistContract.EXTRA_TRACK_ARTIST, currentTrack?.artist ?: "")
+                    putString(TracklistContract.EXTRA_TRACK_ALBUM, currentTrack?.stationName ?: "")
+                    putInt(TracklistContract.EXTRA_TRACK_INDEX, activeTracklistIndex)
+                    putInt(TracklistContract.EXTRA_TRACK_COUNT, activeTracklistTracks.size)
+                }
                 val dur = radioPlayer.getDurationMs()
                 if (dur > 0L) {
                     putLong(TracklistContract.EXTRA_DURATION_MS, dur)
@@ -838,7 +898,13 @@ open class GTRadioMusicService : MediaLibraryService() {
                 radioPlayer.playInternal()
                 mediaLibrarySession.setSessionExtras(buildSessionExtras())
             } else if (exoPlayer.playbackState == Player.STATE_IDLE || exoPlayer.playbackState == Player.STATE_ENDED) {
-                if (activeTracklistIndex in activeTracklistTracks.indices) {
+                if (isTalkPlayback) {
+                    if (activeTalkIndex in activeTalkEpisodes.indices) {
+                        playTalkEpisodeAtIndex(activeTalkIndex)
+                    } else if (activeTalkEpisodes.isNotEmpty()) {
+                        playTalkEpisodeAtIndex(0)
+                    }
+                } else if (activeTracklistIndex in activeTracklistTracks.indices) {
                     playTracklistTrack(activeTracklistIndex)
                 } else if (activeTracklistTracks.isNotEmpty()) {
                     playTracklistTrack(0)
@@ -917,12 +983,75 @@ open class GTRadioMusicService : MediaLibraryService() {
             if (activeTracklistStation !== station) {
                 activeTracklistStation?.stopCleanTrackPlayback()
             }
+            clearTalkPlaybackState()
             activeTracklistStation = station
             activeTracklistStationId = stationId
             activeTracklistTracks = tracks
             val trackIndex = activeTracklistTracks.indexOfFirst { it.id.equals(trackId, ignoreCase = true) }
             val targetIndex = if (trackIndex >= 0) trackIndex else 0
             playTracklistTrack(targetIndex)
+            return
+        }
+
+        if (mediaId.startsWith(TracklistContract.TALK_EPISODE_PREFIX)) {
+            cancelPendingSeamlessSwitch(restoreFadeGain = true)
+            cancelNeighborPrewarm(discardSnapshots = true)
+            val payload = mediaId.removePrefix(TracklistContract.TALK_EPISODE_PREFIX)
+            val parts = payload.split("::", limit = 3)
+            if (parts.size < 3) return
+            val stationId = parts[0]
+            val showId = parts[1]
+            val audioKey = parts[2]
+
+            val group = getStationGroupContainingMedia(stationId) ?: return
+            if (!isTalkSupportedGroup(group)) return
+            val station = getRadioStation(group, stationId) as? TalkTracklistCapableStation ?: return
+            val show = TalkShowRepository.getShowById(applicationContext, showId) ?: return
+            val availableEps = resolveAvailableShowEpisodes(station, show)
+            if (availableEps.isEmpty()) return
+
+            val episodeItems = availableEps.map { ep ->
+                TalkEpisodeItem(
+                    showId = show.showId,
+                    episodeKey = ep.audioKey,
+                    showTitle = show.showTitle,
+                    episodeTitle = ep.episodeTitle,
+                    host = show.host,
+                    guests = ep.guests,
+                    stationLabel = show.stationLabel,
+                    durationSec = station.getTalkEpisodeDurationSec(ep.audioKey) ?: ep.durationSec,
+                    description = ep.description
+                )
+            }
+
+            val departingStation = activeStation
+            activeStation = null
+            departingStation?.stop()
+
+            activeTracklistStation?.stopCleanTrackPlayback()
+            activeTracklistStation = null
+            activeTracklistTracks = emptyList()
+            activeTracklistIndex = -1
+            if (activeTalkStation !== station) {
+                activeTalkStation?.stopTalkEpisodePlayback()
+            }
+
+            DynamicThemeManager.stopTuningNoise("talk_start")
+            radioPlayer.setStreamMuted(false)
+            radioPlayer.isTracklistMode = true
+            radioPlayer.hasActiveQueueOrStation = true
+            playbackMode = PlaybackMode.TRACKLIST
+            isTalkPlayback = true
+            activeTalkStation = station
+            activeTracklistStationId = stationId
+            activeTalkEpisodes = episodeItems
+            radioPlayer.notifyAvailableCommandsChanged()
+
+            val targetIdx = episodeItems.indexOfFirst {
+                it.episodeKey.equals(audioKey, ignoreCase = true) ||
+                    it.episodeKey.removeSuffix(".awc").equals(audioKey.removeSuffix(".awc"), ignoreCase = true)
+            }.coerceAtLeast(0)
+            playTalkEpisodeAtIndex(targetIdx)
             return
         }
 
@@ -978,6 +1107,7 @@ open class GTRadioMusicService : MediaLibraryService() {
             activeTracklistStationId = null
             activeTracklistTracks = emptyList()
             activeTracklistIndex = -1
+            clearTalkPlaybackState()
             radioPlayer.stopCleanQueue()
             radioPlayer.isTracklistMode = false
             playbackMode = PlaybackMode.RADIO
@@ -1025,6 +1155,7 @@ open class GTRadioMusicService : MediaLibraryService() {
                 activeTracklistStationId = null
                 activeTracklistTracks = emptyList()
                 activeTracklistIndex = -1
+                clearTalkPlaybackState()
                 radioPlayer.stopCleanQueue()
                 RadioTelemetryBridge.clearForStop()
                 mediaLibrarySession.setSessionExtras(buildSessionExtras())
@@ -1048,6 +1179,13 @@ open class GTRadioMusicService : MediaLibraryService() {
 
     private fun handleSkipNext() {
         if (playbackMode == PlaybackMode.TRACKLIST) {
+            if (isTalkPlayback) {
+                val nextIdx = activeTalkIndex + 1
+                if (nextIdx < activeTalkEpisodes.size) {
+                    playTalkEpisodeAtIndex(nextIdx)
+                }
+                return
+            }
             val nextIdx = getNextTracklistIndex(loopAll = (repeatMode == TracklistContract.REPEAT_MODE_ALL))
             if (nextIdx != null) {
                 playTracklistTrack(nextIdx)
@@ -1124,6 +1262,11 @@ open class GTRadioMusicService : MediaLibraryService() {
         if (playbackMode == PlaybackMode.TRACKLIST) {
             if (radioPlayer.getCurrentTrackPosition() > 3000L) {
                 radioPlayer.seekToMs(0L)
+                return
+            }
+            if (isTalkPlayback) {
+                val prevIdx = (activeTalkIndex - 1).coerceAtLeast(0)
+                playTalkEpisodeAtIndex(prevIdx)
                 return
             }
             if (shuffleEnabled) {
@@ -1432,6 +1575,7 @@ open class GTRadioMusicService : MediaLibraryService() {
         val reqGen = tracklistRequestGen.incrementAndGet()
 
         // Stop in-flight decode on previous station and any radio station
+        clearTalkPlaybackState()
         activeTracklistStation?.stopCleanTrackPlayback()
         activeTracklistStation?.stop()
         activeStation?.stop()
@@ -1588,6 +1732,148 @@ open class GTRadioMusicService : MediaLibraryService() {
         }
     }
 
+    private fun clearTalkPlaybackState() {
+        activeTalkStation?.stopTalkEpisodePlayback()
+        activeTalkStation = null
+        activeTalkEpisodes = emptyList()
+        activeTalkIndex = -1
+        isTalkPlayback = false
+    }
+
+    private fun playTalkEpisodeAtIndex(index: Int) {
+        if (index !in activeTalkEpisodes.indices) return
+        val station = activeTalkStation ?: return
+        val ep = activeTalkEpisodes[index]
+        val reqGen = tracklistRequestGen.incrementAndGet()
+
+        station.stopTalkEpisodePlayback()
+        station.stop()
+        activeStation?.stop()
+        radioPlayer.stopCleanQueue()
+        radioPlayer.isTracklistMode = true
+        radioPlayer.setTransitionLoading(true)
+
+        activeTalkIndex = index
+        val canPrev = activeTalkEpisodes.isNotEmpty()
+        val canNext = index + 1 < activeTalkEpisodes.size
+        radioPlayer.hasActiveQueueOrStation = true
+        radioPlayer.updateNavigationCommands(canNext, canPrev)
+
+        val seriesTitle = getStationGroupContainingMedia(station.mediaId)?.groupName ?: ""
+        val iconUri = station.mediaItem.mediaMetadata.artworkUri
+            ?: DynamicThemeManager.resolveStationIconUriForSeries(applicationContext, seriesTitle, ep.stationLabel)
+        val cachedArt = DynamicThemeManager.getCachedBitmap(iconUri, 512)
+        publishTalkEpisodeMetadata(ep, seriesTitle, cachedArt, ep.durationSec * 1000L)
+        radioPlayer.stopInternal()
+
+        if (cachedArt == null && iconUri != null) {
+            serviceScope.launch(Dispatchers.IO) {
+                val loaded = DynamicThemeManager.loadBitmap(applicationContext, iconUri, 512)
+                if (loaded != null) {
+                    withContext(Dispatchers.Main.immediate) {
+                        if (playbackMode == PlaybackMode.TRACKLIST &&
+                            isTalkPlayback &&
+                            tracklistRequestGen.get() == reqGen &&
+                            activeTalkIndex == index
+                        ) {
+                            val dur = radioPlayer.getDurationMs().takeIf { it > 0L } ?: (ep.durationSec * 1000L)
+                            publishTalkEpisodeMetadata(ep, seriesTitle, loaded, dur)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (tracklistRequestGen.get() != reqGen) return
+
+        station.playTalkEpisode(
+            ep.episodeKey,
+            radioPlayer,
+            onEpisodeFinished = {
+                serviceScope.launch(Dispatchers.Main.immediate) {
+                    if (tracklistRequestGen.get() == reqGen) {
+                        onTalkEpisodeFinished()
+                    }
+                }
+            },
+            onMetadataReady = { durMs ->
+                serviceScope.launch(Dispatchers.Main.immediate) {
+                    if (tracklistRequestGen.get() == reqGen && durMs > 0L) {
+                        val art = DynamicThemeManager.getCachedBitmap(iconUri, 512)
+                        publishTalkEpisodeMetadata(ep, seriesTitle, art, durMs)
+                    }
+                }
+            }
+        )
+
+        persistPlaybackState()
+    }
+
+    private fun publishTalkEpisodeMetadata(
+        ep: TalkEpisodeItem,
+        seriesTitle: String,
+        art: Bitmap?,
+        durationMs: Long
+    ) {
+        val epMediaId = "${TracklistContract.TALK_EPISODE_PREFIX}${activeTracklistStationId ?: ""}::${ep.showId}::${ep.episodeKey}"
+        val displayTitle = if (ep.episodeTitle.equals("Full Episode", ignoreCase = true)) {
+            ep.showTitle
+        } else {
+            "${ep.showTitle} — ${ep.episodeTitle}"
+        }
+        val artBytes = compressArtworkToJpeg(art) ?: getNeutralRadioPlaceholderJpeg()
+        val extras = Bundle().apply {
+            putString("media_id", epMediaId)
+            putBoolean(TracklistContract.EXTRA_IS_TALK_EPISODE, true)
+            putString("series_title", seriesTitle)
+            putString("group_name", seriesTitle)
+            putString("station_title", ep.stationLabel)
+            putString("station_name", ep.stationLabel)
+            putString(TracklistContract.EXTRA_STATION_LABEL, ep.stationLabel)
+            putString(TracklistContract.EXTRA_SHOW_HOST, ep.host)
+            putString(TracklistContract.EXTRA_EPISODE_GUESTS, ep.guests)
+            putString(TracklistContract.EXTRA_SHOW_DESCRIPTION, ep.description)
+            if (durationMs > 0L) {
+                putLong("duration_ms", durationMs)
+            }
+        }
+        val meta = MediaMetadata.Builder()
+            .setTitle(displayTitle)
+            .setDisplayTitle(displayTitle)
+            .setSubtitle(ep.host)
+            .setArtist(ep.host)
+            .setAlbumTitle(ep.showTitle)
+            .setDescription(ep.description)
+            .setIsPlayable(true)
+            .setIsBrowsable(false)
+            .setArtworkData(artBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+            .setExtras(extras)
+            .build()
+
+        radioPlayer.updateSessionMetadata(meta)
+        RadioTelemetryBridge.updateDjDucking(false)
+        RadioTelemetryBridge.updatePlannedWeather(null)
+        RadioTelemetryBridge.updateBroadcastState(
+            era = null,
+            segmentType = RadioSegmentType.Song,
+            cueType = "TALK_PODCAST",
+            isTalkStation = true,
+            activeStationId = activeTracklistStationId
+        )
+        mediaLibrarySession.setSessionExtras(buildSessionExtras())
+    }
+
+    private fun onTalkEpisodeFinished() {
+        if (playbackMode != PlaybackMode.TRACKLIST || !isTalkPlayback) return
+        val nextIdx = activeTalkIndex + 1
+        if (nextIdx < activeTalkEpisodes.size) {
+            playTalkEpisodeAtIndex(nextIdx)
+        } else {
+            radioPlayer.stopCleanQueue()
+            mediaLibrarySession.setSessionExtras(buildSessionExtras())
+        }
+    }
+
     private fun getStationGroups(): ArrayList<StationGroup> {
         val sharedPref = PreferenceManager.getDefaultSharedPreferences(applicationContext)
         val radioPath = sharedPref?.getString(getString(R.string.radio_folders_uri_key), "") ?: return ArrayList()
@@ -1699,6 +1985,48 @@ open class GTRadioMusicService : MediaLibraryService() {
         }
     }
 
+    private fun isTalkSupportedGroup(group: StationGroup): Boolean {
+        return !group.isGen1RawGroup && group.generation != 1
+    }
+
+    private fun resolveAvailableShowEpisodes(
+        station: TalkTracklistCapableStation,
+        show: TalkShowInfo
+    ): List<TalkEpisodeInfo> {
+        val availKeys = station.getAvailableTalkEpisodeKeys()
+        if (availKeys.isEmpty()) return emptyList()
+        val availLower = availKeys.map { it.lowercase(Locale.ROOT) }.toSet()
+        val availStems = availKeys.map { it.lowercase(Locale.ROOT).removeSuffix(".awc") }.toSet()
+        return show.episodes.filter { ep ->
+            val keyLower = ep.audioKey.lowercase(Locale.ROOT)
+            keyLower in availLower || keyLower.removeSuffix(".awc") in availStems
+        }
+    }
+
+    private fun findTalkShowsForGroup(
+        group: StationGroup
+    ): List<Pair<TalkTracklistCapableStation, Pair<TalkShowInfo, List<TalkEpisodeInfo>>>> {
+        if (!isTalkSupportedGroup(group)) return emptyList()
+        val results = ArrayList<Pair<TalkTracklistCapableStation, Pair<TalkShowInfo, List<TalkEpisodeInfo>>>>()
+        for (stMedia in group.stationList) {
+            val st = getRadioStation(group, stMedia.mediaId)
+            if (st is TalkTracklistCapableStation && st.supportsTalkTracklist()) {
+                val shows = TalkShowRepository.getShowsForSeriesAndStation(
+                    applicationContext,
+                    st.getTalkSeriesKeys(),
+                    st.getTalkStationKey()
+                )
+                for (show in shows) {
+                    val eps = resolveAvailableShowEpisodes(st, show)
+                    if (eps.isNotEmpty()) {
+                        results.add(st to (show to eps))
+                    }
+                }
+            }
+        }
+        return results
+    }
+
     private fun buildTracklistRootItems(): List<MediaItem> {
         val items = ArrayList<MediaItem>()
         for (group in stationGroups) {
@@ -1711,7 +2039,8 @@ open class GTRadioMusicService : MediaLibraryService() {
                     break
                 }
             }
-            if (hasTracklistStation) {
+            val hasTalkShows = hasTracklistStation || findTalkShowsForGroup(group).isNotEmpty()
+            if (hasTracklistStation || hasTalkShows) {
                 val desc = MediaMetadata.Builder()
                     .setTitle(group.mediaItem.mediaMetadata.title)
                     .setSubtitle("Tracklists")
@@ -1738,6 +2067,7 @@ open class GTRadioMusicService : MediaLibraryService() {
             if (st is TracklistCapableStation && st.supportsTracklist()) {
                 val trackCount = st.getCleanTracks().size
                 val extras = Bundle().apply {
+                    putString(TracklistContract.EXTRA_ITEM_TYPE, TracklistContract.ITEM_TYPE_STATION)
                     putString(TracklistContract.EXTRA_STATION_ID, stId)
                     putString(TracklistContract.EXTRA_STATION_NAME, st.stationName)
                     putInt(TracklistContract.EXTRA_STATION_TRACK_COUNT, trackCount)
@@ -1757,6 +2087,101 @@ open class GTRadioMusicService : MediaLibraryService() {
                         .build()
                 )
             }
+        }
+
+        val talkShows = findTalkShowsForGroup(group)
+        if (talkShows.isNotEmpty()) {
+            val divExtras = Bundle().apply {
+                putString(TracklistContract.EXTRA_ITEM_TYPE, TracklistContract.ITEM_TYPE_TALK_DIVIDER)
+            }
+            val divMeta = MediaMetadata.Builder()
+                .setTitle("Talk Radio")
+                .setIsBrowsable(false)
+                .setIsPlayable(false)
+                .setExtras(divExtras)
+                .build()
+            items.add(
+                MediaItem.Builder()
+                    .setMediaId(TracklistContract.TALK_DIVIDER_PREFIX + rawGroupId)
+                    .setMediaMetadata(divMeta)
+                    .build()
+            )
+
+            for ((station, showPair) in talkShows) {
+                val (show, eps) = showPair
+                val totalDurSec = eps.sumOf { station.getTalkEpisodeDurationSec(it.audioKey) ?: it.durationSec }
+                val extras = Bundle().apply {
+                    putString(TracklistContract.EXTRA_ITEM_TYPE, TracklistContract.ITEM_TYPE_TALK_SHOW)
+                    putString(TracklistContract.EXTRA_STATION_ID, station.mediaId)
+                    putString(TracklistContract.EXTRA_SHOW_HOST, show.host)
+                    putString(TracklistContract.EXTRA_SHOW_DESCRIPTION, show.description)
+                    putString(TracklistContract.EXTRA_STATION_LABEL, show.stationLabel)
+                    putString("series_title", group.groupName)
+                    putInt(TracklistContract.EXTRA_EPISODE_COUNT, eps.size)
+                    putInt(TracklistContract.EXTRA_TOTAL_DURATION_SEC, totalDurSec)
+                }
+                val meta = MediaMetadata.Builder()
+                    .setTitle(show.showTitle)
+                    .setSubtitle(show.host)
+                    .setDescription(show.description)
+                    .setIsBrowsable(true)
+                    .setIsPlayable(false)
+                    .setExtras(extras)
+                    .build()
+                items.add(
+                    MediaItem.Builder()
+                        .setMediaId("${TracklistContract.TALK_SHOW_PREFIX}${station.mediaId}::${show.showId}")
+                        .setMediaMetadata(meta)
+                        .build()
+                )
+            }
+        }
+        return items
+    }
+
+    private fun buildTracklistTalkShowEpisodes(payload: String): List<MediaItem> {
+        val parts = payload.split("::", limit = 2)
+        if (parts.size < 2) return emptyList()
+        val rawStationId = parts[0]
+        val showId = parts[1]
+
+        val group = getStationGroupContainingMedia(rawStationId) ?: return emptyList()
+        if (!isTalkSupportedGroup(group)) return emptyList()
+        val station = getRadioStation(group, rawStationId) as? TalkTracklistCapableStation ?: return emptyList()
+        val show = TalkShowRepository.getShowById(applicationContext, showId) ?: return emptyList()
+        val eps = resolveAvailableShowEpisodes(station, show)
+        if (eps.isEmpty()) return emptyList()
+
+        val items = ArrayList<MediaItem>(eps.size)
+        for (ep in eps) {
+            val durSec = station.getTalkEpisodeDurationSec(ep.audioKey) ?: ep.durationSec
+            val extras = Bundle().apply {
+                putString(TracklistContract.EXTRA_ITEM_TYPE, TracklistContract.ITEM_TYPE_TALK_EPISODE)
+                putBoolean(TracklistContract.EXTRA_IS_TALK_EPISODE, true)
+                putString(TracklistContract.EXTRA_STATION_ID, rawStationId)
+                putString(TracklistContract.EXTRA_SHOW_HOST, show.host)
+                putString(TracklistContract.EXTRA_EPISODE_GUESTS, ep.guests)
+                putString(TracklistContract.EXTRA_SHOW_DESCRIPTION, ep.description)
+                putString(TracklistContract.EXTRA_STATION_LABEL, show.stationLabel)
+                putString("series_title", group.groupName)
+                putInt(TracklistContract.EXTRA_EPISODE_DURATION_SEC, durSec)
+            }
+            val meta = MediaMetadata.Builder()
+                .setTitle(ep.episodeTitle)
+                .setSubtitle(show.showTitle)
+                .setArtist(show.host)
+                .setAlbumTitle(show.showTitle)
+                .setDescription(ep.description)
+                .setIsPlayable(true)
+                .setIsBrowsable(false)
+                .setExtras(extras)
+                .build()
+            items.add(
+                MediaItem.Builder()
+                    .setMediaId("${TracklistContract.TALK_EPISODE_PREFIX}$rawStationId::${show.showId}::${ep.audioKey}")
+                    .setMediaMetadata(meta)
+                    .build()
+            )
         }
         return items
     }
@@ -2022,6 +2447,7 @@ open class GTRadioMusicService : MediaLibraryService() {
         serviceScope.cancel()
         if (playbackMode == PlaybackMode.TRACKLIST) {
             activeTracklistStation?.stopCleanTrackPlayback()
+            clearTalkPlaybackState()
             radioPlayer.stopCleanQueue()
             radioPlayer.isTracklistMode = false
         }

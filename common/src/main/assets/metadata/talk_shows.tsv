@@ -1,0 +1,73 @@
+# SHOW|seriesKey|stationKey|showId|showTitle|host|stationLabel|description
+# EPISODE|showId|order|audioKey|episodeTitle|guests|durationSec|description
+SHOW|gen2|tk|gen2_area_53|Area 53|Marvin Trill|WCTR|Late-night paranormal and conspiracy call-in broadcast from the desert, dissecting alien abductions, government cover-ups, and strange lights in the sky.
+EPISODE|gen2_area_53|1|10,9,11|Episode #1||169|Marvin broadcasts from his desert trailer, taking calls about UFO sightings and secret military bases.
+EPISODE|gen2_area_53|2|13,12,14|Episode #2||179|Paranoid callers describe abductions and government plots while Marvin spirals deeper into conspiracy theories.
+EPISODE|gen2_area_53|3|16,15,17|Episode #3||191|Late-night desert callers debate Area 69, mind control, and bizarre unexplained phenomena across Bone County.
+SHOW|gen2|tk|gen2_entertaining_america|Entertaining America|Billy Dexter / Lazlow Jones|WCTR|Pop-culture and Vinewood interview show covering movie-star egos, reality TV, and out-of-control celebrity guests.
+EPISODE|gen2_entertaining_america|0|28,27,29|Teaser|Host: Lazlow Jones|34|Lazlow introduces his takeover of WCTR's flagship pop-culture and celebrity interview program.
+EPISODE|gen2_entertaining_america|1|19,18,20|Episode #1|Host: Billy Dexter • Guest: Jack Howitzer|369|Original host Billy Dexter interviews action-movie maniac Jack Howitzer with disastrous on-air consequences.
+EPISODE|gen2_entertaining_america|2|22,21,23|Episode #2|Host: Lazlow Jones • Guests: OG Loc & Cris Formage|294|New host Lazlow interviews clueless pop-culture guests including OG Loc and Cris Formage of the Epsilon Program.
+EPISODE|gen2_entertaining_america|3|25,24,26|Episode #3|Host: Lazlow Jones|413|Lazlow endures more Vinewood narcissism, celebrity tantrums, and hostile callers questioning his relevance.
+SHOW|gen2|tk|gen2_gardening_maurice|Gardening with Maurice|Maurice|WCTR|A flamboyant call-in horticulture show where Maurice dishes out bizarre lawn tips while spiraling into chaotic theatrical tangents.
+EPISODE|gen2_gardening_maurice|0|46,45,47|Teaser #1||70|Short studio preview introducing Maurice's eccentric take on San Andreas landscaping.
+EPISODE|gen2_gardening_maurice|1|49,48,50|Teaser #2||93|Maurice hints at upcoming lawn-care wisdom and dramatic studio gossip.
+EPISODE|gen2_gardening_maurice|2|52,51,53|Episode #1||253|Maurice answers backyard questions on stubborn weeds, shrubs, and soil while oversharing about his personal life.
+EPISODE|gen2_gardening_maurice|3|55,54,56|Episode #2||363|Callers seek help for dying gardens as Maurice pivots from compost tips into theatrical meltdowns.
+SHOW|gen2|tk|gen2_i_say_you_say|I Say, You Say|Peyton & Mary Phillips|WCTR|Political shouting match hosted by a bitterly mismatched conservative-and-liberal married couple who turn every policy debate into a domestic brawl.
+EPISODE|gen2_i_say_you_say|1|31,30,32|Episode #1||346|Peyton and Mary turn a debate on American politics and culture into venomous personal insults.
+EPISODE|gen2_i_say_you_say|2|34,33,35|Episode #2||284|The feuding couple takes listener calls while tearing apart each other's politics and marriage on air.
+SHOW|gen2|tk|gen2_lonely_hearts|Lonely Hearts|Christy MacIntyre & Fernando Martinez|WCTR|Late-night relationship advice for the lovelorn of San Andreas—until a smooth-talking romance guru barges into the studio.
+EPISODE|gen2_lonely_hearts|1|37,36,38|Episode #1|Host: Christy MacIntyre|231|Christy offers heartfelt, slightly awkward romantic advice to lonely San Andreas callers.
+EPISODE|gen2_lonely_hearts|2|40,39,41|Episode #2|Host: Christy MacIntyre|191|Callers confess bizarre dating disasters while Christy struggles to keep the advice line constructive.
+EPISODE|gen2_lonely_hearts|3|43,42,44|Episode #3|Host: Christy MacIntyre & Fernando Martinez|330|Fernando Martinez crashes the studio and hijacks the broadcast with over-the-top romantic machismo.
+SHOW|gen2|tk|gen2_tight_end_zone|The Tight End Zone|Derrick Thackery|WCTR|High-volume sports talk where an unhinged former athlete rants about winning, toughness, and callers who dare disagree.
+EPISODE|gen2_tight_end_zone|1|91,90,92|Episode #1||368|Derrick bellows about sports greatness, discipline, and why modern athletes have gone soft.
+EPISODE|gen2_tight_end_zone|2|94,93,95|Episode #2||255|Derrick berates timid callers and delivers manic locker-room pep talks about dominating life.
+SHOW|gen2|tk|gen2_wild_traveler|The Wild Traveler|James Pedeaston|WCTR|Globetrotting travel guide hosted by a deeply questionable world traveler recounting unsettling adventures across Asia and beyond.
+EPISODE|gen2_wild_traveler|1|97,96,98|Episode #1||337|James shares pretentious overseas travel anecdotes that quickly raise serious red flags for listeners.
+EPISODE|gen2_wild_traveler|2|100,99,101|Episode #2||364|James dodges international legal troubles while recounting more bizarre misadventures abroad.
+SHOW|gen3_rpf3|radio_wktt|rpf3_just_or_unjust|Just or Unjust|Judge Grady|WKTT Talk Radio|Unhinged courtroom radio where a bitter, heavily armed judge settles petty disputes with absurd punishments.
+EPISODE|rpf3_just_or_unjust|1|1_UNJUST_1|Part 1||547|Judge Grady hears ridiculous Liberty City grievances and hands down wildly disproportionate studio verdicts.
+EPISODE|rpf3_just_or_unjust|2|4_UNJUST_2|Part 2||518|Judge Grady escalates his courtroom tirades, humiliating litigants and firing off deranged rulings on air.
+SHOW|gen3_rpf3|radio_wktt|rpf3_fizz|Fizz!|Jane Labrador, Marcel LeMuir & Jeffron James|WKTT Talk Radio|Vapid celebrity gossip roundtable dissecting Liberty City's richest and most shameless tabloid scandals.
+EPISODE|rpf3_fizz|1|2_FIZZ_1|Part 1||429|The Fizz! panel gushes over celebrity excesses, fashion disasters, and scandalous nightlife rumors.
+EPISODE|rpf3_fizz|2|5_FIZZ_2|Part 2||373|Shallow backstabbing and obsessive tabloid chatter spiral as the hosts dissect A-list meltdowns.
+SHOW|gen3_rpf3|radio_wktt|rpf3_richard_bastion|The Richard Bastion Show|Richard Bastion|WKTT Talk Radio|Bombastic patriotic call-in show railing against liberals, immigrants, and anyone questioning Liberty City values.
+EPISODE|rpf3_richard_bastion|1|3_CONSERVATIVE_1|Part 1||414|Richard Bastion launches blistering patriotic monologues and shuts down callers who challenge his worldview.
+EPISODE|rpf3_richard_bastion|2|6_CONSERVATIVE_3|Part 2||680|Richard fields angry callers and doubles down on paranoid super-patriot rants and culture-war hysteria.
+SHOW|gen3_rpf3|radio_plr|rpf3_pacemaker|Pacemaker|Ryan McFallon|Public Liberty Radio|Progressive healthcare debate panel pitting alternative healers, insurance reps, and cynical doctors against each other.
+EPISODE|rpf3_pacemaker|1|PACEMAKER|Full Episode||1023|Ryan McFallon moderates a chaotic healthcare roundtable as medical panelists trade ideological barbs.
+SHOW|gen3_rpf3|radio_plr|rpf3_intelligent_agenda|Intelligent Agenda|Mike Riley|Public Liberty Radio|High-brow left-leaning political forum that quickly spirals into pretentious academic arguments.
+EPISODE|rpf3_intelligent_agenda|1|INTELLAGENDA|Full Episode||941|Mike Riley hosts smug pundits debating foreign policy, culture, and politics until tempers flare.
+SHOW|gen3_rpf3|radio_plr|rpf3_the_seance|The Séance|Beatrix Fontaine|Public Liberty Radio|New-age psychic call-in where a shady spiritual advisor charges callers top dollar for vague, manipulative readings.
+EPISODE|rpf3_the_seance|1|THE_SEANCE|Full Episode||1078|Beatrix channels questionable spirits and fleeces gullible Liberty City callers with theatrical mysticism.
+SHOW|gen3_rpf3|radio_lazlow|rpf3_integrity_base|Integrity 2.0|Lazlow|Integrity 2.0|Street-level roving talk radio following a washed-up host interviewing bizarre strangers across Liberty City.
+EPISODE|rpf3_integrity_base|1|INTEGRITY_01|Part 1||496|Lazlow hits the sidewalks of Liberty City trying to reinvent his career through chaotic street interviews.
+EPISODE|rpf3_integrity_base|2|INTEGRITY_02|Part 2||445|Eccentric locals and impatient passersby derail Lazlow's attempts to sound relevant on live radio.
+EPISODE|rpf3_integrity_base|3|INTEGRITY_03|Part 3||394|Awkward street encounters turn hostile as Liberty City pedestrians relentlessly mock Lazlow.
+EPISODE|rpf3_integrity_base|4|INTEGRITY_04|Part 4||153|Lazlow wraps up his roving broadcast with bitter rants about modern radio and ungrateful listeners.
+SHOW|gen3_eflc|radio_wktt|eflc_martin_serious|The Martin Serious Show|Martin Serious|WKTT Talk Radio|Raunchy morning-zoo shock-jock comedy filled with crude stunts, studio bickering, and juvenile pranks.
+EPISODE|eflc_martin_serious|1|7_MARTINSERIOUSSHOW|Full Episode||871|Martin Serious and his chaotic crew run offensive shock-jock skits, pranks, and crude studio banter.
+SHOW|gen3_eflc|radio_wktt|eflc_conspire|Conspire|John Smith|WKTT Talk Radio|Paranoid conspiracy broadcast linking everyday Liberty City life to shadowy global cabals and secret societies.
+EPISODE|eflc_conspire|1|8_MONO_CONSPIRE_PART_1|Part 1||483|John Smith warns listeners about surveillance, rigged markets, and sinister hidden elites.
+EPISODE|eflc_conspire|2|9_MONO_CONSPIRE_PART_2|Part 2||708|Frantic callers feed into John Smith's escalating web of government cover-ups and secret symbols.
+SHOW|gen3_eflc|radio_lazlow|eflc_integrity|Integrity 2.0|Lazlow & Jorge|Integrity 2.0|Street-level roving talk radio as Lazlow drags his silent intern Jorge through Liberty City looking for edgy interviews.
+EPISODE|eflc_integrity|1|INTEGRITY_MONO_5|Part 1||598|Lazlow drags Jorge onto Liberty City streets in search of edgy nightlife interviews and validation.
+EPISODE|eflc_integrity|2|INTEGRITY_MONO_6|Part 2||515|Lazlow berates Jorge and clashes with aggressive passersby during chaotic roving interviews.
+EPISODE|eflc_integrity|3|INTEGRITY_MONO_7|Part 3||155|A short street-side meltdown as Lazlow loses his temper over his crumbling broadcasting career.
+EPISODE|eflc_integrity|4|INTEGRITY_MONO_8|Part 4||426|Lazlow's final walkabout devolves into frantic self-pity and street confrontation.
+SHOW|gen3_rpf7|radio_05_talk_01|rpf7_chakra_attack|Chakra Attack|Dr. Ray DeAngelo Harris & Cheryl|West Coast Talk Radio|Loud, contradictory holistic-wellness show blending spiritual chanting, anger outbursts, and bizarre health advice.
+EPISODE|rpf7_chakra_attack|1|mono_chakra_attack_part_1.awc|Part 1||1818|Dr. Ray preaches inner peace and coconut water before flying into furious rants at callers and his producer Cheryl.
+EPISODE|rpf7_chakra_attack|2|mono_dchakra_attack_part_2.awc|Part 2||1327|Dr. Ray's holistic counseling escalates into manic shouting, bizarre tangents, and chaotic studio meltdowns.
+SHOW|gen3_rpf7|radio_05_talk_01|rpf7_chattersphere|Chattersphere|Lazlow & Michele Makes|West Coast Talk Radio|Vinewood call-in culture show where Lazlow clashes constantly with his younger, trend-obsessed co-host.
+EPISODE|rpf7_chattersphere|1|mono_chattersphere.awc|Full Episode||1330|Lazlow and Michele bicker over fame, social media, and Vinewood culture while fielding ruthless callers.
+SHOW|gen3_rpf7|radio_05_talk_01|rpf7_fernando_show|The Fernando Show|Fernando Martinez & Jo|West Coast Talk Radio|Over-the-top romantic commentary and current affairs from San Andreas's self-proclaimed love expert.
+EPISODE|rpf7_fernando_show|1|mono_fernando_show_1.awc|Full Episode||1070|Fernando dishes out shameless romance advice and interviews Sue Murry while tormenting his exhausted producer Jo.
+SHOW|gen3_rpf7|radio_11_talk_02|rpf7_bcr_community_hour|Blaine County Radio Community Hour|Ronald "Nervous Ron" Jakowski|Blaine County Radio|Paranoid desert-bunker broadcast exposing lizard people, Big Pharma, and government mind control.
+EPISODE|rpf7_bcr_community_hour|1|mono_bcr_community_hour.awc|Full Episode||1196|Nervous Ron warns Blaine County residents about government surveillance, poisoned water, and sinister elites.
+SHOW|gen3_rpf7|radio_11_talk_02|rpf7_beyond_insemination|Beyond Insemination|Duane Earl|Blaine County Radio|Backwoods agricultural and lifestyle call-in show mixing farm tips with deeply awkward personal confessions.
+EPISODE|rpf7_beyond_insemination|1|mono_beyond_insemination.awc|Part 1||871|Duane Earl fields rural farming and family calls while oversharing about his deeply dysfunctional homestead.
+EPISODE|rpf7_beyond_insemination|2|mono_zbeyond_insemination_part_2.awc|Part 2||918|Duane dishes out more questionable ranch advice and awkward personal revelations to Blaine County callers.
+SHOW|gen3_rpf7|radio_11_talk_02|rpf7_bless_your_heart|Bless Your Heart|Bobby June|Blaine County Radio|Homespun country cooking and small-town politics served with aggressive Southern hospitality.
+EPISODE|rpf7_bless_your_heart|1|mono_bless_your_heart.awc|Full Episode||1748|Bobby June blends traditional country recipes with sharp-tongued gossip and chaotic interviews with local politicians.

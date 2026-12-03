@@ -32,8 +32,12 @@ import androidx.media3.common.MediaMetadata
 import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.sc.gtradio.common.DynamicThemeManager
 import com.sc.gtradio.databinding.ActivityTracklistBinding
 import com.sc.gtradio.databinding.ItemTracklistRowBinding
+import com.sc.gtradio.databinding.ItemTracklistTalkDividerBinding
+import com.sc.gtradio.databinding.ItemTracklistTalkEpisodeBinding
+import com.sc.gtradio.databinding.ItemTracklistTalkShowBinding
 import com.sc.gtradio.media.*
 import com.sc.gtradio.media.artwork.AlbumArtDownloader
 import com.sc.gtradio.media.core.TracklistContract
@@ -57,7 +61,8 @@ class TracklistActivity : AppCompatActivity() {
     enum class NavLevel {
         SERIES,
         STATIONS,
-        SONGS
+        SONGS,
+        EPISODES
     }
 
     private lateinit var binding: ActivityTracklistBinding
@@ -105,6 +110,7 @@ class TracklistActivity : AppCompatActivity() {
                     NavLevel.SERIES -> getString(R.string.tracklist_empty_series)
                     NavLevel.STATIONS -> getString(R.string.tracklist_empty_stations)
                     NavLevel.SONGS -> getString(R.string.tracklist_empty_songs)
+                    NavLevel.EPISODES -> "No talk episodes found for this show."
                 }
                 binding.emptyView.text = emptyText
                 binding.emptyView.visibility = View.VISIBLE
@@ -120,6 +126,7 @@ class TracklistActivity : AppCompatActivity() {
                 NavLevel.SERIES -> getString(R.string.tracklist_empty_series)
                 NavLevel.STATIONS -> getString(R.string.tracklist_empty_stations)
                 NavLevel.SONGS -> getString(R.string.tracklist_empty_songs)
+                NavLevel.EPISODES -> "No talk episodes found for this show."
             }
             binding.emptyView.text = emptyText
             binding.emptyView.visibility = View.VISIBLE
@@ -150,7 +157,7 @@ class TracklistActivity : AppCompatActivity() {
         if (newMediaId != lastActiveSongMediaId) {
             val oldId = lastActiveSongMediaId
             lastActiveSongMediaId = newMediaId
-            if (currentLevel == NavLevel.SONGS) {
+            if (currentLevel == NavLevel.SONGS || currentLevel == NavLevel.EPISODES) {
                 if (!oldId.isNullOrBlank()) {
                     val oldIdx = currentItems.indexOfFirst { it.mediaId == oldId }
                     if (oldIdx >= 0) adapter.notifyItemChanged(oldIdx)
@@ -461,7 +468,8 @@ class TracklistActivity : AppCompatActivity() {
         if (currentPlaybackState.isPlaying) {
             tickerJob = lifecycleScope.launch {
                 while (isActive && isActivityResumed && currentPlaybackState.isPlaying) {
-                    updateDurationAndPosition()
+                    updateTransportRowMode(currentPlaybackState)
+            updateDurationAndPosition()
                     delay(500L)
                 }
             }
@@ -502,6 +510,13 @@ class TracklistActivity : AppCompatActivity() {
                 applyActionBarTitle(name ?: currentGroupName ?: getString(R.string.title_activity_tracklist))
                 currentSubscribedId = TracklistContract.STATION_PREFIX + (id ?: "")
             }
+            NavLevel.EPISODES -> {
+                currentLevel = NavLevel.EPISODES
+                currentStationId = id?.substringBefore("::")
+                currentStationName = name
+                applyActionBarTitle(name ?: currentGroupName ?: getString(R.string.title_activity_tracklist))
+                currentSubscribedId = TracklistContract.TALK_SHOW_PREFIX + (id ?: "")
+            }
         }
 
         currentItems.clear()
@@ -520,7 +535,7 @@ class TracklistActivity : AppCompatActivity() {
             return true
         }
         return when (currentLevel) {
-            NavLevel.SONGS -> {
+            NavLevel.SONGS, NavLevel.EPISODES -> {
                 navigateTo(NavLevel.STATIONS, currentGroupId, currentGroupName)
                 true
             }
@@ -611,7 +626,7 @@ class TracklistActivity : AppCompatActivity() {
             val curMediaId = currentNowPlaying.mediaId
             if (!curMediaId.isNullOrBlank()) {
                 musicServiceConnection.transportControls.play()
-            } else if (currentLevel == NavLevel.SONGS && currentItems.isNotEmpty()) {
+            } else if ((currentLevel == NavLevel.SONGS || currentLevel == NavLevel.EPISODES) && currentItems.isNotEmpty()) {
                 currentItems.firstOrNull()?.mediaId?.let { firstId ->
                     musicServiceConnection.transportControls.playFromMediaId(firstId, null)
                 }
@@ -637,31 +652,63 @@ class TracklistActivity : AppCompatActivity() {
         fs.fullscreenPlayPauseButton.setOnClickListener { triggerPlayPause() }
 
         binding.prevButton.setOnClickListener {
-            musicServiceConnection.transportControls.skipToPrevious()
+            if (isCurrentMediaTalkEpisode()) {
+                musicServiceConnection.transportControls.sendCustomAction(TracklistContract.ACTION_SEEK_BACK_15, null)
+            } else {
+                musicServiceConnection.transportControls.skipToPrevious()
+            }
         }
         fs.fullscreenPrevButton.setOnClickListener {
-            musicServiceConnection.transportControls.skipToPrevious()
+            if (isCurrentMediaTalkEpisode()) {
+                musicServiceConnection.transportControls.sendCustomAction(TracklistContract.ACTION_SEEK_BACK_15, null)
+            } else {
+                musicServiceConnection.transportControls.skipToPrevious()
+            }
         }
 
         binding.nextButton.setOnClickListener {
-            musicServiceConnection.transportControls.skipToNext()
+            if (isCurrentMediaTalkEpisode()) {
+                musicServiceConnection.transportControls.sendCustomAction(TracklistContract.ACTION_SEEK_FORWARD_15, null)
+            } else {
+                musicServiceConnection.transportControls.skipToNext()
+            }
         }
         fs.fullscreenNextButton.setOnClickListener {
-            musicServiceConnection.transportControls.skipToNext()
+            if (isCurrentMediaTalkEpisode()) {
+                musicServiceConnection.transportControls.sendCustomAction(TracklistContract.ACTION_SEEK_FORWARD_15, null)
+            } else {
+                musicServiceConnection.transportControls.skipToNext()
+            }
         }
 
         binding.shuffleButton.setOnClickListener {
-            musicServiceConnection.transportControls.sendCustomAction(TracklistContract.ACTION_TOGGLE_SHUFFLE, null)
+            if (isCurrentMediaTalkEpisode()) {
+                musicServiceConnection.transportControls.skipToPrevious()
+            } else {
+                musicServiceConnection.transportControls.sendCustomAction(TracklistContract.ACTION_TOGGLE_SHUFFLE, null)
+            }
         }
         fs.fullscreenShuffleButton.setOnClickListener {
-            musicServiceConnection.transportControls.sendCustomAction(TracklistContract.ACTION_TOGGLE_SHUFFLE, null)
+            if (isCurrentMediaTalkEpisode()) {
+                musicServiceConnection.transportControls.skipToPrevious()
+            } else {
+                musicServiceConnection.transportControls.sendCustomAction(TracklistContract.ACTION_TOGGLE_SHUFFLE, null)
+            }
         }
 
         binding.repeatButton.setOnClickListener {
-            musicServiceConnection.transportControls.sendCustomAction(TracklistContract.ACTION_CYCLE_REPEAT, null)
+            if (isCurrentMediaTalkEpisode()) {
+                musicServiceConnection.transportControls.skipToNext()
+            } else {
+                musicServiceConnection.transportControls.sendCustomAction(TracklistContract.ACTION_CYCLE_REPEAT, null)
+            }
         }
         fs.fullscreenRepeatButton.setOnClickListener {
-            musicServiceConnection.transportControls.sendCustomAction(TracklistContract.ACTION_CYCLE_REPEAT, null)
+            if (isCurrentMediaTalkEpisode()) {
+                musicServiceConnection.transportControls.skipToNext()
+            } else {
+                musicServiceConnection.transportControls.sendCustomAction(TracklistContract.ACTION_CYCLE_REPEAT, null)
+            }
         }
 
         val sharedSeekListener = object : SeekBar.OnSeekBarChangeListener {
@@ -791,10 +838,14 @@ class TracklistActivity : AppCompatActivity() {
                 fs.fullscreenTrackSubtitle.text = fsSub
                 fs.fullscreenTrackSubtitle.visibility = if (fsSub.isBlank()) View.GONE else View.VISIBLE
 
+                val isTalkEpisode = isCurrentMediaTalkEpisode()
+                fs.fullscreenModeSubtitle.text = if (isTalkEpisode) "TALK RADIO" else "TRACKLIST"
+
                 val bmp = metadata.iconBitmap
                 val albumArtEnabled = PreferenceManager.getDefaultSharedPreferences(this)
                     .getBoolean("download_album_art_enabled", true)
-                val isRealSquareCover = bmp != null &&
+                val isRealSquareCover = !isTalkEpisode &&
+                    bmp != null &&
                     albumArtEnabled &&
                     kotlin.math.abs(bmp.width - bmp.height) <= (minOf(bmp.width, bmp.height) * 0.15f)
                 val density = resources.displayMetrics.density
@@ -829,6 +880,7 @@ class TracklistActivity : AppCompatActivity() {
                 }
             }
 
+            updateTransportRowMode(currentPlaybackState)
             updateDurationAndPosition()
         } else {
             if (lastBoundMediaId != null) {
@@ -863,21 +915,86 @@ class TracklistActivity : AppCompatActivity() {
         }
     }
 
-    private fun updatePlaybackState(state: GTRadioPlaybackState) {
-        val fs = binding.fullscreenPlayer
-        if (state.isPlaying) {
-            binding.playPauseButton.setImageResource(R.drawable.pause_24px)
-            fs.fullscreenPlayPauseButton.setImageResource(R.drawable.pause_24px)
-            startTicker()
-        } else {
-            binding.playPauseButton.setImageResource(R.drawable.play_arrow_24px)
-            fs.fullscreenPlayPauseButton.setImageResource(R.drawable.play_arrow_24px)
-            stopTicker()
-        }
-        fs.fullscreenVisualizer.setPlaybackActive(isFullscreenPlayerOpen && state.isPlaying)
+    private fun isCurrentMediaTalkEpisode(): Boolean {
+        return currentNowPlaying.extras?.getBoolean(TracklistContract.EXTRA_IS_TALK_EPISODE, false) == true ||
+            currentPlaybackState.extras?.getBoolean(TracklistContract.EXTRA_IS_TALK_EPISODE, false) == true ||
+            currentNowPlaying.mediaId?.startsWith(TracklistContract.TALK_EPISODE_PREFIX) == true
+    }
 
+    private fun updateTransportRowMode(state: GTRadioPlaybackState) {
+        val fs = binding.fullscreenPlayer
         val activeAccent = skinTokens?.accentColor ?: ContextCompat.getColor(this, R.color.yellow_500)
         val inactiveControl = skinTokens?.textSecondary ?: Color.GRAY
+        val primaryControl = skinTokens?.iconTint
+            ?: if ((resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES) {
+                Color.parseColor("#E5E7EB")
+            } else {
+                Color.parseColor("#1F2937")
+            }
+
+        if (isCurrentMediaTalkEpisode()) {
+            // Talk Radio 5-button row: [Prev | -15s | Play/Pause | +15s | Next]
+            binding.shuffleButton.setImageResource(R.drawable.skip_previous_24px)
+            binding.shuffleButton.contentDescription = "Previous Episode"
+            binding.shuffleButton.setColorFilter(primaryControl)
+            binding.shuffleButton.alpha = 1.0f
+            fs.fullscreenShuffleButton.setImageResource(R.drawable.skip_previous_24px)
+            fs.fullscreenShuffleButton.contentDescription = "Previous Episode"
+            fs.fullscreenShuffleButton.setColorFilter(primaryControl)
+            fs.fullscreenShuffleButton.alpha = 1.0f
+
+            binding.prevButton.setImageResource(R.drawable.replay_15_24px)
+            binding.prevButton.contentDescription = "Rewind 15 seconds"
+            binding.prevButton.setColorFilter(primaryControl)
+            binding.prevButton.alpha = 1.0f
+            fs.fullscreenPrevButton.setImageResource(R.drawable.replay_15_24px)
+            fs.fullscreenPrevButton.contentDescription = "Rewind 15 seconds"
+            fs.fullscreenPrevButton.setColorFilter(primaryControl)
+            fs.fullscreenPrevButton.alpha = 1.0f
+
+            binding.nextButton.setImageResource(R.drawable.forward_15_24px)
+            binding.nextButton.contentDescription = "Forward 15 seconds"
+            binding.nextButton.setColorFilter(primaryControl)
+            binding.nextButton.alpha = 1.0f
+            fs.fullscreenNextButton.setImageResource(R.drawable.forward_15_24px)
+            fs.fullscreenNextButton.contentDescription = "Forward 15 seconds"
+            fs.fullscreenNextButton.setColorFilter(primaryControl)
+            fs.fullscreenNextButton.alpha = 1.0f
+
+            binding.repeatButton.setImageResource(R.drawable.skip_next_24px)
+            binding.repeatButton.contentDescription = "Next Episode"
+            binding.repeatButton.setColorFilter(primaryControl)
+            binding.repeatButton.alpha = if (state.isSkipToNextEnabled) 1.0f else 0.45f
+            fs.fullscreenRepeatButton.setImageResource(R.drawable.skip_next_24px)
+            fs.fullscreenRepeatButton.contentDescription = "Next Episode"
+            fs.fullscreenRepeatButton.setColorFilter(primaryControl)
+            fs.fullscreenRepeatButton.alpha = if (state.isSkipToNextEnabled) 1.0f else 0.45f
+            return
+        }
+
+        // Music Tracklist 5-button row: [Shuffle | Prev | Play/Pause | Next | Repeat]
+        binding.prevButton.setImageResource(R.drawable.skip_previous_24px)
+        binding.prevButton.contentDescription = "Previous"
+        binding.prevButton.setColorFilter(primaryControl)
+        binding.prevButton.alpha = 1.0f
+        fs.fullscreenPrevButton.setImageResource(R.drawable.skip_previous_24px)
+        fs.fullscreenPrevButton.contentDescription = "Previous"
+        fs.fullscreenPrevButton.setColorFilter(primaryControl)
+        fs.fullscreenPrevButton.alpha = 1.0f
+
+        binding.nextButton.setImageResource(R.drawable.skip_next_24px)
+        binding.nextButton.contentDescription = "Next"
+        binding.nextButton.setColorFilter(primaryControl)
+        binding.nextButton.alpha = 1.0f
+        fs.fullscreenNextButton.setImageResource(R.drawable.skip_next_24px)
+        fs.fullscreenNextButton.contentDescription = "Next"
+        fs.fullscreenNextButton.setColorFilter(primaryControl)
+        fs.fullscreenNextButton.alpha = 1.0f
+
+        binding.shuffleButton.setImageResource(R.drawable.shuffle_24px)
+        binding.shuffleButton.contentDescription = "Shuffle"
+        fs.fullscreenShuffleButton.setImageResource(R.drawable.shuffle_24px)
+        fs.fullscreenShuffleButton.contentDescription = "Shuffle"
         val shuffleOn = state.extras?.getBoolean(TracklistContract.EXTRA_SHUFFLE_ENABLED, false) ?: false
         if (shuffleOn) {
             binding.shuffleButton.setColorFilter(activeAccent)
@@ -891,6 +1008,8 @@ class TracklistActivity : AppCompatActivity() {
             fs.fullscreenShuffleButton.alpha = 0.5f
         }
 
+        binding.repeatButton.contentDescription = "Repeat"
+        fs.fullscreenRepeatButton.contentDescription = "Repeat"
         val repeatMode = state.extras?.getInt(TracklistContract.EXTRA_REPEAT_MODE, TracklistContract.REPEAT_MODE_NONE)
             ?: TracklistContract.REPEAT_MODE_NONE
         when (repeatMode) {
@@ -919,7 +1038,22 @@ class TracklistActivity : AppCompatActivity() {
                 fs.fullscreenRepeatButton.alpha = 0.5f
             }
         }
+    }
 
+    private fun updatePlaybackState(state: GTRadioPlaybackState) {
+        val fs = binding.fullscreenPlayer
+        if (state.isPlaying) {
+            binding.playPauseButton.setImageResource(R.drawable.pause_24px)
+            fs.fullscreenPlayPauseButton.setImageResource(R.drawable.pause_24px)
+            startTicker()
+        } else {
+            binding.playPauseButton.setImageResource(R.drawable.play_arrow_24px)
+            fs.fullscreenPlayPauseButton.setImageResource(R.drawable.play_arrow_24px)
+            stopTicker()
+        }
+        fs.fullscreenVisualizer.setPlaybackActive(isFullscreenPlayerOpen && state.isPlaying)
+
+        updateTransportRowMode(state)
         updateDurationAndPosition()
     }
 
@@ -930,60 +1064,171 @@ class TracklistActivity : AppCompatActivity() {
         return String.format(Locale.ROOT, "%d:%02d", min, sec)
     }
 
-    private inner class TracklistAdapter : RecyclerView.Adapter<TracklistViewHolder>() {
+    private inner class TracklistAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): TracklistViewHolder {
-            val itemBinding = ItemTracklistRowBinding.inflate(LayoutInflater.from(parent.context), parent, false)
-            return TracklistViewHolder(itemBinding)
+        override fun getItemViewType(position: Int): Int {
+            val itemType = currentItems[position].mediaMetadata.extras?.getString(TracklistContract.EXTRA_ITEM_TYPE)
+            return when (itemType) {
+                TracklistContract.ITEM_TYPE_TALK_DIVIDER -> VIEW_TYPE_TALK_DIVIDER
+                TracklistContract.ITEM_TYPE_TALK_SHOW -> VIEW_TYPE_TALK_SHOW
+                TracklistContract.ITEM_TYPE_TALK_EPISODE -> VIEW_TYPE_TALK_EPISODE
+                else -> VIEW_TYPE_DEFAULT
+            }
         }
 
-        override fun onBindViewHolder(holder: TracklistViewHolder, position: Int) {
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+            val inflater = LayoutInflater.from(parent.context)
+            return when (viewType) {
+                VIEW_TYPE_TALK_DIVIDER -> TalkDividerViewHolder(
+                    ItemTracklistTalkDividerBinding.inflate(inflater, parent, false)
+                )
+                VIEW_TYPE_TALK_SHOW -> TalkShowViewHolder(
+                    ItemTracklistTalkShowBinding.inflate(inflater, parent, false)
+                )
+                VIEW_TYPE_TALK_EPISODE -> TalkEpisodeViewHolder(
+                    ItemTracklistTalkEpisodeBinding.inflate(inflater, parent, false)
+                )
+                else -> TracklistViewHolder(
+                    ItemTracklistRowBinding.inflate(inflater, parent, false)
+                )
+            }
+        }
+
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
             val item = currentItems[position]
             val meta = item.mediaMetadata
-
-            holder.binding.rowTitle.text = meta.title
-            holder.binding.rowSubtitle.text = meta.subtitle ?: ""
-
             val tokens = skinTokens
-            if (tokens != null) {
-                val density = resources.displayMetrics.density
-                holder.binding.cardView.setCardBackgroundColor(tokens.cardSurface)
-                holder.binding.cardView.radius = tokens.cardCornerRadiusDp * density
-                holder.binding.rowTitle.setTextColor(tokens.textPrimary)
-                holder.binding.rowSubtitle.setTextColor(tokens.textSecondary)
-                ImageViewCompat.setImageTintList(holder.binding.rowPlayingIndicator, ColorStateList.valueOf(tokens.accentColor))
-            }
 
-            when (currentLevel) {
-                NavLevel.SERIES -> {
-                    holder.binding.rowIcon.setImageResource(R.drawable.outline_radio_24)
-                    holder.binding.rowPlayingIndicator.visibility = View.GONE
+            when (holder) {
+                is TalkDividerViewHolder -> {
+                    val accent = tokens?.accentColor ?: ContextCompat.getColor(this@TracklistActivity, R.color.yellow_500)
+                    val dividerColor = tokens?.dividerColor ?: Color.parseColor("#33888888")
+                    holder.binding.talkDividerLabel.text = meta.title ?: "TALK RADIO"
+                    holder.binding.talkDividerLabel.setTextColor(accent)
+                    holder.binding.talkDividerLineLeft.setBackgroundColor(dividerColor)
+                    holder.binding.talkDividerLineRight.setBackgroundColor(dividerColor)
+                }
+
+                is TalkShowViewHolder -> {
+                    val extras = meta.extras
+                    val host = extras?.getString(TracklistContract.EXTRA_SHOW_HOST) ?: ""
+                    val epCount = extras?.getInt(TracklistContract.EXTRA_EPISODE_COUNT, 0) ?: 0
+                    val epWord = if (epCount == 1) "Episode" else "Episodes"
+                    val totalSec = extras?.getInt(TracklistContract.EXTRA_TOTAL_DURATION_SEC, 0) ?: 0
+                    val stationLabel = extras?.getString(TracklistContract.EXTRA_STATION_LABEL) ?: ""
+                    val seriesTitle = extras?.getString("series_title") ?: currentGroupName ?: ""
+                    val showDesc = extras?.getString(TracklistContract.EXTRA_SHOW_DESCRIPTION) ?: ""
+
+                    holder.binding.rowShowTitle.text = meta.title
+                    holder.binding.rowShowMeta.text = if (host.isNotBlank()) {
+                        "Host: $host • $epCount $epWord • ${formatDurationMs(totalSec * 1000L)}"
+                    } else {
+                        "$epCount $epWord • ${formatDurationMs(totalSec * 1000L)}"
+                    }
+                    holder.binding.rowShowDescription.text = showDesc
+                    holder.binding.rowShowDescription.visibility = if (showDesc.isBlank()) View.GONE else View.VISIBLE
+
                     if (tokens != null) {
+                        val density = resources.displayMetrics.density
+                        holder.binding.cardView.setCardBackgroundColor(tokens.cardSurface)
+                        holder.binding.cardView.radius = tokens.cardCornerRadiusDp * density
                         holder.binding.cardView.strokeWidth = tokens.cardStrokeWidthDp.dpToPx()
                         holder.binding.cardView.strokeColor = tokens.cardStroke
+                        holder.binding.rowShowTitle.setTextColor(tokens.textPrimary)
+                        holder.binding.rowShowMeta.setTextColor(tokens.accentColor)
+                        holder.binding.rowShowDescription.setTextColor(tokens.textSecondary)
                     } else {
                         holder.binding.cardView.strokeWidth = 0
                     }
-                }
-                NavLevel.STATIONS -> {
-                    holder.binding.rowIcon.setImageResource(R.drawable.outline_radio_24)
-                    holder.binding.rowPlayingIndicator.visibility = View.GONE
-                    if (tokens != null) {
-                        holder.binding.cardView.strokeWidth = tokens.cardStrokeWidthDp.dpToPx()
-                        holder.binding.cardView.strokeColor = tokens.cardStroke
+
+                    val iconKey = item.mediaId
+                    holder.binding.rowShowIcon.tag = iconKey
+                    val iconUri = DynamicThemeManager.resolveStationIconUriForSeries(
+                        this@TracklistActivity,
+                        seriesTitle,
+                        stationLabel
+                    )
+                    val memBmp = DynamicThemeManager.getCachedBitmap(iconUri, 256)
+                    if (memBmp != null) {
+                        ImageViewCompat.setImageTintList(holder.binding.rowShowIcon, null)
+                        holder.binding.rowShowIcon.setImageBitmap(memBmp)
+                        holder.binding.rowShowIcon.setBackgroundColor(
+                            if (tokens?.isDayMode == true) Color.parseColor("#1E293B") else Color.TRANSPARENT
+                        )
                     } else {
-                        holder.binding.cardView.strokeWidth = 0
+                        holder.binding.rowShowIcon.setImageResource(R.drawable.outline_radio_24)
+                        holder.binding.rowShowIcon.setBackgroundColor(Color.TRANSPARENT)
+                        tokens?.let {
+                            ImageViewCompat.setImageTintList(holder.binding.rowShowIcon, ColorStateList.valueOf(it.iconTint))
+                        }
+                        if (iconUri != null) {
+                            lifecycleScope.launch(Dispatchers.IO) {
+                                val diskBmp = DynamicThemeManager.loadBitmap(this@TracklistActivity, iconUri, 256)
+                                if (diskBmp != null) {
+                                    withContext(Dispatchers.Main.immediate) {
+                                        if (holder.binding.rowShowIcon.tag == iconKey) {
+                                            ImageViewCompat.setImageTintList(holder.binding.rowShowIcon, null)
+                                            holder.binding.rowShowIcon.setImageBitmap(diskBmp)
+                                            holder.binding.rowShowIcon.setBackgroundColor(
+                                                if (tokens?.isDayMode == true) Color.parseColor("#1E293B") else Color.TRANSPARENT
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    holder.itemView.setOnClickListener {
+                        val showPayload = item.mediaId.removePrefix(TracklistContract.TALK_SHOW_PREFIX)
+                        val title = meta.title?.toString()
+                        navigateTo(NavLevel.EPISODES, showPayload, title)
                     }
                 }
-                NavLevel.SONGS -> {
+
+                is TalkEpisodeViewHolder -> {
+                    val extras = meta.extras
+                    val guests = extras?.getString(TracklistContract.EXTRA_EPISODE_GUESTS) ?: ""
+                    val durSec = extras?.getInt(TracklistContract.EXTRA_EPISODE_DURATION_SEC, 0) ?: 0
+                    val desc = extras?.getString(TracklistContract.EXTRA_SHOW_DESCRIPTION) ?: ""
+
+                    holder.binding.rowEpisodeTitle.text = meta.title
+                    holder.binding.rowEpisodeDuration.text = formatDurationMs(durSec * 1000L)
+                    if (guests.isNotBlank()) {
+                        holder.binding.rowEpisodeGuests.text = guests
+                        holder.binding.rowEpisodeGuests.visibility = View.VISIBLE
+                    } else {
+                        holder.binding.rowEpisodeGuests.visibility = View.GONE
+                    }
+                    holder.binding.rowEpisodeDescription.text = desc
+                    holder.binding.rowEpisodeDescription.visibility = if (desc.isBlank()) View.GONE else View.VISIBLE
+
                     val curMediaId = currentNowPlaying.mediaId ?: ""
                     val isPlayingThis = curMediaId.isNotBlank() && curMediaId == item.mediaId
+                    val accent = tokens?.accentColor ?: ContextCompat.getColor(this@TracklistActivity, R.color.yellow_500)
+
+                    if (tokens != null) {
+                        val density = resources.displayMetrics.density
+                        holder.binding.cardView.setCardBackgroundColor(tokens.cardSurface)
+                        holder.binding.cardView.radius = tokens.cardCornerRadiusDp * density
+                        holder.binding.rowEpisodeTitle.setTextColor(tokens.textPrimary)
+                        holder.binding.rowEpisodeGuests.setTextColor(tokens.accentColor)
+                        holder.binding.rowEpisodeDescription.setTextColor(tokens.textSecondary)
+                        holder.binding.rowEpisodeDuration.setTextColor(tokens.textPrimary)
+                        holder.binding.rowEpisodeDuration.background = GradientDrawable().apply {
+                            shape = GradientDrawable.RECTANGLE
+                            setColor(tokens.badgeBg)
+                            cornerRadius = 6f * density
+                        }
+                        ImageViewCompat.setImageTintList(holder.binding.rowEpisodePlayingIndicator, ColorStateList.valueOf(tokens.accentColor))
+                    }
+
                     if (isPlayingThis) {
-                        holder.binding.rowPlayingIndicator.visibility = View.VISIBLE
+                        holder.binding.rowEpisodePlayingIndicator.visibility = View.VISIBLE
                         holder.binding.cardView.strokeWidth = 2.dpToPx()
-                        holder.binding.cardView.strokeColor = tokens?.accentColor ?: ContextCompat.getColor(this@TracklistActivity, R.color.yellow_500)
+                        holder.binding.cardView.strokeColor = accent
                     } else {
-                        holder.binding.rowPlayingIndicator.visibility = View.GONE
+                        holder.binding.rowEpisodePlayingIndicator.visibility = View.GONE
                         if (tokens != null) {
                             holder.binding.cardView.strokeWidth = tokens.cardStrokeWidthDp.dpToPx()
                             holder.binding.cardView.strokeColor = tokens.cardStroke
@@ -992,46 +1237,94 @@ class TracklistActivity : AppCompatActivity() {
                         }
                     }
 
-                    val artist = meta.extras?.getString(TracklistContract.EXTRA_TRACK_ARTIST)
-                        ?: meta.subtitle?.toString() ?: ""
-                    val title = meta.extras?.getString(TracklistContract.EXTRA_TRACK_TITLE)
-                        ?: meta.title?.toString() ?: ""
-                    val key = "$artist - $title"
-                    holder.binding.rowIcon.tag = key
+                    holder.itemView.setOnClickListener {
+                        musicServiceConnection.transportControls.playFromMediaId(item.mediaId, null)
+                    }
+                }
 
-                    val memArt = AlbumArtDownloader.getMemoryCachedAlbumArt(artist, title)
-                    if (memArt != null) {
-                        holder.binding.rowIcon.setImageBitmap(memArt)
-                    } else {
-                        holder.binding.rowIcon.setImageResource(R.drawable.music_note_24px)
-                        lifecycleScope.launch(Dispatchers.IO) {
-                            val diskArt = AlbumArtDownloader.getCachedAlbumArt(this@TracklistActivity, artist, title)
-                            if (diskArt != null) {
-                                withContext(Dispatchers.Main.immediate) {
-                                    if (holder.binding.rowIcon.tag == key) {
-                                        holder.binding.rowIcon.setImageBitmap(diskArt)
+                is TracklistViewHolder -> {
+                    holder.binding.rowTitle.text = meta.title
+                    holder.binding.rowSubtitle.text = meta.subtitle ?: ""
+
+                    if (tokens != null) {
+                        val density = resources.displayMetrics.density
+                        holder.binding.cardView.setCardBackgroundColor(tokens.cardSurface)
+                        holder.binding.cardView.radius = tokens.cardCornerRadiusDp * density
+                        holder.binding.rowTitle.setTextColor(tokens.textPrimary)
+                        holder.binding.rowSubtitle.setTextColor(tokens.textSecondary)
+                        ImageViewCompat.setImageTintList(holder.binding.rowPlayingIndicator, ColorStateList.valueOf(tokens.accentColor))
+                    }
+
+                    when (currentLevel) {
+                        NavLevel.SERIES, NavLevel.STATIONS -> {
+                            holder.binding.rowIcon.setImageResource(R.drawable.outline_radio_24)
+                            holder.binding.rowPlayingIndicator.visibility = View.GONE
+                            if (tokens != null) {
+                                holder.binding.cardView.strokeWidth = tokens.cardStrokeWidthDp.dpToPx()
+                                holder.binding.cardView.strokeColor = tokens.cardStroke
+                            } else {
+                                holder.binding.cardView.strokeWidth = 0
+                            }
+                        }
+                        NavLevel.SONGS, NavLevel.EPISODES -> {
+                            val curMediaId = currentNowPlaying.mediaId ?: ""
+                            val isPlayingThis = curMediaId.isNotBlank() && curMediaId == item.mediaId
+                            if (isPlayingThis) {
+                                holder.binding.rowPlayingIndicator.visibility = View.VISIBLE
+                                holder.binding.cardView.strokeWidth = 2.dpToPx()
+                                holder.binding.cardView.strokeColor = tokens?.accentColor ?: ContextCompat.getColor(this@TracklistActivity, R.color.yellow_500)
+                            } else {
+                                holder.binding.rowPlayingIndicator.visibility = View.GONE
+                                if (tokens != null) {
+                                    holder.binding.cardView.strokeWidth = tokens.cardStrokeWidthDp.dpToPx()
+                                    holder.binding.cardView.strokeColor = tokens.cardStroke
+                                } else {
+                                    holder.binding.cardView.strokeWidth = 0
+                                }
+                            }
+
+                            val artist = meta.extras?.getString(TracklistContract.EXTRA_TRACK_ARTIST)
+                                ?: meta.subtitle?.toString() ?: ""
+                            val title = meta.extras?.getString(TracklistContract.EXTRA_TRACK_TITLE)
+                                ?: meta.title?.toString() ?: ""
+                            val key = "$artist - $title"
+                            holder.binding.rowIcon.tag = key
+
+                            val memArt = AlbumArtDownloader.getMemoryCachedAlbumArt(artist, title)
+                            if (memArt != null) {
+                                holder.binding.rowIcon.setImageBitmap(memArt)
+                            } else {
+                                holder.binding.rowIcon.setImageResource(R.drawable.music_note_24px)
+                                lifecycleScope.launch(Dispatchers.IO) {
+                                    val diskArt = AlbumArtDownloader.getCachedAlbumArt(this@TracklistActivity, artist, title)
+                                    if (diskArt != null) {
+                                        withContext(Dispatchers.Main.immediate) {
+                                            if (holder.binding.rowIcon.tag == key) {
+                                                holder.binding.rowIcon.setImageBitmap(diskArt)
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
-            }
 
-            holder.itemView.setOnClickListener {
-                when (currentLevel) {
-                    NavLevel.SERIES -> {
-                        val groupId = item.mediaId.removePrefix(TracklistContract.GROUP_PREFIX)
-                        val name = meta.title?.toString()
-                        navigateTo(NavLevel.STATIONS, groupId, name)
-                    }
-                    NavLevel.STATIONS -> {
-                        val stationId = item.mediaId.removePrefix(TracklistContract.STATION_PREFIX)
-                        val name = meta.title?.toString()
-                        navigateTo(NavLevel.SONGS, stationId, name)
-                    }
-                    NavLevel.SONGS -> {
-                        musicServiceConnection.transportControls.playFromMediaId(item.mediaId, null)
+                    holder.itemView.setOnClickListener {
+                        when (currentLevel) {
+                            NavLevel.SERIES -> {
+                                val groupId = item.mediaId.removePrefix(TracklistContract.GROUP_PREFIX)
+                                val name = meta.title?.toString()
+                                navigateTo(NavLevel.STATIONS, groupId, name)
+                            }
+                            NavLevel.STATIONS -> {
+                                val stationId = item.mediaId.removePrefix(TracklistContract.STATION_PREFIX)
+                                val name = meta.title?.toString()
+                                navigateTo(NavLevel.SONGS, stationId, name)
+                            }
+                            NavLevel.SONGS, NavLevel.EPISODES -> {
+                                musicServiceConnection.transportControls.playFromMediaId(item.mediaId, null)
+                            }
+                        }
                     }
                 }
             }
@@ -1043,7 +1336,20 @@ class TracklistActivity : AppCompatActivity() {
     private class TracklistViewHolder(val binding: ItemTracklistRowBinding) :
         RecyclerView.ViewHolder(binding.root)
 
+    private class TalkDividerViewHolder(val binding: ItemTracklistTalkDividerBinding) :
+        RecyclerView.ViewHolder(binding.root)
+
+    private class TalkShowViewHolder(val binding: ItemTracklistTalkShowBinding) :
+        RecyclerView.ViewHolder(binding.root)
+
+    private class TalkEpisodeViewHolder(val binding: ItemTracklistTalkEpisodeBinding) :
+        RecyclerView.ViewHolder(binding.root)
+
     companion object {
         private const val KEY_FULLSCREEN_OPEN = "fullscreen_player_open"
+        private const val VIEW_TYPE_DEFAULT = 0
+        private const val VIEW_TYPE_TALK_DIVIDER = 1
+        private const val VIEW_TYPE_TALK_SHOW = 2
+        private const val VIEW_TYPE_TALK_EPISODE = 3
     }
 }
