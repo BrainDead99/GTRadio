@@ -318,6 +318,12 @@ open class GTRadioMusicService : MediaLibraryService() {
                         )
                         applyRpf3EngineModeChange(mode)
                     }
+                    Rpf7BroadcastEngineMode.PREF_KEY -> {
+                        val mode = Rpf7BroadcastEngineMode.fromPref(
+                            prefs.getString(Rpf7BroadcastEngineMode.PREF_KEY, Rpf7BroadcastEngineMode.ENHANCED_HYBRID.prefValue)
+                        )
+                        applyRpf7EngineModeChange(mode)
+                    }
                 }
             }
         }
@@ -397,6 +403,45 @@ open class GTRadioMusicService : MediaLibraryService() {
                 if (freshStation != null) {
                     val idx = targetGroup.getStationIndex(targetMediaId)
                     startStationWithTuningNoise(targetGroup, freshStation, idx, trigger = "rpf3_engine_mode_change")
+                }
+            }
+        }
+    }
+
+    private fun applyRpf7EngineModeChange(mode: Rpf7BroadcastEngineMode) {
+        serviceScope.launch(Dispatchers.Main.immediate) {
+            cancelPendingSeamlessSwitch(restoreFadeGain = true)
+            cancelNeighborPrewarm(discardSnapshots = true)
+
+            val currentSt = activeStation
+            val wasPlayingRpf7Radio = playbackMode == PlaybackMode.RADIO && currentSt is Rpf7RadioStation
+            val targetMediaId = currentSt?.mediaId
+            val targetGroup = activePlaybackStationGroup ?: targetMediaId?.let { getStationGroupContainingMedia(it) }
+
+            if (wasPlayingRpf7Radio) {
+                DynamicThemeManager.stopTuningNoise("rpf7_engine_mode_change")
+                radioPlayer.setStreamMuted(false)
+                currentSt?.stop()
+                activeStation = null
+            }
+
+            val iter = stationCache.entries.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                val st = entry.value
+                if (st is Rpf7RadioStation && st !== activeTracklistStation) {
+                    prewarmedNeighbors.remove(st)
+                    st.release()
+                    iter.remove()
+                }
+            }
+
+            GTRadioLogger.log("GTRadioMusicService: Applied Gen3.2 / Gen3.3 broadcast engine mode=${mode.name} (liveRetune=$wasPlayingRpf7Radio)")
+            if (wasPlayingRpf7Radio && targetMediaId != null && targetGroup != null) {
+                val freshStation = getRadioStation(targetGroup, targetMediaId)
+                if (freshStation != null) {
+                    val idx = targetGroup.getStationIndex(targetMediaId)
+                    startStationWithTuningNoise(targetGroup, freshStation, idx, trigger = "rpf7_engine_mode_change")
                 }
             }
         }
@@ -1790,6 +1835,9 @@ open class GTRadioMusicService : MediaLibraryService() {
         val rpf3EngineMode = Rpf3BroadcastEngineMode.fromPref(
             sharedPref?.getString(Rpf3BroadcastEngineMode.PREF_KEY, Rpf3BroadcastEngineMode.ENHANCED_HYBRID.prefValue)
         )
+        val rpf7EngineMode = Rpf7BroadcastEngineMode.fromPref(
+            sharedPref?.getString(Rpf7BroadcastEngineMode.PREF_KEY, Rpf7BroadcastEngineMode.ENHANCED_HYBRID.prefValue)
+        )
 
         val stationMedia = group.stationList.find { x -> x.mediaId == mediaId } ?: return null
         if (group.isGen1RawGroup) {
@@ -1855,7 +1903,8 @@ open class GTRadioMusicService : MediaLibraryService() {
                 applicationContext,
                 adsEnabled,
                 weatherChatterEnabled,
-                newsReportsEnabled
+                newsReportsEnabled,
+                rpf7EngineMode
             )
         }
         if (group.isGen2RawGroup && mediaId.contains("#SA_RAW#")) {

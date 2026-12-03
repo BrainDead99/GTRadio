@@ -383,6 +383,19 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
                 }
             }
 
+            val rpf7EnginePref = findPreference<ListPreference>(getString(R.string.rpf7_broadcast_engine_mode_key))
+            rpf7EnginePref?.let { pref ->
+                pref.summaryProvider = Preference.SummaryProvider<ListPreference> { listPref ->
+                    val valStr = listPref.value ?: "enhanced_hybrid"
+                    val label = listPref.entry ?: getString(R.string.rpf7_broadcast_engine_mode_hybrid)
+                    if (valStr == "authentic_1to1") {
+                        "$label — 10-slot ring buffers, 600s News / 90s Solo / 180s Lead-In / 60s TOD cooldowns, Morning/Evening-only TOD, -6 dB equal-power ducking, 0 ms Hit-the-Post pad."
+                    } else {
+                        "$label — RDHQ anti-starvation queues, mobile-tuned TOD & solos, pre-roll intro fallback, smooth -4.4 dB equal-power ducking."
+                    }
+                }
+            }
+
             val pathPref = findPreference<Preference>(getString(R.string.radio_folders_uri_key))
             pathPref?.setOnPreferenceClickListener {
                 libraryResultLauncher.launch(null)

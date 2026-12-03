@@ -64,7 +64,8 @@ data class Rpf7ClipRef(
     private val context: Context,
     adsEnabled: Boolean,
     weatherChatterEnabled: Boolean = false,
-    newsReportsEnabled: Boolean
+    newsReportsEnabled: Boolean,
+    private val engineMode: Rpf7BroadcastEngineMode = Rpf7BroadcastEngineMode.ENHANCED_HYBRID
 ) : RadioStation, TracklistCapableStation {
 
     override var onMetadataChanged: ((MediaMetadata) -> Unit)? = null
@@ -97,13 +98,17 @@ data class Rpf7ClipRef(
     private var initialized = false
     private val stationConfig = Rpf7StationConfig.resolve(stationArchive.rpfName, stationKey)
     private val isTalkRadio: Boolean get() = stationConfig.isTalkRadio
+    private val isAuthenticEngine: Boolean get() = engineMode == Rpf7BroadcastEngineMode.AUTHENTIC_1TO1
+    private val djDuckGain: Float get() = if (isAuthenticEngine) 0.5012f else 0.60f
+    private val hitThePostPadMs: Long get() = if (isAuthenticEngine) 0L else 250L
 
     private val director by lazy {
         Rpf7RadioDirector<Rpf7SongItem, Rpf7ClipRef>(
             context = context,
             stationName = stationTitle,
             config = stationConfig,
-            rng = rng
+            rng = rng,
+            engineMode = engineMode
         ).also { d ->
             d.adsEnabled = this.adsEnabled
             d.weatherChatterEnabled = this.weatherChatterEnabled
@@ -451,7 +456,7 @@ data class Rpf7ClipRef(
                 allNews.add(Rpf7ClipRef(newsArchive, it.name))
             }
         }
-        director.newsQueue.reset(allNews)
+        director.resetNews(allNews) { it.trackKey }
 
         GTRadioLogger.log(
             "Rpf7RadioStation[$stationTitle]: Indexed ${songItems.size} songs/shows, " +
@@ -511,7 +516,7 @@ data class Rpf7ClipRef(
     private fun resolveDiscreteTrackMeta(item: Rpf7SongItem): Rpf7TrackMeta {
         val markers = item.archive.readTrackMarkers(item.trackName)
         for (m in markers) {
-            if (m.trackId > 1 && m.trackId != 1687) {
+            if (m.trackId > 1 && m.trackId != 1687 && m.trackId != 2095) {
                 Rpf7MetadataRepository.getTrackById(m.trackId, context)?.let { return it }
             }
         }
@@ -1857,7 +1862,8 @@ data class Rpf7ClipRef(
         var djDurMs = 0L
         val fallbackIneligible = event.isFallbackIntroOverlay &&
             (markers == null || !markers.hasIntroWindow || markers.introDurationMs < 3000L)
-        if (!skipIntroDecode && !fallbackIneligible && event.songIntroOverlay != null) {
+        val missingRequiredMarkers = isAuthenticEngine && (markers == null || !markers.hasIntroWindow)
+        if (!skipIntroDecode && !fallbackIneligible && !missingRequiredMarkers && event.songIntroOverlay != null) {
             val u = materializeClip(event.songIntroOverlay.trackKey)
             if (u != null) {
                 val dur = getFileDurationMs(u)
@@ -1892,7 +1898,7 @@ data class Rpf7ClipRef(
 
         val fitsInIntro = djIntroUri != null && markers != null && markers.hasIntroWindow &&
             djDurMs > 0L && djDurMs <= markers.introDurationMs
-        val canPreRoll = !event.isFallbackIntroOverlay && djIntroUri != null && markers != null && markers.hasIntroWindow &&
+        val canPreRoll = !isAuthenticEngine && !event.isFallbackIntroOverlay && djIntroUri != null && markers != null && markers.hasIntroWindow &&
             djDurMs > markers.introDurationMs && markers.introEndMs >= 2000L && markers.effectiveIntroStartMs <= 3000L
 
         var overlayCue: PlannedOverlayCue? = null
@@ -1902,7 +1908,7 @@ data class Rpf7ClipRef(
         when {
             fitsInIntro -> {
                 mainUri?.let { uris.add(it) }
-                val djStartMs = maxOf(markers!!.effectiveIntroStartMs, markers.introEndMs - djDurMs - 250L)
+                val djStartMs = maxOf(markers!!.effectiveIntroStartMs, markers.introEndMs - djDurMs - hitThePostPadMs)
                 overlayCue = PlannedOverlayCue(djIntroUri!!, djStartMs, markers.introEndMs)
                 GTRadioLogger.logVerbose("DJ-OVERLAY") {
                     "${event.song.trackName}: fits-in-intro [${markers.effectiveIntroStartMs}..${markers.introEndMs}ms], djDur=${djDurMs}ms, fireAt=${djStartMs}ms"
@@ -1910,14 +1916,23 @@ data class Rpf7ClipRef(
             }
             canPreRoll -> {
                 mainUri?.let { uris.add(it) }
-                val preRollDelayMs = (djDurMs - markers!!.introEndMs + 250L).coerceIn(500L, (djDurMs - 500L).coerceAtLeast(500L))
+                val preRollDelayMs = (djDurMs - markers!!.introEndMs + hitThePostPadMs).coerceIn(500L, (djDurMs - 500L).coerceAtLeast(500L))
                 preRollCue = PlannedPreRollCue(djIntroUri!!, preRollDelayMs, markers.introEndMs)
                 GTRadioLogger.logVerbose("DJ-OVERLAY") {
                     "${event.song.trackName}: pre-roll djDur=${djDurMs}ms, introEnd=${markers.introEndMs}ms, delay=${preRollDelayMs}ms"
                 }
             }
             else -> {
-                if (!event.isFallbackIntroOverlay && djIntroUri != null) {
+                if (isAuthenticEngine && djIntroUri != null) {
+                    if (pinToActive) {
+                        unpinAudioUri(djIntroUri)
+                    } else if (djIntroUri.scheme != Rpf7StreamingDataSource.SCHEME) {
+                        val p = djIntroUri.toString()
+                        if (pinned.remove(p)) {
+                            Rpf7Archive.unpinFile(p)
+                        }
+                    }
+                } else if (!event.isFallbackIntroOverlay && djIntroUri != null) {
                     uris.add(djIntroUri)
                 }
                 if (mainUri != null) {
@@ -2458,9 +2473,9 @@ data class Rpf7ClipRef(
                                                 player.djVoiceOverlayPlayer?.playOverlay(voiceUri, expectedGen.toLong(), player.isMutedForTuningStatic) {
                                                     isOutroOverlaySpeaking = false
                                                     unpinAudioUri(voiceUri)
-                                                    player.setMusicDuckGain(1.0f, 500L, stationScope)
+                                                    player.setMusicDuckGain(1.0f, 500L, stationScope, equalPower = true)
                                                 }
-                                                player.setMusicDuckGain(0.60f, 300L, stationScope)
+                                                player.setMusicDuckGain(djDuckGain, 300L, stationScope, equalPower = true)
                                             }
                                         }
                                     }
@@ -2481,9 +2496,9 @@ data class Rpf7ClipRef(
                                                 player.djVoiceOverlayPlayer?.playOverlay(voiceUri, expectedGen.toLong(), player.isMutedForTuningStatic) {
                                                     isOutroOverlaySpeaking = false
                                                     unpinAudioUri(voiceUri)
-                                                    player.setMusicDuckGain(1.0f, 500L, stationScope)
+                                                    player.setMusicDuckGain(1.0f, 500L, stationScope, equalPower = true)
                                                 }
-                                                player.setMusicDuckGain(0.60f, 300L, stationScope)
+                                                player.setMusicDuckGain(djDuckGain, 300L, stationScope, equalPower = true)
                                             }
                                         }
                                     }
@@ -2605,7 +2620,7 @@ data class Rpf7ClipRef(
         if (preRoll != null && startWindowIndex == 0 && startPositionMs == 0L) {
             // Case 2: Pre-roll
             player.djVoiceOverlayPlayer?.playOverlay(preRoll.djUri, expectedGen.toLong(), player.isMutedForTuningStatic) {
-                player.setMusicDuckGain(1.0f, 400L, stationScope)
+                player.setMusicDuckGain(1.0f, 400L, stationScope, equalPower = true)
                 unpinAudioUri(preRoll.djUri)
             }
             activeOverlayJob?.cancel()
@@ -2619,7 +2634,7 @@ data class Rpf7ClipRef(
                 }
                 if (!_playing || playGeneration.get() != expectedGen) return@launch
                 withContext(Dispatchers.Main.immediate) {
-                    player.setMusicDuckGain(0.60f, 0L, stationScope)
+                    player.setMusicDuckGain(djDuckGain, 0L, stationScope, equalPower = true)
                     executeStartPlayback(uris, startWindowIndex, startPositionMs, expectedGen, totalDur)
                 }
             }
@@ -2636,16 +2651,16 @@ data class Rpf7ClipRef(
                         if (!overlayFired && pos >= overlayCue.djStartMs) {
                             overlayFired = true
                             withContext(Dispatchers.Main.immediate) {
-                                player.setMusicDuckGain(0.60f, 300L, stationScope)
+                                player.setMusicDuckGain(djDuckGain, 300L, stationScope, equalPower = true)
                                 player.djVoiceOverlayPlayer?.playOverlay(overlayCue.djUri, expectedGen.toLong(), player.isMutedForTuningStatic) {
-                                    player.setMusicDuckGain(1.0f, 400L, stationScope)
+                                    player.setMusicDuckGain(1.0f, 400L, stationScope, equalPower = true)
                                     unpinAudioUri(overlayCue.djUri)
                                 }
                             }
                         }
                         if (overlayFired && pos >= overlayCue.introEndMs) {
                             withContext(Dispatchers.Main.immediate) {
-                                player.setMusicDuckGain(1.0f, 400L, stationScope)
+                                player.setMusicDuckGain(1.0f, 400L, stationScope, equalPower = true)
                             }
                             break
                         }
@@ -2955,7 +2970,7 @@ data class Rpf7ClipRef(
 
         if (resolvedTrackId == lastDisplayedMixTrackId) return
 
-        val meta = if (resolvedTrackId > 1 && resolvedTrackId != 1687) {
+        val meta = if (resolvedTrackId > 1 && resolvedTrackId != 1687 && resolvedTrackId != 2095) {
             Rpf7MetadataRepository.getTrackByTrackIdIfLoaded(resolvedTrackId)
         } else {
             null
@@ -3013,7 +3028,7 @@ data class Rpf7ClipRef(
                     }
                 }
             }
-        } else if (resolvedTrackId > 1 && resolvedTrackId != 1687 && !Rpf7MetadataRepository.isLoaded()) {
+        } else if (resolvedTrackId > 1 && resolvedTrackId != 1687 && resolvedTrackId != 2095 && !Rpf7MetadataRepository.isLoaded()) {
             val expectedGen = playGeneration.get()
             activeMetadataJob?.cancel()
             activeMetadataJob = stationScope.launch(StationDispatchers.ioDispatcher) {

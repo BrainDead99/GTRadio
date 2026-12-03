@@ -120,11 +120,16 @@ object Rpf7MetadataRepository {
 
     fun isLoaded(): Boolean = loaded && trackMetaMap.isNotEmpty()
 
+    private fun isIgnoredTrackId(trackId: Int): Boolean =
+        trackId <= 1 || trackId == 1687 || trackId == 2095
+
     fun getTrackByTrackIdIfLoaded(trackId: Int): Rpf7TrackMeta? {
+        if (isIgnoredTrackId(trackId)) return null
         return trackIdMetaMapInternal[trackId]
     }
 
     fun getTrackByTrackId(trackId: Int, context: Context? = null): Rpf7TrackMeta? {
+        if (isIgnoredTrackId(trackId)) return null
         ensureLoaded(context)
         return trackIdMetaMapInternal[trackId]
     }
@@ -139,9 +144,9 @@ object Rpf7MetadataRepository {
             .map { Pair(it.artist, it.title) }
             .toMutableList()
         list.addAll(
-            trackIdMetaMapInternal.values
-                .filter { it.artist.isNotBlank() && it.title.isNotBlank() }
-                .map { Pair(it.artist, it.title) }
+            trackIdMetaMapInternal.entries
+                .filter { !isIgnoredTrackId(it.key) && it.value.artist.isNotBlank() && it.value.title.isNotBlank() }
+                .map { Pair(it.value.artist, it.value.title) }
         )
         return list.distinct()
     }
