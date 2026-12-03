@@ -19,7 +19,7 @@ Los Santos Rock Radio|Queen|Radio Ga Ga|The Works|1984|STUDIO_LP||
 Los Santos Rock Radio|The Cult|Rain|Love|1985|STUDIO_LP||
 Los Santos Rock Radio|Steve Miller Band|Rock'n Me|Fly Like an Eagle|1976|STUDIO_LP||
 Los Santos Rock Radio|Elton John|Saturday Night's Alright for Fighting|Goodbye Yellow Brick Road|1973|STUDIO_LP||
-Los Santos Rock Radio|The Greg Kihn Band|The Breakup Song (They Don't Write 'Em)|RocKihnRoll|1981|STUDIO_LP|Greg Kihn Band|RocKihnRoll
+Los Santos Rock Radio|Greg Kihn Band|The Breakup Song (They Don't Write 'Em)|RocKihnRoll|1981|STUDIO_LP|Greg Kihn Band|RocKihnRoll
 Los Santos Rock Radio|Julian Lennon|Too Late for Goodbyes|Valotte|1984|STUDIO_LP||
 Los Santos Rock Radio|The Doobie Brothers|What a Fool Believes|Minute by Minute|1978|STUDIO_LP||
 Los Santos Rock Radio|Humble Pie|30 Days in the Hole|Smokin'|1972|STUDIO_LP||
@@ -38,7 +38,7 @@ Los Santos Rock Radio|Yes|Roundabout|Fragile|1971|STUDIO_LP||
 Los Santos Rock Radio|Pat Benatar|Shadows of the Night|Get Nervous|1982|STUDIO_LP||
 Los Santos Rock Radio|Starship|We Built This City|Knee Deep in the Hoopla|1985|STUDIO_LP||
 Non-Stop-Pop FM|Amerie|1 Thing|Touch|2005|STUDIO_LP||
-Non-Stop-Pop FM|Hall & Oates|Adult Education|Rock 'n Soul Part 1|1983|CANONICAL_OST_COMP|Daryl Hall & John Oates|Rock 'n Soul Part 1
+Non-Stop-Pop FM|Daryl Hall & John Oates|Adult Education|Rock 'n Soul Part 1|1983|CANONICAL_OST_COMP|Daryl Hall & John Oates|Rock 'n Soul Part 1
 Non-Stop-Pop FM|N-Joi|Anthem|Anthem|1990|SINGLE_EP|NJOI|Anthem
 Non-Stop-Pop FM|Jane Child|Don't Wanna Fall in Love|Jane Child|1990|STUDIO_LP||
 Non-Stop-Pop FM|Wham!|Everything She Wants|Make It Big|1984|STUDIO_LP||
@@ -51,7 +51,7 @@ Non-Stop-Pop FM|All Saints|Pure Shores|Saints & Sinners|2000|STUDIO_LP||
 Non-Stop-Pop FM|Mis-Teeq|Scandalous|Eye Candy|2003|STUDIO_LP||
 Non-Stop-Pop FM|Corona|The Rhythm of the Night|The Rhythm of the Night|1993|STUDIO_LP||
 Non-Stop-Pop FM|Pet Shop Boys|West End Girls|Please|1986|STUDIO_LP||
-Non-Stop-Pop FM|Robyn feat. Kleerup|With Every Heartbeat|Robyn|2007|STUDIO_LP|Kleerup|Kleerup
+Non-Stop-Pop FM|Robyn with Kleerup|With Every Heartbeat|Robyn|2007|STUDIO_LP|Kleerup|Kleerup
 Non-Stop-Pop FM|Kelly Rowland|Work (Freemasons Remix)|Ms. Kelly|2007|STUDIO_LP|Kelly Rowland|Work (Remix Bundle)
 Non-Stop-Pop FM|Sneaker Pimps|6 Underground|Becoming X|1996|STUDIO_LP||
 Non-Stop-Pop FM|Jamiroquai|Alright|Travelling Without Moving|1996|STUDIO_LP||
@@ -71,7 +71,7 @@ Non-Stop-Pop FM|Maroon 5 feat. Christina Aguilera|Moves Like Jagger|Hands All Ov
 Non-Stop-Pop FM|INXS|New Sensation|Kick|1987|STUDIO_LP||
 Non-Stop-Pop FM|Bobby Brown|On Our Own|Ghostbusters II (Soundtrack)|1989|CANONICAL_OST_COMP|Bobby Brown|Ghostbusters II
 Non-Stop-Pop FM|Naked Eyes|Promises, Promises|Burning Bridges|1983|STUDIO_LP||
-Non-Stop-Pop FM|Real Life|Send Me an Angel '89|Heartland|1983|STUDIO_LP||
+Non-Stop-Pop FM|Real Life|Send Me an Angel|Heartland|1983|STUDIO_LP||
 Non-Stop-Pop FM|Bronski Beat|Smalltown Boy|The Age of Consent|1984|STUDIO_LP||
 Non-Stop-Pop FM|Simply Red|Something Got Me Started (Hurley's House Mix)|Stars|1991|STUDIO_LP||
 Non-Stop-Pop FM|Morcheeba|Tape Loop|Who Can You Trust?|1996|STUDIO_LP||
@@ -82,7 +82,7 @@ Non-Stop-Pop FM|The Blow Monkeys feat. Kym Mazelle|Wait|Choices|1989|CANONICAL_O
 Radio Los Santos|YG|I'm a Real 1|The Music of Grand Theft Auto V|2013|CANONICAL_OST_COMP|YG|The Music of Grand Theft Auto V
 Radio Los Santos|100s|Life of a Mack|The Music of Grand Theft Auto V|2013|CANONICAL_OST_COMP|100s|The Music of Grand Theft Auto V
 Radio Los Santos|Ab-Soul feat. Kendrick Lamar|ILLuminate|Control System|2012|STUDIO_LP|Ab-Soul|Control System
-Radio Los Santos|A$AP Rocky feat. Aston Matthews & Joey Fatts|R-Cali|The Music of Grand Theft Auto V|2013|CANONICAL_OST_COMP|A$AP Rocky|The Music of Grand Theft Auto V
+Radio Los Santos|A$AP Rocky|R-Cali|The Music of Grand Theft Auto V|2013|CANONICAL_OST_COMP|A$AP Rocky|The Music of Grand Theft Auto V
 Radio Los Santos|Marion Band$ feat. Nipsey Hussle|Hold Up|The Music of Grand Theft Auto V|2013|CANONICAL_OST_COMP|Marion Band$|The Music of Grand Theft Auto V
 Radio Los Santos|BJ the Chicago Kid feat. Freddie Gibbs & Problem|Smokin' and Ridin'|The Music of Grand Theft Auto V|2013|CANONICAL_OST_COMP|BJ the Chicago Kid|The Music of Grand Theft Auto V
 Radio Los Santos|Kendrick Lamar|A.D.H.D|Section.80|2011|STUDIO_LP||
@@ -99,13 +99,13 @@ Radio Los Santos|G-Side feat. G-Mane|Relaxin'|The One... Cohesive|2011|STUDIO_LP
 Radio Los Santos|A$AP Ferg|Work|Trap Lord|2013|STUDIO_LP||
 Radio Los Santos|Trouble feat. Gucci Mane|Everyday|Green Light|2011|STUDIO_LP|Trouble|Everyday
 Radio Los Santos|Kendrick Lamar|Swimming Pools (Drank)|good kid, m.A.A.d city|2012|STUDIO_LP||
-Radio Los Santos|Travis Scott feat. 2 Chainz & T.I.|Upper Echelon|Owl Pharaoh|2013|SINGLE_EP|Travis Scott|Upper Echelon
+Radio Los Santos|Travis Scott feat. T.I. & 2 Chainz|Upper Echelon|Owl Pharaoh|2013|SINGLE_EP|Travis Scott|Upper Echelon
 Radio Los Santos|Danny Brown feat. A$AP Rocky & Zelooperz|Kush Coma|Old|2013|STUDIO_LP|Danny Brown|Old
 Radio Los Santos|Ace Hood feat. Future & Rick Ross|Bugatti|Trials & Tribulations|2013|STUDIO_LP|Ace Hood|Trials & Tribulations
 Radio Los Santos|Schoolboy Q feat. Kendrick Lamar|Collard Greens|Oxymoron|2014|STUDIO_LP|ScHoolboy Q|Oxymoron
-Radio Los Santos|Chuck Inglish feat. Ab-Soul & Mac Miller|Came Thru/Easily|Convertibles|2014|STUDIO_LP|Chuck Inglish|Convertibles
+Radio Los Santos|Chuck Inglish feat. Mac Miller & Ab-Soul|Came Thru/Easily|Convertibles|2014|STUDIO_LP|Chuck Inglish|Convertibles
 Radio Los Santos|Young Scooter feat. Gucci Mane|Work|Street Lottery|2013|STUDIO_LP|Young Scooter|Street Lottery
-Radio Los Santos|Problem & IamSu feat. Bad Lucc & Sage the Gemini|Do It Big|Million Dollar Afro|2013|STUDIO_LP|Problem|Million Dollar Afro
+Radio Los Santos|Problem & Iamsu! feat. Bad Lucc|Do It Big|Million Dollar Afro|2013|STUDIO_LP|Problem|Million Dollar Afro
 Radio Los Santos|Skeme|Millions|Ingleworld|2013|STUDIO_LP||
 Radio Los Santos|Ab-Soul feat. Schoolboy Q|Hunnid Stax|These Days...|2014|STUDIO_LP|Ab-Soul|These Days
 Radio Los Santos|Freddie Gibbs & Mike Dean|Sellin' Dope|Sellin' Dope (GTA V Exclusive)|2014|NO_ART||
@@ -149,10 +149,10 @@ Soulwax FM|Palmbomen|Stock (Soulwax Remix)|Night Flight Europa|2013|STUDIO_LP|Pa
 Soulwax FM|Fatal Error|Fatal Error|The Sound of Belgium|1988|CANONICAL_OST_COMP|Fatal Error|The Sound of Belgium
 Soulwax FM|Supersempfft|Let's Beam Him Up|Roboterwerke|1979|STUDIO_LP|Supersempfft|Selected Werks
 Soulwax FM|Mim Suleiman|Mingi|Tungi|2010|STUDIO_LP||
-Soulwax FM|FKCLUB|The Strange Art (In Flagranti Remix)|The Strange Art|2013|SINGLE_EP|FKCLUB|The Strange Art
+Soulwax FM|FK Club|The Strange Art (Inflagranti Remix)|The Strange Art|2013|SINGLE_EP|FKCLUB|The Strange Art
 Soulwax FM|Matias Aguayo|El Sucu Tucu|The Visitor|2013|STUDIO_LP||
 Soulwax FM|Daniel Avery|Naive Reception|Drone Logic|2013|STUDIO_LP|Daniel Avery|Drone Logic
-Soulwax FM|Joe Goddard feat. Valentina|Gabriel (Soulwax Remix)|Gabriel Remixes II|2012|SINGLE_EP|Joe Goddard|Gabriel Remixes II
+Soulwax FM|Joe Goddard|Gabriel (Soulwax Remix)|Gabriel Remixes II|2012|SINGLE_EP|Joe Goddard|Gabriel Remixes II
 Soulwax FM|Daniel Malaso|Body Music (Original Mix)|In and Out|2012|STUDIO_LP|Daniel Maloso|In and Out
 Soulwax FM|Green Velvet & Harvard Bass|Lazer Beams|Lazer Beams|2012|SINGLE_EP|Green Velvet|Lazer Beams
 Soulwax FM|Zombie Nation|Tryouts|RGB|2012|STUDIO_LP||
@@ -175,9 +175,9 @@ East Los FM|Los Tigres del Norte|La Granja|La Granja|2009|STUDIO_LP||
 East Los FM|Maldita Vecindad|Pachuco|El Circo|1991|STUDIO_LP|Maldita Vecindad y los Hijos del 5to. Patio|El Circo
 East Los FM|Mexican Institute of Sound|Es-Toy|Político|2012|STUDIO_LP|Instituto Mexicano del Sonido|Politico
 East Los FM|Milkman|Fresco|Soy Milk|2013|SINGLE_EP|Milkman|Fresco
-East Los FM|Niña Dioz|Criminal Sound (El Hijo de la Cumbia Remix)|Indestructible|2011|STUDIO_LP|Niña Dioz|Criminal Sound
+East Los FM|Niña Dioz|Criminal Sound|Indestructible|2011|STUDIO_LP|Niña Dioz|Criminal Sound
 East Los FM|She's a Tease|Fiebre de Jack|Millonaria|2010|STUDIO_LP||
-East Los FM|Sonora Dinamita|Se Me Perdió la Cadenita|La Sonora Dinamita|1978|STUDIO_LP|La Sonora Dinamita|Se Me Perdió la Cadenita
+East Los FM|La Sonora Dinamita|Se Me Perdió la Cadenita|La Sonora Dinamita|1978|STUDIO_LP|La Sonora Dinamita|Se Me Perdió la Cadenita
 West Coast Classics|2Pac|Ambitionz Az a Ridah|All Eyez on Me|1996|STUDIO_LP||
 West Coast Classics|Compton's Most Wanted|Late Night Hype|It's a Compton Thang|1990|STUDIO_LP||
 West Coast Classics|DJ Quik|Dollaz + Sense|Safe + Sound|1995|STUDIO_LP||
@@ -185,7 +185,7 @@ West Coast Classics|Dr. Dre feat. Snoop Dogg|Still D.R.E.|2001|1999|STUDIO_LP|Dr
 West Coast Classics|King Tee|Played Like a Piano|At Your Own Risk|1990|STUDIO_LP||
 West Coast Classics|Dr. Dre feat. Snoop Dogg, Kurupt & Nate Dogg|The Next Episode|2001|1999|STUDIO_LP|Dr. Dre|2001
 West Coast Classics|Ice Cube|You Know How We Do It|Lethal Injection|1993|STUDIO_LP||
-West Coast Classics|Kausion feat. Ice Cube|What You Wanna Do?|South Central Los Skanless|1995|STUDIO_LP|Kausion|South Central Los Skanless
+West Coast Classics|Kausion|What You Wanna Do?|South Central Los Skanless|1995|STUDIO_LP|Kausion|South Central Los Skanless
 West Coast Classics|Kurupt|C-Walk|Kuruption!|1998|STUDIO_LP||
 West Coast Classics|Mack 10 & Tha Dogg Pound|Nothin' But the Cavi Hit|Rhyme & Reason (Soundtrack)|1997|CANONICAL_OST_COMP|Mack 10|Nothin' But the Cavi Hit
 West Coast Classics|MC Eiht|Straight Up Menace|Menace II Society (Soundtrack)|1993|CANONICAL_OST_COMP|MC Eiht|Menace II Society
@@ -197,16 +197,16 @@ West Coast Classics|Geto Boys|Mind Playing Tricks on Me|We Can't Be Stopped|1991
 West Coast Classics|Too $hort|So You Want to Be a Gangster|Shorty the Pimp|1992|STUDIO_LP||
 West Coast Classics|Jayo Felony|Sherm Stick|Take a Ride|1994|STUDIO_LP||
 West Coast Classics|Warren G|This D.J.|Regulate...G Funk Era|1994|STUDIO_LP||
-West Coast Classics|CPO feat. MC Ren|Ballad of a Menace|To Hell and Black|1990|STUDIO_LP|CPO|To Hell and Black
+West Coast Classics|CPO|Ballad of a Menace|To Hell and Black|1990|STUDIO_LP|CPO|To Hell and Black
 West Coast Classics|E-40 feat. The Click|Captain Save a Hoe|The Mail Man|1994|STUDIO_LP|E-40|The Mail Man
 West Coast Classics|The Conscious Daughters|We Roll Deep|Ear to the Street|1993|STUDIO_LP||
-West Coast Classics|Eazy-E feat. Ice Cube|No More ?'s|Eazy-Duz-It|1988|STUDIO_LP|Eazy-E|Eazy-Duz-It
+West Coast Classics|Eazy-E|No More ?'s|Eazy-Duz-It|1988|STUDIO_LP|Eazy-E|Eazy-Duz-It
 West Coast Classics|South Central Cartel|Servin' 'Em Heat|'N Gatz We Truss|1994|STUDIO_LP||
 West Coast Classics|The Lady of Rage feat. Snoop Dogg|Afro Puffs|Above the Rim (Soundtrack)|1994|CANONICAL_OST_COMP|The Lady of Rage|Above the Rim
 West Coast Classics|Westside Connection|Bow Down|Bow Down|1996|STUDIO_LP||
 West Coast Classics|Spice 1 feat. MC Eiht|The Murda Show|187 He Wrote|1993|STUDIO_LP|Spice 1|187 He Wrote
 West Coast Classics|Bone Thugs-n-Harmony|1st of Tha Month|E. 1999 Eternal|1995|STUDIO_LP||
-West Coast Classics|Luniz feat. Michael Marshall|I Got 5 on It|Operation Stackola|1995|STUDIO_LP|Luniz|Operation Stackola
+West Coast Classics|Luniz|I Got 5 on It|Operation Stackola|1995|STUDIO_LP|Luniz|Operation Stackola
 Blue Ark|Chronixx|Odd Ras|Odd Ras|2012|SINGLE_EP|Chronixx|Odd Ras
 Blue Ark|Dennis Brown|Money in My Pocket|Money in My Pocket|1979|STUDIO_LP||
 Blue Ark|Gregory Isaacs|Night Nurse|Night Nurse|1982|STUDIO_LP||
@@ -247,7 +247,7 @@ Worldwide FM|Yuna|Live Your Life (MELO-X Motherland God Mix)|Yuna|2012|STUDIO_LP
 Worldwide FM|Kiko Navarro & Tuccillo feat. Amor|Lovery (Slow Cuban Vibe Mix)|Lovery|2012|SINGLE_EP|Tuccillo|Lovery
 Worldwide FM|Richard Spaven|1759 (Outro)|Spaven's 5ive|2010|STUDIO_LP||
 Worldwide FM|Hackman|Forgotten Notes|Forgotten Notes|2012|SINGLE_EP|Hackman|Forgotten Notes
-Worldwide FM|William Onyeabor|Body and Soul|World Psychedelic Classics 5: Who Is William Onyeabor?|2013|CANONICAL_OST_COMP|William Onyeabor|Who Is William Onyeabor
+Worldwide FM|William Onyeabor|Body & Soul|World Psychedelic Classics 5: Who Is William Onyeabor?|2013|CANONICAL_OST_COMP|William Onyeabor|Who Is William Onyeabor
 Worldwide FM|Four Tet|Kool FM|Beautiful Rewind|2013|STUDIO_LP||
 Worldwide FM|Mount Kimbie|Made to Stray|Cold Spring Fault Less Youth|2013|STUDIO_LP||
 Worldwide FM|Anushka|World in a Room|Distorted Air|2013|SINGLE_EP|Anushka|Distorted Air
@@ -256,16 +256,16 @@ Worldwide FM|Randy Crawford|Street Life|Jackie Brown (Soundtrack)|1979|CANONICAL
 Worldwide FM|Flume|What You Need|Flume|2012|STUDIO_LP||
 Worldwide FM|Earl Sweatshirt feat. Vince Staples & Casey Veggies|Hive|Doris|2013|STUDIO_LP|Earl Sweatshirt|Doris
 Worldwide FM|Portishead|Numb|Dummy|1994|STUDIO_LP||
-Worldwide FM|Jonwayne|Black Magic|Rap Album One|2013|STUDIO_LP||
+Worldwide FM|Jon Wayne|Black Magic|Rap Album One|2013|STUDIO_LP|Jonwayne|Rap Album One
 Worldwide FM|Roman GianArthur|I-69|I-69|2013|SINGLE_EP|Roman GianArthur|I-69
 Worldwide FM|LION BABE|Treat Me Like Fire|LION BABE|2014|SINGLE_EP|LION BABE|LION BABE
 Worldwide FM|DāM-FunK|Killdat|Toeachizown|2009|STUDIO_LP|Dam-Funk|Toeachizown
 Worldwide FM|CHVRCHES|Recover (Cid Rim Remix)|Recover|2013|SINGLE_EP|CHVRCHES|Recover
 Worldwide FM|Jimmy Edgar|Let Yrself Be|Majenta|2012|STUDIO_LP|Jimmy Edgar|Let Yrself Be
-Worldwide FM|Maga Bo feat. Rosângela Macedo & Marcelo Yuka|No Balanço da Canoa|Quilombo do Futuro|2012|STUDIO_LP|Maga Bo|Quilombo do Futuro
+Worldwide FM|Maga Bo|No Balanço da Canoa|Quilombo do Futuro|2012|STUDIO_LP|Maga Bo|Quilombo do Futuro
 Worldwide FM|Sinkane|Shark Week|Mean Love|2014|STUDIO_LP|Sinkane|Mean Love
 Worldwide FM|Clap! Clap!|Viarejo|Tayi Bebba|2014|STUDIO_LP|Clap! Clap!|Tayi Bebba
-Worldwide FM|Jamie Lidell|Runaway|Jamie Lidell|2013|STUDIO_LP||
+Worldwide FM|Jamie Lidell|Run Away|Jamie Lidell|2013|STUDIO_LP||
 FlyLo FM|Flying Lotus feat. Niki Randa|Getting There|Until the Quiet Comes|2012|STUDIO_LP|Flying Lotus|Until the Quiet Comes
 FlyLo FM|Clams Casino|Crystals|Instrumental Relics|2013|STUDIO_LP||
 FlyLo FM|Flying Lotus|Crosswerved|FlyLo FM Exclusive|2013|NO_ART||
@@ -284,7 +284,7 @@ FlyLo FM|Machinedrum|She Died There|Room(s)|2011|STUDIO_LP||
 FlyLo FM|DJ Rashad & Heavee|It's Wack|WFM|2013|SINGLE_EP|Heavee|WFM
 FlyLo FM|Thundercat|Oh Sheit It's X|Apocalypse|2013|STUDIO_LP||
 FlyLo FM|Flying Lotus|Stonecutters|The Music of Grand Theft Auto V|2013|CANONICAL_OST_COMP|Flying Lotus|The Music of Grand Theft Auto V
-FlyLo FM|Shadow Child feat. Tymer|23|23|2012|SINGLE_EP|Shadow Child|23
+FlyLo FM|Shadow Child|23|23|2012|SINGLE_EP|Shadow Child|23
 FlyLo FM|Kingdom|Stalker Ha|Dreama|2011|SINGLE_EP|Kingdom|Night Slugs Allstars
 FlyLo FM|Aphex Twin|Windowlicker|Windowlicker|1999|SINGLE_EP|Aphex Twin|Windowlicker
 FlyLo FM|Curtis Mayfield|Eddie You Should Know Better|Superfly|1972|CANONICAL_OST_COMP|Curtis Mayfield|Superfly
@@ -301,7 +301,7 @@ FlyLo FM|DOOM|Masquatch|FlyLo FM Exclusive|2014|NO_ART|MF DOOM|
 FlyLo FM|Flying Lotus|Early Mountain|FlyLo FM Exclusive|2014|NO_ART||
 FlyLo FM|Dimlite|Into Vogon Skulls|Abscission|2012|STUDIO_LP||
 FlyLo FM|KNOWER|F--- The Makeup, Skip The Shower|Louis Cole and Genevieve Artadi|2010|STUDIO_LP|KNOWER|Louis Cole and Genevieve Artadi
-FlyLo FM|Kaskade|4 AM (Araabmuzik Remix)|FlyLo FM Exclusive|2014|NO_ART||
+FlyLo FM|Kaskade|4AM (AraabMuzik Streetz Tonight Remix)|FlyLo FM Exclusive|2014|NO_ART||
 The Lowdown 91.1|Aaron Neville|Hercules|Hercules|1973|SINGLE_EP|Aaron Neville|Hercules
 The Lowdown 91.1|B.T. Express|Do It ('Til You're Satisfied)|Do It ('Til You're Satisfied)|1974|STUDIO_LP||
 The Lowdown 91.1|El Chicano|Viva Tirado|Viva Tirado|1970|STUDIO_LP||
@@ -327,7 +327,7 @@ Radio Mirror Park|Battle Tapes|Feel the Same|Sleepwalker|2012|SINGLE_EP|Battle T
 Radio Mirror Park|Dan Croll|From Nowhere (Baardsen Remix)|Sweet Disarray|2014|STUDIO_LP|Dan Croll|From Nowhere
 Radio Mirror Park|DJ Mehdi|Lucky Boy (Outlines Remix)|Lucky Boy|2006|STUDIO_LP||
 Radio Mirror Park|Feathers|Dark Matter|If All Now Here|2013|STUDIO_LP||
-Radio Mirror Park|Jai Paul|Jasmine (Demo Version)|Jasmine|2012|SINGLE_EP|Jai Paul|Jasmine
+Radio Mirror Park|Jai Paul|Jasmine|Jasmine|2012|SINGLE_EP|Jai Paul|Jasmine
 Radio Mirror Park|Living Days|Little White Lie|Thrill Anybody?|2010|STUDIO_LP||
 Radio Mirror Park|Miami Horror|Sometimes|Illumination|2010|STUDIO_LP||
 Radio Mirror Park|Tony Castles|Heart in the Pipes (KAUF Remix)|Heart in the Pipes|2011|SINGLE_EP|Tony Castles|Heart in the Pipes
@@ -367,21 +367,21 @@ Space 103.2|Bootsy's Rubber Band|I'd Rather Be with You|Stretchin' Out in Bootsy
 Space 103.2|D-Train|You're the One for Me|You're the One for Me|1982|STUDIO_LP||
 Space 103.2|Eddie Murphy|Party All the Time|How Could It Be|1985|STUDIO_LP||
 Space 103.2|Evelyn "Champagne" King|I'm in Love|I'm in Love|1981|STUDIO_LP||
-Space 103.2|Kano|Can't Hold Back (Your Loving)|New York Cake|1981|STUDIO_LP||
+Space 103.2|Kano|Can't Hold Back (Your Lovin')|New York Cake|1981|STUDIO_LP||
 Space 103.2|Kleeer|Tonight|Intimate Connection|1984|STUDIO_LP||
 Space 103.2|Bernard Wright|Haboglabotribin'|'Nard|1981|STUDIO_LP||
 Space 103.2|One Way|Cutie Pie|Who's Foolin' Who|1982|STUDIO_LP||
 Space 103.2|Rick James|Give It to Me Baby|Street Songs|1981|STUDIO_LP||
 Space 103.2|Sho Nuff|Funkasize You|From the Gut to the Butt|1978|STUDIO_LP||
 Space 103.2|Stevie Wonder|Skeletons|Characters|1987|STUDIO_LP||
-Space 103.2|Taana Gardner|Heartbeat (Club Version)|Heartbeat|1981|SINGLE_EP|Taana Gardner|Heartbeat
+Space 103.2|Taana Gardner|Heartbeat|Heartbeat|1981|SINGLE_EP|Taana Gardner|Heartbeat
 Space 103.2|Zapp|Heartbreaker (Part I & Part II)|Zapp III|1983|STUDIO_LP|Zapp|Zapp III
 Space 103.2|Dazz Band|Joystick|Joystick|1983|STUDIO_LP||
 Space 103.2|Roger|Do It Roger|The Many Facets of Roger|1981|STUDIO_LP||
 Space 103.2|Imagination|Flashback|Body Talk|1981|STUDIO_LP||
 Space 103.2|Parliament|Mothership Connection (Star Child)|Mothership Connection|1975|STUDIO_LP||
-Space 103.2|The Fatback Band|Gotta Get My Hands on Some (Money)|XII|1979|STUDIO_LP||
-Space 103.2|Billy Ocean|Nights (Feel Like Gettin' Down)|Nights (Feel Like Gettin' Down)|1981|STUDIO_LP||
+Space 103.2|Fatback Band|Gotta Get My Hands (On Some Money)|XII|1979|STUDIO_LP||
+Space 103.2|Billy Ocean|Nights (Feel Like Getting Down)|Nights (Feel Like Gettin' Down)|1981|STUDIO_LP||
 Space 103.2|Parliament|Flash Light|Funkentelechy Vs. the Placebo Syndrome|1977|STUDIO_LP||
 Space 103.2|Central Line|Walking into Sunshine|Central Line|1981|STUDIO_LP||
 Space 103.2|Cameo|Back and Forth|Word Up!|1986|STUDIO_LP||
@@ -690,3 +690,245 @@ Radio Los Santos|Rich The Kid & Mike Dean|Blue Cheese|The Contract Exclusive|202
 Radio Los Santos|Mozzy & YG|Hoppin' Out|The Contract Exclusive|2021|NO_ART||
 Radio Los Santos|Tia Corine|Coochie|34Corine|2020|STUDIO_LP||
 West Coast Classics|40 Glocc|Papa's Lil Soldier|Outspoken Vol. 2|2006|NO_ART||
+Los Santos Underground Radio|Carl Finlow|Convergence|Introspective|2018|STUDIO_LP||
+Los Santos Underground Radio|Caravaca|Yes I Do|Yes I Do|2017|SINGLE_EP||
+Los Santos Underground Radio|Warp Factor 9|The Atmospherian (Tornado Wallace Remix)|The Atmospheric|2017|SINGLE_EP||
+Los Santos Underground Radio|Mashrou' Leila|Roman (Bas Ibellini Mix)|Ibn El Leil (Remixes)|2018|SINGLE_EP|Mashrou' Leila|Ibn El Leil
+Los Santos Underground Radio|Future Four|Connection (I-Cube Rework)|Connection|2018|SINGLE_EP||
+Los Santos Underground Radio|Rite de Passage|Quinquerime|Kale Plankieren - Dutch Cassette Rarities 1981-1985, Vol. 1|2018|CANONICAL_OST_COMP|Rite de Passage|Kale Plankieren
+Los Santos Underground Radio|The Egyptian Lover|Electro Pharaoh (Instrumental)|Electro Pharaoh|2013|SINGLE_EP||
+Los Santos Underground Radio|Marcus L.|Telstar|Telstar|2018|SINGLE_EP||
+Los Santos Underground Radio|Romanthony|Bring U Up (Deetron Edit)|Bring U Up (2012 Remixes)|2012|STUDIO_LP||
+Los Santos Underground Radio|Solar|5 Seconds|Various Squirrels Vol. 1|2017|SINGLE_EP|Solar|Various Squirrels Vol. 1
+Los Santos Underground Radio|Sharif Laffrey|And Dance|And Dance|2018|SINGLE_EP||
+Los Santos Underground Radio|Ron Hardy|Sensation (Dub Version)|Sensation|1986|SINGLE_EP||
+Los Santos Underground Radio|AUX 88|Sharivari (Digital Original Aux 88 Mix)|Sharivari 2013|2013|SINGLE_EP|AUX 88|Sharivari 2013
+Los Santos Underground Radio|Oni Ayhun|OAR03-B|OAR003|2009|SINGLE_EP|Oni Ayhun|OAR003
+Los Santos Underground Radio|TCK feat. JG|Reach Out Your Hand (Erol Alkan Rework) - GTA Edit|Reach Out (feat. Joe Goddard)|2018|SINGLE_EP|Tuff City Kids|Reach Out
+Los Santos Underground Radio|Derrick Carter|Where Ya At|Unfinished Business Vol 2|2003|CANONICAL_OST_COMP|Derrick Carter|Unfinished Business Vol 2
+Los Santos Underground Radio|Tiga|Bugatti|No Fantasy Required|2016|STUDIO_LP||
+Los Santos Underground Radio|Metro Area|Miura|Metro Area|2002|STUDIO_LP||
+Los Santos Underground Radio|The Black Madonna|A Jealous Heart Never Rests|Los Santos Underground Radio Exclusive|2018|NO_ART||
+Los Santos Underground Radio|Art of Noise|Beat Box|(Who's Afraid of) The Art of Noise?|1984|STUDIO_LP|Art of Noise|Who's Afraid of the Art of Noise
+Los Santos Underground Radio|The Black Madonna feat. Jamie Principle|We Still Believe|We Still Believe|2024|SINGLE_EP|The Blessed Madonna|We Still Believe
+Los Santos Underground Radio|Nancy Martin|Can't Believe|Can't Believe|1982|SINGLE_EP||
+Los Santos Underground Radio|P-Funk All Stars|Hydraulic Pump Pt. 3|Hydraulic Funk|1995|STUDIO_LP||
+Los Santos Underground Radio|Steve Poindexter|Computer Madness|Work That Mutha Fucker|1989|SINGLE_EP||
+Los Santos Underground Radio|Ten City|Devotion|Foundation|1989|STUDIO_LP||
+Los Santos Underground Radio|The Black Madonna|We Can Never Be Apart|Los Santos Underground Radio Exclusive|2018|NO_ART||
+Los Santos Underground Radio|Joe Jackson|Steppin' Out|Night and Day|1982|STUDIO_LP||
+Los Santos Underground Radio|The Black Madonna|He Is The Voice I Hear|He Is the Voice I Hear|2017|SINGLE_EP|The Blessed Madonna|He Is the Voice I Hear
+Los Santos Underground Radio|Am$trad Billionaire|The Plan|Galaxy 500|2013|SINGLE_EP||
+Los Santos Underground Radio|Ara Koufax|Natural States (Edit)|Natural States / Base|2017|SINGLE_EP||
+Los Santos Underground Radio|Swayzak|In The Car Crash (Headgear's Always Crashing In The Same Car Mix)|In the Car Crash|2003|SINGLE_EP||
+Los Santos Underground Radio|D. Lynnwood|Bitcoins (Original Mix)|Connect|2018|SINGLE_EP||
+Los Santos Underground Radio|Bryan Ferry|Don't Stop The Dance (Todd Terje Remix)|Don't Stop the Dance (Remixes)|1985|SINGLE_EP|Bryan Ferry|Don't Stop the Dance
+Los Santos Underground Radio|Denis Horvat|Madness Of Many|Four to the Floor 12|2018|CANONICAL_OST_COMP|Denis Horvat|Four to the Floor 12
+Los Santos Underground Radio|Johannes Brecht|Incoherence|Los Santos Underground Radio Exclusive|2018|NO_ART||
+Los Santos Underground Radio|Solomun|Ich Muss Los|Customer Is King|2018|SINGLE_EP|Solomun|Customer Is King EP
+Los Santos Underground Radio|Matthew Dear|Monster|Four to the Floor 12|2018|CANONICAL_OST_COMP|Matthew Dear|Four to the Floor 12
+Los Santos Underground Radio|Truncate|WRKTRX3|Wrktrx|2017|SINGLE_EP|Truncate|Wrktrx
+Los Santos Underground Radio|Floorplan|Spin (Original Mix)|Victorious|2016|STUDIO_LP||
+Los Santos Underground Radio|Cevin Fisher|The Freaks Come Out (Original 2000 Freaks Mix)|The Freaks Come Out|1998|STUDIO_LP||
+Los Santos Underground Radio|Chris Lum|You're Mine (Clean Version)|Feelin' High (Thinking of You)|2002|SINGLE_EP||
+Los Santos Underground Radio|Alex Metric & Ten Ven|The Q|Transmission 1 EP|2018|SINGLE_EP||
+Los Santos Underground Radio|Solomun|Customer Is King|Customer Is King|2018|SINGLE_EP|Solomun|Customer Is King EP
+Los Santos Underground Radio|Adam Port|Planet 9|Planet 9|2018|SINGLE_EP|Adam Port|Planet 9 EP
+Los Santos Underground Radio|Dubfire|The End To My Beginning|Four to the Floor 13|2018|CANONICAL_OST_COMP|Dubfire|Four To The Floor 13
+Los Santos Underground Radio|Leonard Cohen|You Want It Darker (Solomun Remix)|You Want It Darker|2016|STUDIO_LP||
+Los Santos Underground Radio|Tale of Us|Overture|Los Santos Underground Radio Exclusive|2018|NO_ART||
+Los Santos Underground Radio|Tale of Us|1911|Los Santos Underground Radio Exclusive|2018|NO_ART||
+Los Santos Underground Radio|Tale of Us|Trevor's Dream|Los Santos Underground Radio Exclusive|2018|NO_ART||
+Los Santos Underground Radio|Tale of Us|Vinewood Blues|Los Santos Underground Radio Exclusive|2018|NO_ART||
+Los Santos Underground Radio|Tale of Us|Anywhere|Los Santos Underground Radio Exclusive|2018|NO_ART||
+Los Santos Underground Radio|Tale of Us|Symphony Of The Night|Los Santos Underground Radio Exclusive|2018|NO_ART||
+Los Santos Underground Radio|Tale of Us|Another World|Los Santos Underground Radio Exclusive|2018|NO_ART||
+Los Santos Underground Radio|Tale of Us|The Portal|Los Santos Underground Radio Exclusive|2018|NO_ART||
+Los Santos Underground Radio|Tale of Us|Solitude|Los Santos Underground Radio Exclusive|2018|NO_ART||
+Los Santos Underground Radio|Tale of Us|Morgan's Fate|Los Santos Underground Radio Exclusive|2018|NO_ART||
+Los Santos Underground Radio|Tale of Us|Fisherman's Horizon|Los Santos Underground Radio Exclusive|2018|NO_ART||
+Los Santos Underground Radio|Tale of Us|Myst|Los Santos Underground Radio Exclusive|2018|NO_ART||
+Los Santos Underground Radio|Tale of Us|Seeds|Los Santos Underground Radio Exclusive|2018|NO_ART||
+Los Santos Underground Radio|Tale of Us|Endless Journey|Los Santos Underground Radio Exclusive|2018|NO_ART||
+Los Santos Underground Radio|Tale of Us|Valkyr|Los Santos Underground Radio Exclusive|2018|NO_ART||
+Los Santos Underground Radio|Tale of Us|In Hyrule|Los Santos Underground Radio Exclusive|2018|NO_ART||
+Los Santos Underground Radio|Tale of Us|Disgracelands|Los Santos Underground Radio Exclusive|2018|NO_ART||
+Los Santos Underground Radio|Tale of Us|Heart Of Darkness|Los Santos Underground Radio Exclusive|2018|NO_ART||
+Music Locker Radio|Professor Rhythm|Professor 3|Professor 3|2018|STUDIO_LP||
+Music Locker Radio|Klein & MBO|The MBO Theme|The MBO Theme|2019|SINGLE_EP||
+Music Locker Radio|Plastic Mode|Baja Imperial (Maxi Version)|Plastic Mode|2011|STUDIO_LP||
+Music Locker Radio|L'Amour feat. Krystal|Let's Make Love Tonight|Horse Meat Disco 4|2014|CANONICAL_OST_COMP|L'Amour|Horse Meat Disco 4
+Music Locker Radio|Shirley Lites|Heat You Up (Melt You Down) (Instrumental)|Heat You Up (Melt You Down)|1983|SINGLE_EP||
+Music Locker Radio|Shannon|Let The Music Play (Dub Version)|Let the Music Play|1983|STUDIO_LP||
+Music Locker Radio|Night Moves|Transdance (New York Disco Mix)|Transdance (Remix)|2017|SINGLE_EP||
+Music Locker Radio|N.O.I.A.|The Rule To Survive (Prins Thomas Remix)|The Rule to Survive|1983|SINGLE_EP||
+Music Locker Radio|Tobias Bernstrup|27|Re-Animate Me|2002|STUDIO_LP||
+Music Locker Radio|Baby's Gang|Happy Song (Remix)|Challenger|1985|STUDIO_LP||
+Music Locker Radio|Masalo|New Dance|New Dance|2019|SINGLE_EP||
+Music Locker Radio|Diva|Get Up|Music Locker Radio Exclusive|2020|NO_ART||
+Music Locker Radio|Mario Diaz|Can You Feel It (Jackin Up The Dub 12" Mix)|Can You Feel It|1988|SINGLE_EP||
+Music Locker Radio|Scrappy|Freeze (Limelight Mix)|Acid House + Medusa's - Chicago, 1987-1992|2024|CANONICAL_OST_COMP|Scrappy|Acid House + Medusa's
+Music Locker Radio|B Beat Girls|For The Same Man|For the Same Man|1983|SINGLE_EP||
+Music Locker Radio|Greg Lee|Got U On My Mind|History Of House Music Vol. 2 - Blast Off With Big Shot!|1991|CANONICAL_OST_COMP|Greg Lee|History Of House Music
+Music Locker Radio|Robert Owens|Visions|Rhythms In Me|2018|STUDIO_LP||
+Music Locker Radio|Lisa Lee|When Can I Call You (Tommy Musto & Frankie Bones British Telecom Mix)|When Can I Call You|1989|SINGLE_EP|Rhano Burrell|When Can I Call You
+Music Locker Radio|Pierre's Pfantasy Club|Dream Girl (Original Ralphi Rosario Club Mix)|Fantasy Girl|1987|SINGLE_EP||
+Music Locker Radio|S.L.F.|Show Me What You Got (Acid Mix - Part 1)|This Ain't Chicago|2012|CANONICAL_OST_COMP|S.L.F.|This Ain't Chicago
+Music Locker Radio|Phortune|String Free (Club LeRay Mix)|Phuture and Other Classics from DJ Pierre|1980|CANONICAL_OST_COMP|Phortune|Phuture and Other Classics from DJ Pierre
+Music Locker Radio|Kamazu|Indaba Kabani|The Best Of|2016|CANONICAL_OST_COMP||
+Music Locker Radio|Rampa|Newborn Soul|Newborn Soul|2015|SINGLE_EP||
+Music Locker Radio|&ME|The Rapture Pt.II|The Rapture Pt.II|2018|SINGLE_EP||
+Music Locker Radio|Jai Paul|Crush (Unfinished) (Adam Port Edit)|Leak 04-13 (Bait Ones)|2013|STUDIO_LP||
+Music Locker Radio|Rampa & WhoMadeWho|Tell Me Are We|They Will EP|2019|SINGLE_EP|Rampa|They Will EP
+Music Locker Radio|Joris Voorn & Matthew Dear|Homeland (&ME Remix + Jinadu Vocals)|Nobody Knows|2014|STUDIO_LP||
+Music Locker Radio|RÜFÜS DU SOL|Underwater (Adam Port Remix)|Underwater|2018|SINGLE_EP|RÜFÜS DU SOL|Underwater
+Music Locker Radio|&ME|Garden|Terrace / Garden|2019|SINGLE_EP||
+Music Locker Radio|Adam Port|Ganesha Song|Ganesha Song|2017|SINGLE_EP||
+Music Locker Radio|ÂME|No War (Rampa Remix)|Dream House|2018|STUDIO_LP|Âme|Dream House
+Music Locker Radio|Westbam feat. Richard Butler|You Need The Drugs (&ME Remix)|You Need the Drugs|2020|SINGLE_EP|Westbam|You Need the Drugs
+Music Locker Radio|Nomi & Rampa|Inside|Inside|2010|STUDIO_LP|Nomi Ruiz|Inside
+Music Locker Radio|Cubicolor|No Dancers (Adam Port Remix)|No Dancers (Adam Port Remix)|2019|SINGLE_EP||
+Music Locker Radio|Manqo|Won't Change (Rampa Retouch)|Won't Change / Nen Lambo|2020|SINGLE_EP||
+Music Locker Radio|&ME feat. Atelier|Starting Again|1995|2019|SINGLE_EP|&ME|1995
+Music Locker Radio|Xinobi|Far Away Place (Rampa Remix)|Far Away Place (Rampa Remix)|2018|SINGLE_EP||
+Music Locker Radio|&ME|The Rapture|Avalon EP|2017|SINGLE_EP||
+Music Locker Radio|Keinemusik|Muyè|You Are Safe|2017|STUDIO_LP|Rampa|You Are Safe
+Music Locker Radio|&ME|In Your Eyes|In Your Eyes|2018|SINGLE_EP||
+Music Locker Radio|Rampa|Sunday|Sunday|2018|SINGLE_EP||
+Music Locker Radio|NTEIBINT & Stella|A State Nearby (Adam Port Calypso Remix)|A State Nearby (Adam Port Calypso Remix)|2018|SINGLE_EP|NTEIBINT|A State Nearby
+Music Locker Radio|&ME|Fairchild|Hand in Hand|2019|SINGLE_EP|&ME|Hand in Hand EP
+Music Locker Radio|Rampa feat. Chiara Noriko|For This|Hand in Hand|2019|SINGLE_EP|Rampa|Hand in Hand EP
+Music Locker Radio|Here Is Why|Tonight (Adam Port 12" Autobahn Edit)|Sonnenfinsternis|2016|SINGLE_EP||
+Music Locker Radio|Adam Port|White Noise Romantica|White Noise Romantica|2020|SINGLE_EP||
+Music Locker Radio|Osunlade, Pastaboys|Deep Musique (Rampa Remix)|Rebirth 10 Remixed, Vol. 1|2017|SINGLE_EP|Pastaboys|Rebirth 10 Remixed, Vol. 1
+Music Locker Radio|&ME|After Dark|After Dark|2014|SINGLE_EP||
+Music Locker Radio|Reznik & Mikesh|It's Not You It's Me (Adam Port Remix)|Human Factor|2020|SINGLE_EP||
+Music Locker Radio|&ME|Shadows|Shadows|2016|SINGLE_EP||
+Music Locker Radio|Simple Symmetry|Enkidu (Adam Port's Tulum By Night Edit)|Gilgamesh|2019|SINGLE_EP||
+Music Locker Radio|Rampa|2000|2000|2021|SINGLE_EP||
+Music Locker Radio|&ME|1995|1995|2019|SINGLE_EP||
+Music Locker Radio|Rampa|Terrace|Terrace / Garden|2019|SINGLE_EP||
+Music Locker Radio|&ME|Woods|Trilogy|2015|SINGLE_EP||
+Music Locker Radio|Télépopmusik feat. Young & Sick|Connection (Reznik & Mikesh Remix)|Connection|2019|SINGLE_EP|Télépopmusik|Connection
+Music Locker Radio|Bell Towers|Want You (Need You) (Adam Port Remix)|Want You (Need You) (Adam Port Remix)|2021|SINGLE_EP||
+Music Locker Radio|Keinemusik|Civilist|You Are Safe|2017|STUDIO_LP|Rampa|You Are Safe
+Music Locker Radio|Rampa|Bimma|Hall Of Violence EP|2017|SINGLE_EP||
+Music Locker Radio|Adam Port & Stereo MC's|Place|Workparty Five|2014|SINGLE_EP|Adam Port|Workparty Five
+Music Locker Radio|Honey Dijon, John Mendelsohn & Tim K|Thunda (Rampa Remix)|Xtra EP|2015|SINGLE_EP||
+Music Locker Radio|&ME|Solaris|The Rapture Pt.II|2018|SINGLE_EP||
+Music Locker Radio|Adam Port|Do You Still Think Of Me?|Do You Still Think of Me?|2018|SINGLE_EP||
+Music Locker Radio|&ME feat. Sabota|Trilogy|Trilogy|2015|SINGLE_EP|&ME|Trilogy
+Music Locker Radio|Rampa|Purge|Sunday|2018|SINGLE_EP||
+Music Locker Radio|Simian Mobile Disco feat. Deep Throat Choir|Caught In A Wave (&ME Remix)|Murmurations|2018|STUDIO_LP|Simian Mobile Disco|Murmurations
+Music Locker Radio|Yeah But No|Run Run Run (Adam Port Remix)|White Noise Romantica|2020|SINGLE_EP||
+Music Locker Radio|Rampa|528Hz|The Touch|2017|SINGLE_EP||
+Music Locker Radio|Palms Trax|Petu (Dub Mix)|Petu (Dub Mix)|2020|SINGLE_EP||
+Music Locker Radio|Moodymann|I Can't Kick This Feeling When it Hits|Silentintroduction|1997|STUDIO_LP||
+Music Locker Radio|Dopplereffekt|Pornoviewer|Gesamtkunstwerk|2007|STUDIO_LP||
+Music Locker Radio|The Dirtbombs|Sharivari|Party Store|2011|STUDIO_LP||
+Music Locker Radio|Andres|New For U (Live)|Panorama Bar 04|2012|CANONICAL_OST_COMP|Andres|Panorama Bar 04
+Music Locker Radio|Kyle Hall & Kero|Zug Island|Zug Island|2012|SINGLE_EP||
+Music Locker Radio|Norm Talley|Cosmic Wave (Delano Smith Remix)|Cosmic Waves|2022|SINGLE_EP||
+Music Locker Radio|AUX 88|My A.U.X. Mind|Music Locker Radio Exclusive|2020|NO_ART||
+Music Locker Radio|Cybonix|Cybonix Groove|Music Locker Radio Exclusive|2020|NO_ART||
+Music Locker Radio|Moodymann|I Think Of Saturday|Sinner: KDJ-48|2019|STUDIO_LP||
+Music Locker Radio|Moodymann|I'll Provide|Sinner: KDJ-48|2019|STUDIO_LP||
+Music Locker Radio|Paperclip People|Oscillator|The Secret Tapes of Dr. Eich|1996|STUDIO_LP||
+Music Locker Radio|Blake Baxter|When We Used To Play|Music Locker Radio Exclusive|2020|NO_ART||
+Music Locker Radio|Moodymann|JAN|Music Locker Radio Exclusive|2020|NO_ART||
+Music Locker Radio|Norma Jean Bell|I'm The Baddest Bitch|Music Locker Radio Exclusive|2020|NO_ART||
+Music Locker Radio|Roberta Sweed|Runaway|Black Mahogani|2004|STUDIO_LP|Moodymann|Black Mahogani
+Music Locker Radio|GMI/UHM|Formula For Passion|Music Locker Radio Exclusive|2020|NO_ART||
+Music Locker Radio|Waajeed|Power In Numbers|From the Dirt|2018|STUDIO_LP||
+Music Locker Radio|Eddie Fowlkes|Time To Express|Reactivate Five - Pure Trance And Techno|1992|CANONICAL_OST_COMP|Eddie Fowlkes|Reactivate Five
+Music Locker Radio|Sheefy Mcfly|Thinkin Bout You|Music Locker Radio Exclusive|2020|NO_ART||
+Music Locker Radio|Amp Fiddler|Over U|Music Locker Radio Exclusive|2020|NO_ART||
+Music Locker Radio|Gil Scott-Heron|We Almost Lost Detroit|Live At The Town & Country 1988|1978|STUDIO_LP|Gil Scott-Heron|Live At The Town & Country 1988
+Music Locker Radio|Apollo Brown feat. Planet Asia|Get Back|Anchovies|2017|STUDIO_LP|Apollo Brown|Anchovies
+Music Locker Radio|EGB|Shhhh|Music Locker Radio Exclusive|2020|NO_ART||
+Music Locker Radio|EGB|Clout|Music Locker Radio Exclusive|2020|NO_ART||
+Music Locker Radio|Moodymann|Sinner|Sinner: KDJ-48|2019|STUDIO_LP||
+Music Locker Radio|Pirahnahead & Diviniti|Love|Love Will Stay|2005|SINGLE_EP|Diviniti|Love Will Stay
+Music Locker Radio|Moodymann|Got Me Coming Back Rite Now|Sinner: KDJ-48|2019|STUDIO_LP||
+Music Locker Radio|Theo Parrish|Soul Control|Sound Sculptures, Vol. 1|2007|STUDIO_LP||
+Music Locker Radio|Marcellus Pittman|Red Dogon Star|Music Locker Radio Exclusive|2020|NO_ART||
+Music Locker Radio|Moodymann|Rectify|Movement: Torino Music Festival|2011|CANONICAL_OST_COMP|Moodymann|Movement: Torino Music Festival
+Music Locker Radio|Moodymann feat. Pitch Black City|Runaway|Black Mahogani|2004|STUDIO_LP|Moodymann|Black Mahogani
+Music Locker Radio|Moodymann|Let Me Show You Love|Taken Away|2020|STUDIO_LP||
+Music Locker Radio|Amp Fiddler feat. Moodymann|I Get Moody Sometimes|Amp Dog Knights|2017|STUDIO_LP|Amp Fiddler|Amp Dog Knights
+Music Locker Radio|Moodymann|No|Moodymann|2014|STUDIO_LP||
+Music Locker Radio|Moodymann|It's 2 Late 4 U & Me|Music Locker Radio Exclusive|2020|NO_ART||
+Music Locker Radio|Moodymann|Got 2 Make It 2 Heaven|Music Locker Radio Exclusive|2020|NO_ART||
+Music Locker Radio|Moodymann|Freeki Muthafucka|Moodymann|2014|STUDIO_LP||
+Music Locker Radio|Moodymann|I Got Werk|Moodymann|2014|STUDIO_LP||
+Music Locker Radio|Moodymann|1988|1988 (From Grand Theft Auto Online: The Cayo Perico Heist)|2020|SINGLE_EP|Moodymann|1988
+Media Player|Seth Troxler|Lumartes (Edited Version)|Lumartes|2021|SINGLE_EP||
+Media Player|Sama' Abdulhadi|Reverie|Reverie|2021|SINGLE_EP||
+Media Player|Rampa|The Church|The Church|2021|SINGLE_EP||
+Media Player|Deichkind|Autonom (Dixon Edit)|Monday Dreamin'|2021|CANONICAL_OST_COMP|Dixon|Monday Dreamin'
+Media Player|Kerri Chandler|You|Monday Dreamin'|2021|CANONICAL_OST_COMP|Kerri Chandler|Monday Dreamin'
+Media Player|tINI feat. Amiture|What If, Then What?|What If, Then What?|2021|SINGLE_EP|tINI|What If, Then What?
+Media Player|DJ Tennis feat. Ashee|Atlanta|Atlanta|2021|SINGLE_EP|DJ Tennis|Atlanta
+Media Player|Moodymann feat. CD|Keep On Coming|Keep on Coming|2021|SINGLE_EP|Moodymann|Keep on Coming
+Media Player|Jamie Jones|Laser Lass|Laser Lass|2021|SINGLE_EP||
+Media Player|Mano Le Tough|As If To Say|As If to Say|2021|SINGLE_EP||
+Media Player|Butch feat. Kemelion|Raindrops|Raindrops|2021|SINGLE_EP|Butch|Raindrops
+Media Player|Carl Craig|Forever Free|Forever Free|2021|SINGLE_EP||
+Media Player|Margaret Dygas|Wishing Well|Wishing Well|2021|SINGLE_EP||
+Media Player|Red Axes|Calib|Calib|2021|SINGLE_EP||
+Media Player|Luciano|Mantra For Lizzie|Mantra for Lizzie|2021|SINGLE_EP||
+Media Player|Lost Souls of Saturn & TOKiMONSTA|Revision of the Past|Revision of the Past|2021|SINGLE_EP|Lost Souls of Saturn|Revision of the Past
+Media Player|Adam Beyer|Break It Up|Break It Up|2021|SINGLE_EP||
+Media Player|Tale of Us|Nova Two|Nova Two|2021|SINGLE_EP||
+Media Player|Bedouin|Up In Flames|Up in Flames|2021|SINGLE_EP||
+Media Player|Damian Lazarus feat. Robert Owens|The Future|The Future|2021|SINGLE_EP|Damian Lazarus|The Future
+Media Player|Sama' Abdulhadi / Jamie Jones|Reverie (Edited) / Laser Lass (Edited)|Monday Dreamin'|2021|CANONICAL_OST_COMP|Sama' Abdulhadi|Monday Dreamin'
+Media Player|Thundercat|Them Changes|Drunk|2017|STUDIO_LP||
+Media Player|Christion|Pimp This Love|Streets Is Watching (Original Motion Picture Soundtrack)|1998|CANONICAL_OST_COMP|Christión|Streets Is Watching
+Media Player|Atlanta Rhythm Section|So Into You|A Rock and Roll Alternative|1976|STUDIO_LP||
+Media Player|Ro James|GA$|ELDORADO|2016|STUDIO_LP||
+Media Player|Claudja Barry|For The Sake Of Love|Sweet Dynamite|1977|SINGLE_EP||
+Media Player|Barbara Mcnair|My World Is Empty Without You|The Complete Motown Singles Vol. 7: 1967|2007|CANONICAL_OST_COMP|Barbara McNair|The Complete Motown Singles Vol. 7: 1967
+Media Player|MFSB|Plenty Good Lovin'|Summertime|1976|STUDIO_LP||
+Media Player|The Emotions|I Don't Wanna Lose Your Love|Flowers|1976|STUDIO_LP||
+Media Player|Bell & James|Livin' It Up (Friday Night)|Bell & James|1978|STUDIO_LP||
+Media Player|Jesse Johnson / Moodymann|Where The Devil Plays|Media Player Exclusive|2021|NO_ART||
+Media Player|Stavroz|Gold Town|Gold Town EP|2017|SINGLE_EP||
+Media Player|Larry Heard|Lamentation|Soundtrack From the Duality Double-Play|2005|STUDIO_LP|Loosefingers|Soundtrack From the Duality Double-Play
+Media Player|Mobb Deep|Cradle to the Grave|The Infamous|1995|STUDIO_LP||
+Media Player|Nipsey Hussle|Checc Me Out|Crenshaw|2013|STUDIO_LP||
+Media Player|Dam-Funk|Hood Pass Intact|Toeachizown|2009|STUDIO_LP||
+Media Player|Shade Sheist|Where I Wanna Be|Informal Introduction|2002|STUDIO_LP||
+Media Player|LTJ Xperience feat. Anduze|Bad Side|Deepening of A Groove|2019|STUDIO_LP|LTJ Xperience|Deepening of A Groove
+Media Player|Aurra|Make Up Your Mind|A Little Love|1982|STUDIO_LP||
+Media Player|Puff Daddy & The Family feat. Black Rob|I Love You Baby|No Way Out|1997|STUDIO_LP|Puff Daddy|No Way Out
+Media Player|Teena Marie|Deja Vu|Wild and Peaceful|1979|STUDIO_LP||
+Media Player|Rick James|Hollywood|Come Get It!|1978|STUDIO_LP||
+Media Player|Joey Purp|Elastic|Elastic|2018|SINGLE_EP||
+Media Player|Channel Tres|Skate Depot (MOODYMANN REMIX)|skate depot|2020|SINGLE_EP||
+Media Player|Marvin Belton|The Letter|The Letter EP|2010|SINGLE_EP||
+Media Player|Moodymann|Basement Party|Media Player Exclusive|2021|NO_ART||
+Media Player|Moodymann|Pray 4 Love|Media Player Exclusive|2021|NO_ART||
+Media Player|Moodymann|Technologystolemyvinyle|Media Player Exclusive|2021|NO_ART||
+Media Player|Sandy Barber|I Think I'll Do Some Steppin On My Own (Opolopo Rework)|I Think I'll Do Some Stepping (On My Own) - OPOLOPO Rework|2012|SINGLE_EP|Sandy Barber|I Think I'll Do Some Stepping (On My Own)
+Media Player|Moodymann|9 Nights 2 Nowhere|Media Player Exclusive|2021|NO_ART||
+Media Player|NEZ feat. Gangsta Boo & Moodymann|Freaks|Circoloco Records & Nez Present Clr 002|2022|SINGLE_EP|NEZ|Circoloco Records & Nez Present Clr 002
+Media Player|Obie Trice feat. Nate Dogg|The Set Up|Cheers|2003|STUDIO_LP|Obie Trice|Cheers
+Media Player|José James|Love Conversation|Blackmagic|2010|STUDIO_LP||
+Media Player|Moodymann|Misled|Silentintroduction|1997|STUDIO_LP||
+Media Player|Teena Marie|I Need Your Lovin'|Irons in the Fire|1980|STUDIO_LP||
+Media Player|DaM-FunK|The Contract - Space|DāM-FunK Presents The Music of Grand Theft Auto Online Original Score|2023|CANONICAL_OST_COMP|Dam-Funk|DāM-FunK Presents The Music of Grand Theft Auto Online
+Media Player|SOULWAX|Los Santos Drug Wars|DāM-FunK Presents The Music of Grand Theft Auto Online Original Score|2023|CANONICAL_OST_COMP|Dam-Funk|DāM-FunK Presents The Music of Grand Theft Auto Online
+Media Player|NICK HOOK|The Diamond Casino Heist|DāM-FunK Presents The Music of Grand Theft Auto Online Original Score|2023|CANONICAL_OST_COMP|Dam-Funk|DāM-FunK Presents The Music of Grand Theft Auto Online
+Media Player|RAMPA|The Cayo Perico Heist II|DāM-FunK Presents The Music of Grand Theft Auto Online Original Score|2023|CANONICAL_OST_COMP|Dam-Funk|DāM-FunK Presents The Music of Grand Theft Auto Online
+Media Player|OH NO|Lowriders|DāM-FunK Presents The Music of Grand Theft Auto Online Original Score|2023|CANONICAL_OST_COMP|Dam-Funk|DāM-FunK Presents The Music of Grand Theft Auto Online
+Media Player|HOLY FUCK|Bikers|DāM-FunK Presents The Music of Grand Theft Auto Online Original Score|2023|CANONICAL_OST_COMP|Dam-Funk|DāM-FunK Presents The Music of Grand Theft Auto Online
+Media Player|HEALTH|Arena Wars|DāM-FunK Presents The Music of Grand Theft Auto Online Original Score|2023|CANONICAL_OST_COMP|Dam-Funk|DāM-FunK Presents The Music of Grand Theft Auto Online
+Media Player|&ME|The Cayo Perico Heist I|DāM-FunK Presents The Music of Grand Theft Auto Online Original Score|2023|CANONICAL_OST_COMP|Dam-Funk|DāM-FunK Presents The Music of Grand Theft Auto Online
+Media Player|DaM-FunK|The Contract - The Journey|DāM-FunK Presents The Music of Grand Theft Auto Online Original Score|2023|CANONICAL_OST_COMP|Dam-Funk|DāM-FunK Presents The Music of Grand Theft Auto Online
+Media Player|DaM-FunK|The Contract - Mass|DāM-FunK Presents The Music of Grand Theft Auto Online Original Score|2023|CANONICAL_OST_COMP|Dam-Funk|DāM-FunK Presents The Music of Grand Theft Auto Online
+Media Player|SHOW ME THE BODY|Smuggler's Run|DāM-FunK Presents The Music of Grand Theft Auto Online Original Score|2023|CANONICAL_OST_COMP|Dam-Funk|DāM-FunK Presents The Music of Grand Theft Auto Online
+Media Player|TAKE A DAYTRIP|Import/Export|DāM-FunK Presents The Music of Grand Theft Auto Online Original Score|2023|CANONICAL_OST_COMP|Dam-Funk|DāM-FunK Presents The Music of Grand Theft Auto Online
+Media Player|JAMES CURD AKA GREENSKEEPERS|Executives And Other Criminals|DāM-FunK Presents The Music of Grand Theft Auto Online Original Score|2023|CANONICAL_OST_COMP|Dam-Funk|DāM-FunK Presents The Music of Grand Theft Auto Online
+Media Player|DaM-FunK|The Contract - House Call|DāM-FunK Presents The Music of Grand Theft Auto Online Original Score|2023|CANONICAL_OST_COMP|Dam-Funk|DāM-FunK Presents The Music of Grand Theft Auto Online
+Media Player|DaM-FunK|The Contract - Smooth Kill|DāM-FunK Presents The Music of Grand Theft Auto Online Original Score|2023|CANONICAL_OST_COMP|Dam-Funk|DāM-FunK Presents The Music of Grand Theft Auto Online
