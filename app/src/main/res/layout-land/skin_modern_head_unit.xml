@@ -10,21 +10,39 @@
     android:paddingTop="8dp"
     android:paddingBottom="8dp">
 
-    <!-- Compact Top Infotainment Header Bar -->
+    <androidx.constraintlayout.widget.Guideline
+        android:id="@+id/skinLandOuterSplitGuideline"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        app:layout_constraintGuide_percent="0.39" />
+
+    <!-- 2-Page Horizontal Swipe Area: Page 0 (2-DIN Deck) ⇄ Page 1 (Quick Controls) -->
+    <androidx.viewpager2.widget.ViewPager2
+        android:id="@+id/skinDeckPager"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
+
+    <!-- Left-Column Scoped Infotainment Header Bar -->
     <LinearLayout
         android:id="@+id/skinTopBar"
         android:layout_width="0dp"
         android:layout_height="40dp"
+        android:layout_marginEnd="10dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintEnd_toStartOf="@id/skinLandOuterSplitGuideline"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent">
 
         <ImageButton
             android:id="@+id/skinBackButton"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
             android:background="@drawable/bg_head_unit_transport_btn"
             android:contentDescription="@string/previous"
             android:padding="7dp"
@@ -35,31 +53,30 @@
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="10dp"
+            android:layout_marginHorizontal="8dp"
             android:layout_weight="1"
-            android:orientation="horizontal"
-            android:gravity="center_vertical">
+            android:orientation="vertical">
 
             <TextView
                 android:id="@+id/skinHeaderSubtitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginEnd="8dp"
+                android:includeFontPadding="false"
                 android:letterSpacing="0.14"
                 android:text="RADIO"
                 android:textColor="#2DD4BF"
-                android:textSize="9.5sp"
+                android:textSize="9sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/skinSeriesTitle"
-                android:layout_width="0dp"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
                 android:ellipsize="end"
+                android:includeFontPadding="false"
                 android:maxLines="1"
                 android:textColor="#F8FAFC"
-                android:textSize="14.5sp"
+                android:textSize="13.5sp"
                 android:textStyle="bold"
                 tools:text="Radio Series" />
         </LinearLayout>
@@ -69,14 +86,14 @@
             android:id="@+id/skinPageIndicator"
             android:layout_width="wrap_content"
             android:layout_height="32dp"
-            android:layout_marginEnd="8dp"
+            android:layout_marginEnd="6dp"
             android:gravity="center"
             android:orientation="horizontal"
-            android:paddingHorizontal="6dp">
+            android:paddingHorizontal="4dp">
 
             <FrameLayout
                 android:id="@+id/skinPageDot0Wrap"
-                android:layout_width="22dp"
+                android:layout_width="20dp"
                 android:layout_height="match_parent"
                 android:clickable="true"
                 android:contentDescription="Head Unit Deck"
@@ -91,7 +108,7 @@
 
             <FrameLayout
                 android:id="@+id/skinPageDot1Wrap"
-                android:layout_width="22dp"
+                android:layout_width="20dp"
                 android:layout_height="match_parent"
                 android:clickable="true"
                 android:contentDescription="Quick Controls"
@@ -107,8 +124,8 @@
 
         <ImageButton
             android:id="@+id/skinTracklistButton"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
             android:background="@drawable/bg_head_unit_transport_btn"
             android:contentDescription="@string/action_tracklist_player"
             android:padding="7dp"
@@ -117,19 +134,7 @@
             app:tint="#E2E8F0" />
     </LinearLayout>
 
-    <!-- 2-Page Horizontal Swipe Area: Page 0 (2-DIN Deck) ⇄ Page 1 (Quick Controls) -->
-    <androidx.viewpager2.widget.ViewPager2
-        android:id="@+id/skinDeckPager"
-        android:layout_width="0dp"
-        android:layout_height="0dp"
-        android:layout_marginTop="6dp"
-        android:layout_marginBottom="6dp"
-        app:layout_constraintBottom_toTopOf="@id/skinStationDock"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/skinTopBar" />
-
-    <!-- Bottom Station Preset Dock (Always Outside ViewPager2) -->
+    <!-- Right-Column Scoped Station Preset Dock (Always Outside ViewPager2) -->
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/skinStationDock"
         android:layout_width="0dp"
@@ -138,6 +143,6 @@
         android:orientation="horizontal"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent" />
+        app:layout_constraintStart_toEndOf="@id/skinLandOuterSplitGuideline" />
 
 </androidx.constraintlayout.widget.ConstraintLayout>

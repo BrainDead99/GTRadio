@@ -408,7 +408,7 @@ class Gen2BroadcastDirector<T, M>(
             interludeChainCount += 1
         }
         GTRadioLogger.logVerbose("DIRECTOR") {
-            "[DIRECTOR] Gen2[${pools.stationName}] mode=${engineMode.name} -> IDENT"
+            "Gen2[${pools.stationName}] mode=${engineMode.name} -> IDENT"
         }
         return Gen2PlannedSegment.SingleClipSegment(RadioSegmentType.Announcer, listOf(clip))
     }
@@ -439,7 +439,7 @@ class Gen2BroadcastDirector<T, M>(
         interludeChainCount += 1
         lastSegment = RadioSegmentType.Commercial
         GTRadioLogger.logVerbose("DIRECTOR") {
-            "[DIRECTOR] Gen2[${pools.stationName}] mode=${engineMode.name} -> ADVERT (${clips.size} clip)"
+            "Gen2[${pools.stationName}] mode=${engineMode.name} -> ADVERT (${clips.size} clip)"
         }
         return Gen2PlannedSegment.SingleClipSegment(RadioSegmentType.Commercial, clips)
     }
@@ -451,7 +451,7 @@ class Gen2BroadcastDirector<T, M>(
         interludeChainCount += 1
         lastSegment = segType
         GTRadioLogger.logVerbose("DIRECTOR") {
-            "[DIRECTOR] Gen2[${pools.stationName}] mode=${engineMode.name} -> $segType"
+            "Gen2[${pools.stationName}] mode=${engineMode.name} -> $segType"
         }
         return Gen2PlannedSegment.SingleClipSegment(segType, listOf(picked.first), picked.second)
     }
@@ -475,7 +475,7 @@ class Gen2BroadcastDirector<T, M>(
         val (outroClip, isDjOutro) = pickOutroForSong(song)
 
         GTRadioLogger.logVerbose("DIRECTOR") {
-            "[DIRECTOR] Gen2[${pools.stationName}] mode=${engineMode.name} -> SONG(${song.id}, djIntro=$isDjIntro, djOutro=$isDjOutro, midDrop=$midDropIn, outroOnly=$outroOnlyDropIn)"
+            "Gen2[${pools.stationName}] mode=${engineMode.name} -> SONG(${song.id}, djIntro=$isDjIntro, djOutro=$isDjOutro, midDrop=$midDropIn, outroOnly=$outroOnlyDropIn)"
         }
         return Gen2PlannedSegment.SongSegment(
             song = song,

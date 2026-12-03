@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -15,8 +16,10 @@ import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.widget.SwitchCompat
@@ -199,6 +202,25 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
         presetAdapter = adapter
         b.skinStationDock.layoutManager = LinearLayoutManager(container.context, LinearLayoutManager.HORIZONTAL, false)
         b.skinStationDock.adapter = adapter
+        b.skinStationDock.addOnItemTouchListener(object : RecyclerView.SimpleOnItemTouchListener() {
+            override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent): Boolean {
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                        rv.parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                }
+                return false
+            }
+        })
+
+        val isLandscape = container.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        if (isLandscape) {
+            val density = container.resources.displayMetrics.density
+            controls.qcScrollRoot.updatePadding(
+                top = (46 * density).roundToInt(),
+                bottom = (82 * density).roundToInt()
+            )
+        }
 
         val sharedPrefs = PreferenceManager.getDefaultSharedPreferences(ctx)
         prefs = sharedPrefs
@@ -370,13 +392,51 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
 
     private fun refreshHeroArtwork() {
         val deck = deckBinding ?: return
+        val ctx = appContext
+        val density = deck.skinArtwork.resources.displayMetrics.density
         val fallbackStationId = lastActiveStationId ?: lastTelemetry.activeStationId
-        val displayBmp = when {
-            lastIsPlaying && lastIsSongOrShow && lastArtwork != null -> lastArtwork
-            !fallbackStationId.isNullOrBlank() && stationIconCache[fallbackStationId] != null -> stationIconCache[fallbackStationId]
-            lastArtwork != null -> lastArtwork
-            else -> null
+        val albumArtEnabled = ctx?.let {
+            PreferenceManager.getDefaultSharedPreferences(it).getBoolean("download_album_art_enabled", true)
+        } ?: true
+        val stationLogoBmp = if (!fallbackStationId.isNullOrBlank()) stationIconCache[fallbackStationId] else null
+
+        val rawArt = lastArtwork
+        val isRealSquareAlbumCover = lastIsPlaying &&
+            lastIsSongOrShow &&
+            albumArtEnabled &&
+            rawArt != null &&
+            abs(rawArt.width - rawArt.height) <= (minOf(rawArt.width, rawArt.height) * 0.15f)
+
+        val displayBmp: Bitmap?
+        val showingStationLogo: Boolean
+        if (isRealSquareAlbumCover) {
+            displayBmp = rawArt
+            showingStationLogo = false
+        } else if (stationLogoBmp != null) {
+            displayBmp = stationLogoBmp
+            showingStationLogo = true
+        } else if (rawArt != null) {
+            displayBmp = rawArt
+            showingStationLogo = true
+        } else {
+            displayBmp = null
+            showingStationLogo = true
         }
+
+        if (showingStationLogo) {
+            val logoPad = (9f * density).roundToInt()
+            deck.skinArtwork.scaleType = ImageView.ScaleType.FIT_CENTER
+            deck.skinArtwork.setPadding(logoPad, logoPad, logoPad, logoPad)
+            deck.skinArtwork.setBackgroundColor(
+                if (currentTokens.isDayMode && displayBmp != null) Color.parseColor("#1E293B") else currentTokens.windowBg
+            )
+        } else {
+            val artPad = (1.5f * density).roundToInt()
+            deck.skinArtwork.scaleType = ImageView.ScaleType.CENTER_CROP
+            deck.skinArtwork.setPadding(artPad, artPad, artPad, artPad)
+            deck.skinArtwork.setBackgroundColor(currentTokens.windowBg)
+        }
+
         if (displayBmp != null) {
             ImageViewCompat.setImageTintList(deck.skinArtwork, null)
             deck.skinArtwork.setImageBitmap(displayBmp)
@@ -717,6 +777,11 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
 
     private fun renderAudioRoute(route: AudioRouteState) {
         val deck = deckBinding ?: return
+        if (route.type == AudioRouteType.WIRED_AUX) {
+            deck.skinAudioRouteChip.visibility = View.GONE
+            return
+        }
+        deck.skinAudioRouteChip.visibility = View.VISIBLE
         val tokens = currentTokens
         deck.skinAudioRouteIcon.setImageResource(route.iconRes())
         val iconColor = when (route.type) {
@@ -823,9 +888,6 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
             null
         }
         if (stationInfo != null) {
-            if (deck.skinClockDivider.visibility != View.VISIBLE) {
-                deck.skinClockDivider.visibility = View.VISIBLE
-            }
             if (deck.skinClockStationInfo.visibility != View.VISIBLE) {
                 deck.skinClockStationInfo.visibility = View.VISIBLE
             }
@@ -833,15 +895,15 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
             val rolePrefix = if (lastTelemetry.isTalkStation) "HOST" else "DJ"
             setMarqueeTextIfChanged(deck.skinClockDjHost, "$rolePrefix • ${stationInfo.djHost}")
         } else {
-            if (deck.skinClockDivider.visibility != View.GONE) {
-                deck.skinClockDivider.visibility = View.GONE
-            }
             if (deck.skinClockStationInfo.visibility != View.GONE) {
                 deck.skinClockStationInfo.visibility = View.GONE
             }
         }
 
         if (era != null) {
+            if (deck.skinClockDivider.visibility != View.VISIBLE) {
+                deck.skinClockDivider.visibility = View.VISIBLE
+            }
             if (deck.skinWeatherRow.visibility != View.VISIBLE) {
                 deck.skinWeatherRow.visibility = View.VISIBLE
             }
@@ -875,6 +937,9 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
             )
             setTextIfChanged(deck.skinWeatherLabel, label)
         } else {
+            if (deck.skinClockDivider.visibility != View.GONE) {
+                deck.skinClockDivider.visibility = View.GONE
+            }
             if (deck.skinWeatherRow.visibility != View.GONE) {
                 deck.skinWeatherRow.visibility = View.GONE
             }
@@ -1018,10 +1083,27 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
 
             val cached = stationIconCache[item.mediaId]
                 ?: item.mediaMetadata.artworkUri?.let { DynamicThemeManager.getCachedBitmap(it, 256) }
+            val density = ctx.resources.displayMetrics.density
             if (cached != null) {
                 ImageViewCompat.setImageTintList(holder.binding.presetIcon, null)
+                if (tokens.isDayMode) {
+                    val pad = (4f * density).roundToInt()
+                    holder.binding.presetIcon.setPadding(pad, pad, pad, pad)
+                    holder.binding.presetIcon.background = makeRoundedDrawable(
+                        ctx,
+                        Color.parseColor("#1E293B"),
+                        Color.parseColor("#334155"),
+                        8f,
+                        0.75f
+                    )
+                } else {
+                    holder.binding.presetIcon.setPadding(0, 0, 0, 0)
+                    holder.binding.presetIcon.background = null
+                }
                 holder.binding.presetIcon.setImageBitmap(cached)
             } else {
+                holder.binding.presetIcon.setPadding(0, 0, 0, 0)
+                holder.binding.presetIcon.background = null
                 holder.binding.presetIcon.setImageResource(R.drawable.outline_radio_24)
                 ImageViewCompat.setImageTintList(holder.binding.presetIcon, ColorStateList.valueOf(tokens.textSecondary))
             }

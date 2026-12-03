@@ -94,4 +94,47 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent" />
 
+    <!-- Modern Head Unit Boot / Initializing Overlay -->
+    <LinearLayout
+        android:id="@+id/skinBootOverlay"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="32dp"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:padding="28dp"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintWidth_max="380dp">
+
+        <ImageView
+            android:id="@+id/skinBootEmblem"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:src="@drawable/outline_radio_24"
+            tools:ignore="ContentDescription" />
+
+        <TextView
+            android:id="@+id/skinBootTitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:gravity="center"
+            android:letterSpacing="0.14"
+            android:text="INITIALIZING AUDIO LIBRARY..."
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <ProgressBar
+            android:id="@+id/skinBootProgress"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="200dp"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:indeterminate="true" />
+    </LinearLayout>
+
 </androidx.constraintlayout.widget.ConstraintLayout>

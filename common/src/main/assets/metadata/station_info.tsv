@@ -147,8 +147,8 @@ san_juan_sounds	LATIN / REGGAETON	Daddy Yankee	HENRY SANTOS=Henry Santos Jeter
 radio_san_juan_sounds	LATIN / REGGAETON	Daddy Yankee	HENRY SANTOS=Henry Santos Jeter
 the_vibe_98_8	SOUL / R&B	Vaughn Harper	
 radio_the_vibe	SOUL / R&B	Vaughn Harper	
-vladivostok_fm	EASTERN EUROPEAN / DANCE	Ruslana	PAUL MARTIN=DJ Paul Martin|CLUB MIX=DJ Paul Martin|EUROBEAT=DJ Paul Martin
-radio_vladivostok	EASTERN EUROPEAN / DANCE	Ruslana	PAUL MARTIN=DJ Paul Martin|CLUB MIX=DJ Paul Martin|EUROBEAT=DJ Paul Martin
+vladivostok_fm	EASTERN EUROPEAN / DANCE	Ruslana	PAUL MARTIN=Paul Martin|CLUB MIX=Paul Martin|EUROBEAT=Paul Martin
+radio_vladivostok	EASTERN EUROPEAN / DANCE	Ruslana	PAUL MARTIN=Paul Martin|CLUB MIX=Paul Martin|EUROBEAT=Paul Martin
 wktt_talk_radio	CONSERVATIVE TALK	Richard Bastion	JUST OR UNJUST=Judge Grady|FIZZ=Jane Labrador & Marcel|RICHARD BASTION=Richard Bastion|MARTIN SERIOUS=Martin Serious|CONSPIRE=John Smith|MORNING=Richard Bastion|AFTERNOON=Judge Grady|EVENING=Martin Serious|NIGHT=John Smith
 wktt	CONSERVATIVE TALK	Richard Bastion	JUST OR UNJUST=Judge Grady|FIZZ=Jane Labrador & Marcel|RICHARD BASTION=Richard Bastion|MARTIN SERIOUS=Martin Serious|CONSPIRE=John Smith|MORNING=Richard Bastion|AFTERNOON=Judge Grady|EVENING=Martin Serious|NIGHT=John Smith
 radio_wktt	CONSERVATIVE TALK	Richard Bastion	JUST OR UNJUST=Judge Grady|FIZZ=Jane Labrador & Marcel|RICHARD BASTION=Richard Bastion|MARTIN SERIOUS=Martin Serious|CONSPIRE=John Smith|MORNING=Richard Bastion|AFTERNOON=Judge Grady|EVENING=Martin Serious|NIGHT=John Smith
@@ -161,8 +161,8 @@ radio_ramjam	REGGAE / DANCEHALL	David Rodigan
 self_actualization_fm	NEW AGE / AMBIENT	Audrey	
 radio_meditation	NEW AGE / AMBIENT	Audrey	
 radio_self	NEW AGE / AMBIENT	Audrey	
-gen3_eflc:vladivostok_fm	DANCE / HOUSE / ELECTRO	DJ Paul Martin	
-gen3_eflc:radio_vladivostok	DANCE / HOUSE / ELECTRO	DJ Paul Martin	
+gen3_eflc:vladivostok_fm	DANCE / HOUSE / ELECTRO	Paul Martin	
+gen3_eflc:radio_vladivostok	DANCE / HOUSE / ELECTRO	Paul Martin	
 gen3_eflc:liberty_city_hardcore	EXTREME METAL	Max Cavalera	
 gen3_eflc:lchc	EXTREME METAL	Max Cavalera	
 gen3_eflc:radio_hardcore	EXTREME METAL	Max Cavalera	

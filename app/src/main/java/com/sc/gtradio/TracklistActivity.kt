@@ -415,6 +415,11 @@ class TracklistActivity : AppCompatActivity() {
 
     private fun renderFullscreenAudioRoute(route: AudioRouteState) {
         val fs = binding.fullscreenPlayer
+        if (route.type == AudioRouteType.WIRED_AUX) {
+            fs.fullscreenAudioRouteChip.visibility = View.GONE
+            return
+        }
+        fs.fullscreenAudioRouteChip.visibility = View.VISIBLE
         val tokens = skinTokens
         val isNightSystem = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         val textPrimary = tokens?.textPrimary ?: if (isNightSystem) Color.parseColor("#F8FAFC") else Color.parseColor("#111827")
@@ -765,24 +770,51 @@ class TracklistActivity : AppCompatActivity() {
                 binding.playerTrackSubtitle.text = sub
                 binding.playerTrackSubtitle.visibility = if (sub.isBlank()) View.GONE else View.VISIBLE
 
-                val stationName = metadata.albumTitle?.toString()?.takeIf { it.isNotBlank() }
-                    ?: metadata.description?.toString()?.takeIf { it.isNotBlank() }
+                val stationName = metadata.stationName?.takeIf { it.isNotBlank() }
+                    ?: metadata.extras?.getString("station_title")?.takeIf { it.isNotBlank() }
                     ?: metadata.extras?.getString(TracklistContract.EXTRA_TRACK_ALBUM)?.takeIf { it.isNotBlank() }
+                    ?: metadata.description?.toString()?.takeIf { it.isNotBlank() }
                     ?: currentStationName
                     ?: getString(R.string.title_activity_tracklist)
                 fs.fullscreenStationName.text = stationName
                 fs.fullscreenTrackTitle.text = title
 
                 val artistStr = metadata.artist?.toString()?.takeIf { it.isNotBlank() } ?: sub.takeIf { it.isNotBlank() }
-                val albumStr = metadata.albumArtist?.toString()?.takeIf { it.isNotBlank() && !it.equals(artistStr, ignoreCase = true) }
-                    ?: metadata.albumTitle?.toString()?.takeIf {
-                        it.isNotBlank() && !it.equals(artistStr, ignoreCase = true) && !it.equals(stationName, ignoreCase = true)
-                    }
+                val albumStr = metadata.albumTitle?.toString()?.takeIf {
+                    it.isNotBlank() && !it.equals(artistStr, ignoreCase = true) && !it.equals(stationName, ignoreCase = true)
+                } ?: metadata.albumArtist?.toString()?.takeIf {
+                    it.isNotBlank() && !it.equals(artistStr, ignoreCase = true) && !it.equals(stationName, ignoreCase = true)
+                }
                 val fsSub = listOfNotNull(artistStr, albumStr).joinToString(" • ")
                 fs.fullscreenTrackSubtitle.text = fsSub
                 fs.fullscreenTrackSubtitle.visibility = if (fsSub.isBlank()) View.GONE else View.VISIBLE
 
                 val bmp = metadata.iconBitmap
+                val albumArtEnabled = PreferenceManager.getDefaultSharedPreferences(this)
+                    .getBoolean("download_album_art_enabled", true)
+                val isRealSquareCover = bmp != null &&
+                    albumArtEnabled &&
+                    kotlin.math.abs(bmp.width - bmp.height) <= (minOf(bmp.width, bmp.height) * 0.15f)
+                val density = resources.displayMetrics.density
+                val logoPad = (10f * density).roundToInt()
+                val artPad = (1.5f * density).roundToInt()
+
+                if (isRealSquareCover) {
+                    fs.fullscreenAlbumArt.scaleType = ImageView.ScaleType.CENTER_CROP
+                    fs.fullscreenAlbumArt.setPadding(artPad, artPad, artPad, artPad)
+                    val artBg = skinTokens?.windowBg ?: if ((resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES) Color.parseColor("#0B111C") else Color.parseColor("#F1F5F9")
+                    fs.fullscreenAlbumArt.setBackgroundColor(artBg)
+                } else {
+                    fs.fullscreenAlbumArt.scaleType = ImageView.ScaleType.FIT_CENTER
+                    fs.fullscreenAlbumArt.setPadding(logoPad, logoPad, logoPad, logoPad)
+                    if (skinTokens?.isDayMode == true && bmp != null) {
+                        fs.fullscreenAlbumArt.setBackgroundColor(Color.parseColor("#1E293B"))
+                    } else {
+                        val artBg = skinTokens?.windowBg ?: if ((resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES) Color.parseColor("#0B111C") else Color.parseColor("#F1F5F9")
+                        fs.fullscreenAlbumArt.setBackgroundColor(artBg)
+                    }
+                }
+
                 if (bmp != null) {
                     binding.playerAlbumArt.setImageBitmap(bmp)
                     ImageViewCompat.setImageTintList(fs.fullscreenAlbumArt, null)

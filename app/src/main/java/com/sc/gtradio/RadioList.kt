@@ -664,7 +664,7 @@ class RadioList : Fragment() {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 RadioTelemetryBridge.telemetry.collect { t ->
                     latestTelemetry = t
-                    builtInSkinController?.updateTelemetry(t)
+                    builtInSkinController?.updateTelemetry(filterTelemetryForCurrentSeries(t))
                 }
             }
         }
@@ -1084,8 +1084,18 @@ class RadioList : Fragment() {
             controller.applyInsets(lastLeftInset, lastTopInset, lastRightInset, lastBottomInset)
         }
         builtInSkinController?.updateStations(children)
-        builtInSkinController?.updateTelemetry(latestTelemetry)
+        builtInSkinController?.updateTelemetry(filterTelemetryForCurrentSeries(latestTelemetry))
         updateBuiltInSkinPlaybackUi()
+    }
+
+    private fun filterTelemetryForCurrentSeries(t: RadioHardwareTelemetry): RadioHardwareTelemetry {
+        val activeId = t.activeStationId
+        if (activeId.isNullOrBlank()) return t
+        if (loadedStations.any { it.mediaId == activeId }) return t
+        return RadioHardwareTelemetry(
+            channelCount = t.channelCount,
+            sampleRateHz = t.sampleRateHz
+        )
     }
 
     private fun stepBuiltInSkinStation(delta: Int) {
@@ -1117,10 +1127,22 @@ class RadioList : Fragment() {
             ?: currentPlaybackState.extras?.getString(TracklistContract.EXTRA_STATION_ID)
             ?: sessionExtras?.getString(TracklistContract.EXTRA_STATION_ID)
             ?: ""
+        val activeGroupId = currentPlaybackState.extras?.getString(TracklistContract.EXTRA_STATION_GROUP_ID)
+            ?: sessionExtras?.getString(TracklistContract.EXTRA_STATION_GROUP_ID)
         val isTracklist = playbackMode == "TRACKLIST" || activeMediaId.startsWith(TracklistContract.SONG_PREFIX)
-        val isSongOrShow = isPlaying && !DynamicThemeManager.isPlayingTuningNoise() && currentMetadata.isSong
+        val isDifferentGroup = !activeGroupId.isNullOrBlank() && stationGroupId.isNotBlank() && activeGroupId != stationGroupId
+        val activeBelongsToThisSeries = if (isTracklist || isDifferentGroup) {
+            false
+        } else {
+            (activeMediaId.isNotBlank() && loadedStations.any { it.mediaId == activeMediaId }) ||
+                (!activeGroupId.isNullOrBlank() && activeGroupId == stationGroupId) ||
+                (!currentMetadata.groupName.isNullOrBlank() && loadedStations.any { it.mediaMetadata.albumTitle?.toString().equals(currentMetadata.groupName, ignoreCase = true) }) ||
+                (!currentMetadata.stationName.isNullOrBlank() && loadedStations.any { it.mediaMetadata.title?.toString().equals(currentMetadata.stationName, ignoreCase = true) })
+        }
+        val effectivePlaying = isPlaying && activeBelongsToThisSeries
+        val isSongOrShow = effectivePlaying && !DynamicThemeManager.isPlayingTuningNoise() && currentMetadata.isSong
 
-        val stationName = if (isPlaying) {
+        val stationName = if (effectivePlaying) {
             currentMetadata.stationName
                 ?: loadedStations.find { it.mediaId == activeMediaId }?.mediaMetadata?.title?.toString()
                 ?: ""
@@ -1130,22 +1152,24 @@ class RadioList : Fragment() {
                 ?: ""
         }
 
-        val title = if (isPlaying && isSongOrShow) {
+        val title = if (effectivePlaying && isSongOrShow) {
             currentMetadata.title?.toString()
-        } else if (isPlaying) {
+        } else if (effectivePlaying) {
             stationName.ifBlank { currentMetadata.title?.toString() }
         } else {
             null
         }
-        val artist = if (isPlaying && isSongOrShow) currentMetadata.artist?.toString() else null
-        val album = if (isPlaying && isSongOrShow) {
-            currentMetadata.albumArtist?.toString() ?: currentMetadata.albumTitle?.toString()
+        val artist = if (effectivePlaying && isSongOrShow) currentMetadata.artist?.toString() else null
+        val album = if (effectivePlaying && isSongOrShow) {
+            currentMetadata.albumTitle?.toString()?.takeIf { it.isNotBlank() }
+                ?: currentMetadata.albumArtist?.toString()
         } else null
-        val artwork = if (isPlaying) currentMetadata.iconBitmap else null
+        val artwork = if (effectivePlaying) currentMetadata.iconBitmap else null
 
-        val dockActiveId = if (isTracklist) null else activeMediaId.ifBlank { centeredMediaId }
+        val dockActiveId = if (isTracklist || !activeBelongsToThisSeries) null else activeMediaId.ifBlank { centeredMediaId }
+        controller.updateTelemetry(filterTelemetryForCurrentSeries(latestTelemetry))
         controller.updatePlayback(
-            isPlaying = isPlaying,
+            isPlaying = effectivePlaying,
             activeStationId = dockActiveId,
             activeStationName = stationName,
             title = title,
@@ -1200,7 +1224,7 @@ class RadioList : Fragment() {
         wheelScrubbingSlot = null
 
         val density = resources.displayMetrics.density
-        val iconSizePx = ((if (stripMode) 64 else 52) * density).roundToInt()
+        val iconSizePx = ((if (stripMode) 74 else 52) * density).roundToInt()
         val marginPx = ((if (stripMode) 4 else 3) * density).roundToInt()
         stripItemSpanPx = iconSizePx + (marginPx * 2)
         stripCycleWidthPx = children.size * stripItemSpanPx
@@ -1735,7 +1759,8 @@ class RadioList : Fragment() {
                 if (isSongOrShow) {
                     val songTitle = currentMetadata.title?.toString() ?: ""
                     val cleanArtist = currentMetadata.artist?.toString() ?: ""
-                    val cleanAlbum = currentMetadata.albumArtist?.toString() ?: currentMetadata.albumTitle?.toString() ?: ""
+                    val cleanAlbum = currentMetadata.albumTitle?.toString()?.takeIf { it.isNotBlank() }
+                        ?: currentMetadata.albumArtist?.toString() ?: ""
 
                     binding.themeSongTitle.visibility = if (songTitle.isNotBlank()) View.VISIBLE else View.INVISIBLE
                     binding.themeSongTitle.text = songTitle.uppercase()
@@ -1816,7 +1841,8 @@ class RadioList : Fragment() {
             binding.themeSongArt.alpha = 1.0f
             val songTitle = currentMetadata.title?.toString() ?: ""
             val cleanArtist = currentMetadata.artist?.toString() ?: ""
-            val cleanAlbum = currentMetadata.albumArtist?.toString() ?: currentMetadata.albumTitle?.toString() ?: ""
+            val cleanAlbum = currentMetadata.albumTitle?.toString()?.takeIf { it.isNotBlank() }
+                ?: currentMetadata.albumArtist?.toString() ?: ""
 
             if (isSongOrShow || songTitle.isNotBlank()) {
                 binding.themeSongTitle.visibility = View.VISIBLE

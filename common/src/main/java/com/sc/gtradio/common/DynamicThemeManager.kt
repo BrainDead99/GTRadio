@@ -411,9 +411,24 @@ object DynamicThemeManager {
 
     fun resolveStationIconUriForSeries(context: Context, seriesName: String, stationName: String): Uri? {
         if (seriesName.isBlank() || stationName.isBlank()) return null
-        val pack = findThemePackForIcons(context, seriesName) ?: return null
-        return resolveStationIconUri(pack.stationIconUris, stationName)
-            ?: resolveStationIconUri(pack.stationOffIconUris, stationName)
+        val pack = findThemePackForIcons(context, seriesName)
+        val direct = pack?.let {
+            resolveStationIconUri(it.stationIconUris, stationName)
+                ?: resolveStationIconUri(it.stationOffIconUris, stationName)
+        }
+        if (direct != null) return direct
+
+        // Fallback across sibling packs (e.g. episode/expansion series sharing a base city icon set)
+        val packs = scannedPacks ?: return null
+        val siblingCandidates = packs
+            .filter { it !== pack && it.stationIconUris.isNotEmpty() }
+            .sortedByDescending { it.stationIconUris.size }
+        for (candidate in siblingCandidates) {
+            val found = resolveStationIconUri(candidate.stationIconUris, stationName)
+                ?: resolveStationIconUri(candidate.stationOffIconUris, stationName)
+            if (found != null) return found
+        }
+        return null
     }
 
     private fun findThemePackForSeriesInternal(

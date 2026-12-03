@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.ColorStateList
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.view.LayoutInflater
@@ -12,7 +13,11 @@ import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.widget.ImageViewCompat
 import androidx.fragment.app.Fragment
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.MediaItem
 import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -25,6 +30,8 @@ import com.sc.gtradio.databinding.FragmentGrouplistBinding
 import com.sc.gtradio.databinding.FragmentStationgroupitemBinding
 import com.sc.gtradio.media.MusicServiceConnection
 import com.sc.gtradio.media.SubscriptionCallback
+import com.sc.gtradio.media.core.RadioTelemetryBridge
+import com.sc.gtradio.skins.BuiltInSkin
 import com.sc.gtradio.skins.SkinStyleTokens
 import com.sc.gtradio.utils.InjectorUtils
 import kotlinx.coroutines.CoroutineScope
@@ -36,22 +43,34 @@ import kotlin.math.roundToInt
 class GroupList : Fragment() {
     private var _binding: FragmentGrouplistBinding? = null
     private var musicServiceConnection: MusicServiceConnection? = null
+    private var isFolderScanPending = false
+    private var hasReceivedNonEmptyOrFinished = false
 
     private val subscriptionCallback = object : SubscriptionCallback() {
         override fun onChildrenLoaded(parentId: String, children: List<MediaItem>) {
             if (_binding == null || !isAdded) return
             GTRadioLogger.log("GroupList.onChildrenLoaded: parentId=$parentId, count=${children.size}")
-            binding.groupLoadingProgress.visibility = View.GONE
             val hasValidFolder = hasValidLibraryPermission()
+            val scanActive = isFolderScanPending || RadioTelemetryBridge.isLibraryScanning.value
             if (children.isEmpty()) {
                 binding.stationList.visibility = View.GONE
                 if (hasValidFolder) {
-                    binding.textviewNogroups.visibility = View.VISIBLE
-                    binding.sadFaceIcon.visibility = View.VISIBLE
+                    if (scanActive) {
+                        showLoadingOverlay(true)
+                        binding.textviewNogroups.visibility = View.INVISIBLE
+                        binding.sadFaceIcon.visibility = View.INVISIBLE
+                    } else {
+                        hasReceivedNonEmptyOrFinished = true
+                        showLoadingOverlay(false)
+                        binding.textviewNogroups.visibility = View.VISIBLE
+                        binding.sadFaceIcon.visibility = View.VISIBLE
+                    }
                     binding.buttonSelect.visibility = View.GONE
                     binding.textviewNofolder.visibility = View.GONE
                     binding.textviewDisclaimer.visibility = View.GONE
                 } else {
+                    isFolderScanPending = false
+                    showLoadingOverlay(false)
                     binding.textviewNogroups.visibility = View.INVISIBLE
                     binding.sadFaceIcon.visibility = View.INVISIBLE
                     binding.buttonSelect.visibility = View.VISIBLE
@@ -59,6 +78,9 @@ class GroupList : Fragment() {
                     binding.textviewDisclaimer.visibility = View.VISIBLE
                 }
             } else {
+                isFolderScanPending = false
+                hasReceivedNonEmptyOrFinished = true
+                showLoadingOverlay(false)
                 binding.stationList.visibility = View.VISIBLE
                 binding.buttonSelect.visibility = View.GONE
                 binding.textviewNofolder.visibility = View.GONE
@@ -110,6 +132,8 @@ class GroupList : Fragment() {
             this?.putString(getString(R.string.radio_folders_uri_key), result.toString())
             this?.apply()
         }
+        isFolderScanPending = true
+        hasReceivedNonEmptyOrFinished = false
         updateLibrarySelectedComponents()
         reloadRootSubscription()
     }
@@ -126,10 +150,28 @@ class GroupList : Fragment() {
 
     private fun reloadRootSubscription() {
         if (_binding != null && hasValidLibraryPermission() && listAdapter.currentList.isEmpty()) {
-            binding.groupLoadingProgress.visibility = View.VISIBLE
+            showLoadingOverlay(true)
         }
         musicServiceConnection?.unsubscribe("root", subscriptionCallback)
         musicServiceConnection?.subscribe("root", subscriptionCallback)
+    }
+
+    private fun showLoadingOverlay(show: Boolean) {
+        val b = _binding ?: return
+        val ctx = context ?: return
+        if (!show) {
+            b.groupLoadingProgress.visibility = View.GONE
+            b.skinBootOverlay.visibility = View.GONE
+            return
+        }
+        val skin = BuiltInSkin.fromPrefs(ctx)
+        if (skin == BuiltInSkin.MODERN_HEAD_UNIT) {
+            b.groupLoadingProgress.visibility = View.GONE
+            b.skinBootOverlay.visibility = View.VISIBLE
+        } else {
+            b.skinBootOverlay.visibility = View.GONE
+            b.groupLoadingProgress.visibility = View.VISIBLE
+        }
     }
 
     private fun hasValidLibraryPermission(): Boolean {
@@ -165,6 +207,29 @@ class GroupList : Fragment() {
         binding.stationList.adapter = listAdapter
         applySkinTokens()
         updateLibrarySelectedComponents()
+
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                var wasScanning = RadioTelemetryBridge.isLibraryScanning.value
+                RadioTelemetryBridge.isLibraryScanning.collect { scanning ->
+                    if (_binding == null || !isAdded) return@collect
+                    if (scanning) {
+                        isFolderScanPending = true
+                        if (hasValidLibraryPermission() && listAdapter.currentList.isEmpty()) {
+                            showLoadingOverlay(true)
+                            binding.textviewNogroups.visibility = View.INVISIBLE
+                            binding.sadFaceIcon.visibility = View.INVISIBLE
+                        }
+                    } else if (wasScanning) {
+                        isFolderScanPending = false
+                        if (hasValidLibraryPermission() && listAdapter.currentList.isEmpty()) {
+                            reloadRootSubscription()
+                        }
+                    }
+                    wasScanning = scanning
+                }
+            }
+        }
     }
 
     override fun onStart() {
@@ -177,6 +242,29 @@ class GroupList : Fragment() {
         super.onResume()
         applySkinTokens()
         updateLibrarySelectedComponents()
+
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                var wasScanning = RadioTelemetryBridge.isLibraryScanning.value
+                RadioTelemetryBridge.isLibraryScanning.collect { scanning ->
+                    if (_binding == null || !isAdded) return@collect
+                    if (scanning) {
+                        isFolderScanPending = true
+                        if (hasValidLibraryPermission() && listAdapter.currentList.isEmpty()) {
+                            showLoadingOverlay(true)
+                            binding.textviewNogroups.visibility = View.INVISIBLE
+                            binding.sadFaceIcon.visibility = View.INVISIBLE
+                        }
+                    } else if (wasScanning) {
+                        isFolderScanPending = false
+                        if (hasValidLibraryPermission() && listAdapter.currentList.isEmpty()) {
+                            reloadRootSubscription()
+                        }
+                    }
+                    wasScanning = scanning
+                }
+            }
+        }
     }
 
     private fun applySkinTokens() {
@@ -193,6 +281,17 @@ class GroupList : Fragment() {
         b.buttonSelect.backgroundTintList = ColorStateList.valueOf(tokens.accentColor)
         b.buttonSelect.setTextColor(tokens.windowBg)
         b.groupLoadingProgress.indeterminateTintList = ColorStateList.valueOf(tokens.accentColor)
+
+        val density = ctx.resources.displayMetrics.density
+        b.skinBootOverlay.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(tokens.cardSurface)
+            cornerRadius = 16f * density
+            setStroke((1f * density).roundToInt().coerceAtLeast(1), tokens.cardStroke)
+        }
+        ImageViewCompat.setImageTintList(b.skinBootEmblem, ColorStateList.valueOf(tokens.accentColor))
+        b.skinBootTitle.setTextColor(tokens.textPrimary)
+        b.skinBootProgress.indeterminateTintList = ColorStateList.valueOf(tokens.accentColor)
     }
 
     override fun onStop() {
@@ -211,7 +310,8 @@ class GroupList : Fragment() {
                     this?.apply()
                 }
             }
-            binding.groupLoadingProgress.visibility = View.GONE
+            isFolderScanPending = false
+            showLoadingOverlay(false)
             binding.stationList.visibility = View.GONE
             binding.buttonSelect.visibility = View.VISIBLE
             binding.textviewNofolder.visibility = View.VISIBLE
@@ -223,10 +323,13 @@ class GroupList : Fragment() {
             binding.textviewNofolder.visibility = View.GONE
             binding.textviewDisclaimer.visibility = View.GONE
             if (listAdapter.currentList.isEmpty()) {
-                binding.groupLoadingProgress.visibility = View.VISIBLE
+                val scanActive = isFolderScanPending || RadioTelemetryBridge.isLibraryScanning.value || !hasReceivedNonEmptyOrFinished
+                showLoadingOverlay(scanActive)
                 binding.stationList.visibility = View.GONE
-                binding.textviewNogroups.visibility = View.INVISIBLE
-                binding.sadFaceIcon.visibility = View.INVISIBLE
+                if (scanActive) {
+                    binding.textviewNogroups.visibility = View.INVISIBLE
+                    binding.sadFaceIcon.visibility = View.INVISIBLE
+                }
             }
         }
     }

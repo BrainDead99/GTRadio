@@ -11,6 +11,8 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import com.sc.gtradio.media.artwork.AlbumArtDownloader
+import com.sc.gtradio.media.artwork.AlbumHintRepository
 import java.io.ByteArrayOutputStream
 import java.io.File
 
@@ -124,20 +126,53 @@ fun buildStationMediaMetadata(
     art: Bitmap? = null,
     isSong: Boolean = false,
     durationMs: Long = -1L,
-    extras: Bundle? = null
+    extras: Bundle? = null,
+    recordingYear: Int = 0,
+    isTracklistMode: Boolean = false
 ): MediaMetadata {
+    val cleanArtist = artist.ifBlank { subtitle }
+    var resolvedAlbum = ""
+    var resolvedYear = recordingYear
+
+    if (isSong && cleanArtist.isNotBlank() && title.isNotBlank()) {
+        val ctx = AlbumArtDownloader.appContext
+        val hint = ctx?.let { AlbumHintRepository.findHint(it, cleanArtist, title) }
+        val cachedAlbum = ctx?.let { AlbumArtDownloader.getCachedAlbumName(it, cleanArtist, title) }
+        resolvedAlbum = albumArtist.takeIf {
+            it.isNotBlank() &&
+                !it.equals(groupTitle, ignoreCase = true) &&
+                !it.equals(stationTitle, ignoreCase = true)
+        } ?: hint?.effectiveAlbum?.takeIf { it.isNotBlank() }
+            ?: cachedAlbum?.takeIf { it.isNotBlank() }
+            ?: ""
+        if (resolvedYear <= 0 && hint != null && hint.year > 0) {
+            resolvedYear = hint.year
+        }
+    }
+
     val b = MediaMetadata.Builder()
         .setTitle(title)
         .setDisplayTitle(title)
         .setSubtitle(subtitle)
-        .setArtist(artist.ifBlank { subtitle })
-        .setAlbumArtist(albumArtist)
-        .setWriter(stationTitle)
-        .setAlbumTitle(groupTitle)
-        .setDescription("$stationTitle • $groupTitle")
+        .setArtist(cleanArtist)
         .setTrackNumber(if (isSong) 1 else 0)
         .setIsPlayable(true)
         .setIsBrowsable(false)
+
+    if (resolvedAlbum.isNotBlank()) {
+        b.setAlbumTitle(resolvedAlbum)
+        b.setAlbumArtist(resolvedAlbum)
+    }
+    if (resolvedYear > 0) {
+        b.setRecordingYear(resolvedYear)
+    }
+    if (!isTracklistMode) {
+        if (stationTitle.isNotBlank()) {
+            b.setStation(stationTitle)
+            b.setWriter(stationTitle)
+        }
+        b.setDescription(if (groupTitle.isNotBlank()) "$stationTitle • $groupTitle" else stationTitle)
+    }
 
     val artBytes = compressArtworkToJpeg(art) ?: getNeutralRadioPlaceholderJpeg()
     b.setArtworkData(artBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
@@ -145,7 +180,9 @@ fun buildStationMediaMetadata(
     val finalExtras = Bundle(extras ?: Bundle())
     finalExtras.putString("media_id", mediaId)
     finalExtras.putString("station_name", stationTitle)
+    finalExtras.putString("station_title", stationTitle)
     finalExtras.putString("group_name", groupTitle)
+    finalExtras.putString("series_title", groupTitle)
     finalExtras.putBoolean("is_song", isSong)
     if (durationMs > 0L) {
         finalExtras.putLong("duration_ms", durationMs)

@@ -1512,14 +1512,15 @@ open class GTRadioMusicService : MediaLibraryService() {
         val meta = buildStationMediaMetadata(
             mediaId = songMediaId,
             title = track.title,
-            subtitle = "${track.artist} • ${track.stationName}",
+            subtitle = track.artist,
             artist = track.artist,
-            albumArtist = track.stationName,
+            albumArtist = "",
             stationTitle = track.stationName,
-            groupTitle = track.stationName,
+            groupTitle = "",
             art = art,
             isSong = true,
-            durationMs = durationMs
+            durationMs = durationMs,
+            isTracklistMode = true
         )
         radioPlayer.updateSessionMetadata(meta)
         RadioTelemetryBridge.updateDjDucking(false)
@@ -1667,25 +1668,33 @@ open class GTRadioMusicService : MediaLibraryService() {
             }
 
             val scanStart = System.currentTimeMillis()
-            AlbumHintRepository.ensureLoaded(applicationContext)
-            val groups = getStationGroups()
-            val fullList = ArrayList(groups.map { x -> x.stationList }.flatten())
-            val scanElapsed = System.currentTimeMillis() - scanStart
-            synchronized(this) {
-                stationGroups = groups
-                fullStationList = fullList
-                cachedUri = currentUri
-                groupsLoaded = true
-                cacheHydrated = true
-            }
-            GTRadioLogger.log("[SCAN] LibraryIndexCache MISS: full SAF scan in ${scanElapsed}ms")
             if (currentUri.isNotBlank()) {
-                LibraryIndexCache.saveCache(applicationContext, currentUri, groups)
-                serviceScope.launch(Dispatchers.IO) {
-                    val themeUri = PreferenceManager.getDefaultSharedPreferences(applicationContext)
-                        .getString(applicationContext.getString(R.string.dynamic_theme_uri_key), null)
-                    DynamicThemeManager.refreshIfNeeded(applicationContext, themeUri)
+                RadioTelemetryBridge.setLibraryScanning(true)
+            }
+            val groups: ArrayList<StationGroup>
+            try {
+                AlbumHintRepository.ensureLoaded(applicationContext)
+                groups = getStationGroups()
+                val fullList = ArrayList(groups.map { x -> x.stationList }.flatten())
+                val scanElapsed = System.currentTimeMillis() - scanStart
+                synchronized(this) {
+                    stationGroups = groups
+                    fullStationList = fullList
+                    cachedUri = currentUri
+                    groupsLoaded = true
+                    cacheHydrated = true
                 }
+                GTRadioLogger.log("[SCAN] LibraryIndexCache MISS: full SAF scan in ${scanElapsed}ms")
+                if (currentUri.isNotBlank()) {
+                    LibraryIndexCache.saveCache(applicationContext, currentUri, groups)
+                    serviceScope.launch(Dispatchers.IO) {
+                        val themeUri = PreferenceManager.getDefaultSharedPreferences(applicationContext)
+                            .getString(applicationContext.getString(R.string.dynamic_theme_uri_key), null)
+                        DynamicThemeManager.refreshIfNeeded(applicationContext, themeUri)
+                    }
+                }
+            } finally {
+                RadioTelemetryBridge.setLibraryScanning(false)
             }
         }
     }

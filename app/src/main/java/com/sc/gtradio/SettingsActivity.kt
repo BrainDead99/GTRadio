@@ -27,7 +27,9 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
 import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.preference.ListPreference
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
@@ -40,8 +42,8 @@ import com.sc.gtradio.media.rpf3.Rpf3MetadataRepository
 import com.sc.gtradio.media.rpf7.Rpf7KeyManager
 import com.sc.gtradio.media.rpf7.Rpf7MetadataRepository
 import com.sc.gtradio.media.rpf7.ImportResult
+import com.sc.gtradio.media.artwork.AlbumArtBulkScanner
 import com.sc.gtradio.media.artwork.AlbumArtDownloader
-import com.sc.gtradio.media.gen2.Gen2MetadataRepository
 import com.sc.gtradio.skins.BuiltInSkin
 import com.sc.gtradio.skins.SkinStyleTokens
 import kotlinx.coroutines.Dispatchers
@@ -172,7 +174,7 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
     }
 
     class SettingsFragment : PreferenceFragmentCompat() {
-        private var isScanning = false
+        private var lastCompletedVersion = -1
         private val mainHandler = Handler(Looper.getMainLooper())
         private val skinPrefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == BuiltInSkin.PREF_KEY || key == SkinStyleTokens.PREF_KEY_DAY_MODE) {
@@ -423,14 +425,11 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
 
             val scanPref = findPreference<Preference>(getString(R.string.scan_album_art_key))
             scanPref?.setOnPreferenceClickListener {
-                if (AlbumArtDownloader.isBulkScanRunning() || isScanning) {
-                    AlbumArtDownloader.cancelBulkScan()
-                    isScanning = false
-                    scanPref.title = getString(R.string.scan_album_art_title)
-                    scanPref.summary = "Scan cancelled."
+                if (AlbumArtBulkScanner.state.value.isScanning) {
+                    AlbumArtBulkScanner.cancelScan()
                     Toast.makeText(requireContext(), "Album art scan cancelled.", Toast.LENGTH_SHORT).show()
                 } else {
-                    startEraArtworkScan(scanPref)
+                    AlbumArtBulkScanner.startScan(requireContext())
                 }
                 true
             }
@@ -448,11 +447,7 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
                             .setTitle(R.string.clear_album_art_title)
                             .setMessage("Delete all cached album covers and album titles? You can re-download them anytime via Scan & Download All Album Art.")
                             .setPositiveButton("Delete") { _, _ ->
-                                AlbumArtDownloader.cancelBulkScan()
-                                isScanning = false
-                                val sPref = findPreference<Preference>(getString(R.string.scan_album_art_key))
-                                sPref?.title = getString(R.string.scan_album_art_title)
-                                sPref?.summary = "Scan cancelled due to cache clear."
+                                AlbumArtBulkScanner.cancelScan("Scan cancelled due to cache clear.")
                                 lifecycleScope.launch(Dispatchers.IO) {
                                     val (_, delBytes) = AlbumArtDownloader.clearAlbumArtCache(ctx)
                                     val freedMb = String.format(Locale.US, "%.2f MB", delBytes / (1024.0 * 1024.0))
@@ -484,6 +479,38 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
             logsPref?.setOnPreferenceClickListener {
                 showDiagnosticLogsDialog()
                 true
+            }
+        }
+
+        override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+            super.onViewCreated(view, savedInstanceState)
+            lastCompletedVersion = AlbumArtBulkScanner.state.value.completedVersion
+            viewLifecycleOwner.lifecycleScope.launch {
+                viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    AlbumArtBulkScanner.state.collect { scanState ->
+                        val scanPref = findPreference<Preference>(getString(R.string.scan_album_art_key))
+                        if (scanPref != null) {
+                            if (scanState.isScanning) {
+                                scanPref.title = "Cancel Album Art Scan"
+                                scanPref.summary = if (scanState.progressTotal > 0) {
+                                    "Scanning (${scanState.progressCurrent} / ${scanState.progressTotal}): ${scanState.currentTrackLabel} (tap to cancel)"
+                                } else {
+                                    scanState.statusMessage ?: "Preparing tracklists... tap to cancel"
+                                }
+                            } else {
+                                scanPref.title = getString(R.string.scan_album_art_title)
+                                scanPref.summary = scanState.statusMessage ?: getString(R.string.scan_album_art_summary)
+                            }
+                        }
+                        if (!scanState.isScanning && scanState.completedVersion != lastCompletedVersion) {
+                            lastCompletedVersion = scanState.completedVersion
+                            val clearArtPref = findPreference<Preference>("clear_album_art_cache")
+                            if (clearArtPref != null) {
+                                updateClearArtSummary(clearArtPref)
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -542,105 +569,5 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
                 pref.summary = "$count file(s) • $sizeStr cached offline. Tap to delete."
             }
         }
-
-        private fun startEraArtworkScan(scanPref: Preference) {
-            if (isScanning || AlbumArtDownloader.isBulkScanRunning()) return
-            val ctx = context?.applicationContext ?: return
-            isScanning = true
-            AlbumArtDownloader.setBulkScanRunning(true)
-            scanPref.title = "Cancel Album Art Scan"
-            scanPref.summary = "Preparing tracklists... tap to cancel"
-
-            lifecycleScope.launch(Dispatchers.IO) {
-                try {
-                    Gen2MetadataRepository.ensureLoaded(ctx)
-                    Rpf3MetadataRepository.ensureLoaded(ctx)
-                    Rpf7MetadataRepository.ensureLoaded(ctx)
-
-                    // Tuple: (artist, title, preferredYear, maxYear)
-                    val allSongs = ArrayList<ScanTrackItem>()
-                    val codes = listOf("CH", "CO", "CR", "DS", "HC", "MH", "MR", "NJ", "RE", "RG")
-                    for (code in codes) {
-                        if (AlbumArtDownloader.isBulkScanCancelled()) break
-                        val st = Gen2MetadataRepository.getByStreamCode(ctx, code) ?: continue
-                        for (s in st.songGroups) {
-                            allSongs.add(ScanTrackItem(s.artist, s.cleanTitle, 1993, 2004))
-                        }
-                    }
-                    if (!AlbumArtDownloader.isBulkScanCancelled()) {
-                        for ((artist, title) in Rpf3MetadataRepository.getAllMusicSongs(ctx)) {
-                            allSongs.add(ScanTrackItem(artist, title, 2009, 2009))
-                        }
-                    }
-                    if (!AlbumArtDownloader.isBulkScanCancelled()) {
-                        for ((artist, title) in Rpf7MetadataRepository.getAllMusicSongs()) {
-                            allSongs.add(ScanTrackItem(artist, title, 2013, 2021))
-                        }
-                    }
-
-                    val total = allSongs.size
-                    GTRadioLogger.log("AlbumArtScan: Starting bulk scan for $total tracks across Gen2, RPF3, and RPF7...")
-
-                    var done = 0
-                    var okCount = 0
-                    var cancelled = false
-                    for (item in allSongs) {
-                        if (AlbumArtDownloader.isBulkScanCancelled()) {
-                            cancelled = true
-                            GTRadioLogger.log("AlbumArtScan: Bulk scan cancelled by user at track $done / $total.")
-                            break
-                        }
-                        done++
-                        val cur = done
-                        withContext(Dispatchers.Main.immediate) {
-                            if (isScanning) {
-                                scanPref.summary = "Scanning ($cur / $total): ${item.artist} - ${item.title} (tap to cancel)"
-                            }
-                        }
-                        val fetched = AlbumArtDownloader.fetchEraAccurateArtSync(
-                            context = ctx,
-                            artist = item.artist,
-                            songTitle = item.title,
-                            preferredYear = item.preferredYear,
-                            maxYear = item.maxYear
-                        )
-                        if (fetched) {
-                            okCount++
-                        }
-                    }
-                    val finalOk = okCount
-                    val wasCancelled = cancelled || AlbumArtDownloader.isBulkScanCancelled()
-                    withContext(Dispatchers.Main.immediate) {
-                        isScanning = false
-                        AlbumArtDownloader.setBulkScanRunning(false)
-                        scanPref.title = getString(R.string.scan_album_art_title)
-                        if (wasCancelled) {
-                            scanPref.summary = "Scan cancelled. Cached $finalOk album covers offline."
-                        } else {
-                            scanPref.summary = "Complete! Cached $finalOk / $total era-accurate album covers offline."
-                        }
-                        val clearArtPref = findPreference<Preference>("clear_album_art_cache")
-                        if (clearArtPref != null) {
-                            updateClearArtSummary(clearArtPref, ctx)
-                        }
-                    }
-                } catch (e: Exception) {
-                    GTRadioLogger.log("AlbumArtScan: Error during bulk scan", e)
-                    withContext(Dispatchers.Main.immediate) {
-                        isScanning = false
-                        AlbumArtDownloader.setBulkScanRunning(false)
-                        scanPref.title = getString(R.string.scan_album_art_title)
-                        scanPref.summary = "Scan failed or interrupted."
-                    }
-                }
-            }
-        }
     }
 }
-
-private data class ScanTrackItem(
-    val artist: String,
-    val title: String,
-    val preferredYear: Int,
-    val maxYear: Int
-)

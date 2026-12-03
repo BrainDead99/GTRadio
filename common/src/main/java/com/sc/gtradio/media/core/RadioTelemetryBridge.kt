@@ -34,6 +34,13 @@ object RadioTelemetryBridge {
     private val _telemetry = MutableStateFlow(RadioHardwareTelemetry())
     val telemetry: StateFlow<RadioHardwareTelemetry> = _telemetry.asStateFlow()
 
+    private val _isLibraryScanning = MutableStateFlow(false)
+    val isLibraryScanning: StateFlow<Boolean> = _isLibraryScanning.asStateFlow()
+
+    fun setLibraryScanning(scanning: Boolean) {
+        _isLibraryScanning.value = scanning
+    }
+
     private val consumerCount = AtomicInteger(0)
 
     @Volatile

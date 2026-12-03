@@ -179,8 +179,9 @@ class MusicServiceConnection(private val context: Context, serviceComponent: Com
     private fun metadataEquals(a: MediaMetadata?, b: MediaMetadata?): Boolean {
         if (a === b) return true
         if (a == null || b == null) return false
-        if (a.title != b.title || a.subtitle != b.subtitle || a.albumTitle != b.albumTitle ||
-            a.writer != b.writer || a.trackNumber != b.trackNumber) return false
+        if (a.title != b.title || a.subtitle != b.subtitle || a.artist != b.artist ||
+            a.albumTitle != b.albumTitle || a.writer != b.writer || a.station != b.station ||
+            a.trackNumber != b.trackNumber) return false
         val aArt = a.artworkData
         val bArt = b.artworkData
         if ((aArt == null) != (bArt == null)) return false
@@ -400,7 +401,12 @@ val MediaMetadata.isSong: Boolean
     get() = (trackNumber == 1) || (extras?.getBoolean("is_song") == true)
 
 val MediaMetadata.stationName: String?
-    get() = writer?.toString() ?: extras?.getString("station_name")
+    get() = station?.toString()?.takeIf { it.isNotBlank() }
+        ?: writer?.toString()?.takeIf { it.isNotBlank() }
+        ?: extras?.getString("station_title")?.takeIf { it.isNotBlank() }
+        ?: extras?.getString("station_name")
 
 val MediaMetadata.groupName: String?
-    get() = albumTitle?.toString() ?: extras?.getString("group_name")
+    get() = extras?.getString("series_title")?.takeIf { it.isNotBlank() }
+        ?: extras?.getString("group_name")?.takeIf { it.isNotBlank() }
+        ?: albumTitle?.toString()
