@@ -872,23 +872,27 @@ object DynamicThemeManager {
             iconCache.get(key)?.let { if (!it.isRecycled) return it }
         }
         return try {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                val bytes = input.readBytes()
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                var sample = 1
-                while (bounds.outWidth / sample > maxDim * 2 || bounds.outHeight / sample > maxDim * 2) {
-                    sample *= 2
-                }
-                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-                if (bmp != null) {
-                    synchronized(iconCache) {
-                        iconCache.put(key, bmp)
-                    }
-                }
-                bmp
+            val bytes = if (uri.scheme.equals("file", ignoreCase = true)) {
+                val f = File(uri.path ?: return null)
+                if (!f.isFile) return null
+                f.readBytes()
+            } else {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
             }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sample = 1
+            while (bounds.outWidth / sample > maxDim * 2 || bounds.outHeight / sample > maxDim * 2) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            if (bmp != null) {
+                synchronized(iconCache) {
+                    iconCache.put(key, bmp)
+                }
+            }
+            bmp
         } catch (_: Exception) {
             null
         }

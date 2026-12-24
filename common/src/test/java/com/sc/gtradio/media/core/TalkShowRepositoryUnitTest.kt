@@ -85,10 +85,12 @@ class TalkShowRepositoryUnitTest {
         assertEquals("Camila Fuentes", TalkShowRepository.findEpisode(vcStories!!.showId, "tid_11001")?.guests)
         assertEquals("", TalkShowRepository.findEpisode(vcStories.showId, "tid_11002")?.guests)
 
+        val drunkKings = TalkShowRepository.getShowById("rpf9_podcast_audio_podcast_drunk_kings")
+        assertEquals("N.O.R.E. & DJ EFN", drunkKings?.host)
+
         // Unconfirmed/blank hosts remain blank so UI omits "Host: "
         assertEquals("", TalkShowRepository.getShowById("rpf9_talk_3402")?.host)
         assertEquals("", TalkShowRepository.getShowById("rpf9_talk_3403")?.host)
-        assertEquals("", TalkShowRepository.getShowById("rpf9_podcast_audio_podcast_drunk_kings")?.host)
         assertEquals("", TalkShowRepository.getShowById("rpf9_podcast_audio_podcast_final_act")?.host)
         assertEquals("", TalkShowRepository.getShowById("rpf9_podcast_audio_podcast_fmm")?.host)
 

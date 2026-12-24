@@ -214,20 +214,29 @@ class Rpf9RadioStation(
     override val metadata: MediaMetadata
         get() = currentMetadata
 
-    private fun getCachedStationLogoOnly(): Bitmap? {
-        cachedStationLogo?.let { return it }
-        val bmp = mediaItem.mediaMetadata.artworkUri?.let {
-            DynamicThemeManager.getCachedBitmap(it, 512)
+    private fun resolveEffectiveLogoUri(): Uri? {
+        if (DynamicThemeManager.isDynamicThemeEnabled(context)) {
+            DynamicThemeManager.resolveStationIconUriForSeries(context, groupTitle, stationTitle)
+                ?.let { return it }
         }
+        Rpf9TtpfIconLoader.getCachedIconUri(seriesIndex.archiveId, stationTitle)?.let { return it }
+        mediaItem.mediaMetadata.artworkUri?.let { return it }
+        return DynamicThemeManager.resolveStationIconUriForSeries(context, groupTitle, stationTitle)
+    }
+
+    private fun getCachedStationLogoOnly(): Bitmap? {
+        cachedStationLogo?.takeIf { !it.isRecycled }?.let { return it }
+        val uri = resolveEffectiveLogoUri() ?: return null
+        val bmp = DynamicThemeManager.getCachedBitmap(uri, 512)
         if (bmp != null) cachedStationLogo = bmp
         return bmp
     }
 
     private fun ensureStationLogoLoadedOnIo(): Bitmap? {
         getCachedStationLogoOnly()?.let { return it }
-        val bmp = mediaItem.mediaMetadata.artworkUri?.let {
-            DynamicThemeManager.loadBitmap(context, it, 512)
-        }
+        Rpf9TtpfIconLoader.loadCachedIconsOnly(context, seriesIndex.archiveId)
+        val uri = resolveEffectiveLogoUri() ?: return null
+        val bmp = DynamicThemeManager.loadBitmap(context, uri, 512)
         if (bmp != null) cachedStationLogo = bmp
         return bmp
     }

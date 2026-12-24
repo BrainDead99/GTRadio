@@ -156,7 +156,8 @@ data class Rpf9SeriesIndex(
     val podcasts: List<Rpf9PodcastShowEntry>,
     val mixes: List<Rpf9MixEntry>,
     val trackTitlesById: Map<Int, String>,
-    val trackArtistsById: Map<Int, String>
+    val trackArtistsById: Map<Int, String>,
+    val channelRosterIds: List<String> = emptyList()
 ) {
     fun getStationByHash(stationHash: Int): Rpf9StationEntry? =
         stations.firstOrNull { it.stationHash == stationHash }
@@ -239,7 +240,7 @@ object Rpf9StreamRegistry {
 object Rpf9ArchiveScanner {
 
     private const val CACHE_MAGIC = 0x58493952 // "R9IX" LE
-    private const val CACHE_FORMAT_VERSION = 3
+    private const val CACHE_FORMAT_VERSION = 4
 
     const val MIN_TALK_EPISODE_PART_MS = 60_000L
 
@@ -1053,7 +1054,8 @@ object Rpf9ArchiveScanner {
             podcasts = podcasts,
             mixes = mixes,
             trackTitlesById = textBundle.trackTitlesById,
-            trackArtistsById = textBundle.trackArtistsById
+            trackArtistsById = textBundle.trackArtistsById,
+            channelRosterIds = textBundle.channelRosterIds
         )
     }
 
@@ -1296,6 +1298,11 @@ object Rpf9ArchiveScanner {
                     dos.writeInt(id)
                     dos.writeUTF(artist)
                 }
+
+                dos.writeInt(index.channelRosterIds.size)
+                for (cid in index.channelRosterIds) {
+                    dos.writeUTF(cid)
+                }
             }
             if (target.exists()) target.delete()
             tmp.renameTo(target)
@@ -1419,6 +1426,10 @@ object Rpf9ArchiveScanner {
                 val artists = HashMap<Int, String>((aCnt * 4) / 3 + 16)
                 for (i in 0 until aCnt) artists[dis.readInt()] = dis.readUTF()
 
+                val rosterCnt = dis.readInt()
+                val rosterIds = ArrayList<String>(rosterCnt)
+                for (i in 0 until rosterCnt) rosterIds.add(dis.readUTF())
+
                 GTRadioLogger.log(
                     "[RPF9] Binary index cache HIT in ${SystemClock.uptimeMillis() - t0}ms: " +
                         "${stations.size} stations, ${adverts.size} adverts, ${news.size} news"
@@ -1433,7 +1444,8 @@ object Rpf9ArchiveScanner {
                     podcasts = podcasts,
                     mixes = mixes,
                     trackTitlesById = titles,
-                    trackArtistsById = artists
+                    trackArtistsById = artists,
+                    channelRosterIds = rosterIds
                 )
             }
         } catch (e: Exception) {

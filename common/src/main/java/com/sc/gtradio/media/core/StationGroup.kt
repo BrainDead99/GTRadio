@@ -684,11 +684,14 @@ class StationGroup private constructor(
             group.isRpf7Group = (desc.formatType == "RPF7")
             group.isRpf9Group = (desc.formatType == "RPF9")
 
+            var rpf9ArchiveId: String? = null
             if (group.isRpf9Group) {
                 desc.sharedUris["rpf9_audio"]?.let { uStr ->
                     val audioUri = Uri.parse(uStr)
                     group.rpf9AudioUri = audioUri
-                    Rpf9StreamRegistry.register(context, audioUri)
+                    val aid = Rpf9StreamRegistry.register(context, audioUri)
+                    rpf9ArchiveId = aid
+                    Rpf9TtpfIconLoader.loadCachedIconsOnly(context, aid)
                 }
                 desc.sharedUris["rpf9_data"]?.let { group.rpf9DataUri = Uri.parse(it) }
             } else if (group.isRpf3Group) {
@@ -712,7 +715,12 @@ class StationGroup private constructor(
                         putString(k, v)
                     }
                 }
-                val icon = st.iconUri?.let { Uri.parse(it) }
+                val rawIcon = st.iconUri?.let { Uri.parse(it) }
+                val validSavedIcon = rawIcon?.takeIf { u ->
+                    !u.scheme.equals("file", ignoreCase = true) || java.io.File(u.path ?: "").isFile
+                }
+                val icon = validSavedIcon
+                    ?: rpf9ArchiveId?.let { Rpf9TtpfIconLoader.getCachedIconUri(it, st.name) }
                 val stMeta = MediaMetadata.Builder()
                     .setTitle(st.name)
                     .setDisplayTitle(st.name)
@@ -897,6 +905,10 @@ init {
         groupName = folderDoc.name?.takeIf { it.isNotBlank() } ?: "RPF9 Radio"
         mediaId = "rpf9_${index.archiveId}"
 
+        // Extract-once native RPF9 texture icons (and optional user icons/ overrides) off the main thread
+        Rpf9TtpfIconLoader.extractOrLoadIcons(context, index.archiveId, allFiles, index, folderDoc)
+
+        val dynamicThemeEnabled = DynamicThemeManager.isDynamicThemeEnabled(context)
         val themePack = DynamicThemeManager.findThemePackForIcons(context, groupName)
         val logoUri = allFiles.find { !it.isDirectory && it.name.uppercase(Locale.ROOT).contains("LOGO") }?.uri
             ?: themePack?.groupLogoUri
@@ -904,8 +916,14 @@ init {
         for (st in index.stations) {
             val hashHex = String.format(Locale.ROOT, "%08x", st.stationHash)
             val stMediaId = "rpf9_${index.archiveId}_$hashHex"
-            val iconUri = themePack?.let {
+            val themeIconUri = themePack?.let {
                 DynamicThemeManager.resolveStationIconUri(it.stationIconUris, st.displayName)
+            }
+            val nativeIconUri = Rpf9TtpfIconLoader.getCachedIconUri(index.archiveId, st.displayName)
+            val iconUri = if (dynamicThemeEnabled) {
+                themeIconUri ?: nativeIconUri
+            } else {
+                nativeIconUri ?: themeIconUri
             }
 
             val meta = MediaMetadata.Builder()

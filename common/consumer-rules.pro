@@ -32,6 +32,13 @@
     *;
 }
 
+-keep class com.sc.gtradio.media.rpf9.Rpf9TtpfIconLoader {
+    *;
+}
+-keep class com.sc.gtradio.media.rpf9.Rpf9TtpfIconLoader$* {
+    *;
+}
+
 # Media3 / ExoPlayer reflection & audio processor pipeline
 -keep class androidx.media3.** { *; }
 -dontwarn androidx.media3.**

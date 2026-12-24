@@ -488,6 +488,9 @@ object GTRadioLogger {
             val rpf7Dir = File(ctx.cacheDir, "rpf7_tracks")
             val (rpf7Bytes, rpf7Count) = getDirSizeAndCount(rpf7Dir)
             sb.append("RPF7 Audio (rpf7_tracks): $rpf7Count file(s), ${formatSize(rpf7Bytes)}\n")
+
+            val (rpf9IconCount, rpf9IconBytes) = com.sc.gtradio.media.rpf9.Rpf9TtpfIconLoader.getCacheStats(ctx)
+            sb.append("RPF9 Icons (rpf9_icons_*): $rpf9IconCount file(s), ${formatSize(rpf9IconBytes)}\n")
         } catch (_: Exception) {}
 
         val mainCount: Int

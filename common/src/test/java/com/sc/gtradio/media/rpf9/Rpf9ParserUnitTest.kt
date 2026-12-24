@@ -680,4 +680,235 @@ class Rpf9ParserUnitTest {
             songs
         )
     }
+
+    @Test
+    fun murmurHash3X64_128H1MatchesGoldenHashesAndUnsignedBinarySearch() {
+        val hSymphony = Rpf9TtpfIconLoader.murmurHash3X64_128H1("radio_symphony_fm")
+        val hFlash = Rpf9TtpfIconLoader.murmurHash3X64_128H1("radio_flash_fm")
+        val hVault = Rpf9TtpfIconLoader.murmurHash3X64_128H1("audio_mix_the_vault")
+
+        assertEquals(-0x6673183508649489L, hSymphony) // 0x998CE7CAF79B6B77u
+        assertEquals(0x3DEBA55F48DFF63CL, hFlash)
+        assertEquals(0x718DC4E912037335L, hVault)
+
+        // Unsigned sort order: 0x3DEB... < 0x718D... < 0x998C... (high bit set => negative signed Long)
+        val sorted = longArrayOf(hFlash, hVault, hSymphony)
+        assertEquals(0, Rpf9TtpfIconLoader.binarySearchUnsignedHash(sorted, hFlash))
+        assertEquals(1, Rpf9TtpfIconLoader.binarySearchUnsignedHash(sorted, hVault))
+        assertEquals(2, Rpf9TtpfIconLoader.binarySearchUnsignedHash(sorted, hSymphony))
+        assertEquals(-1, Rpf9TtpfIconLoader.binarySearchUnsignedHash(sorted, 0x123456789ABCDEF0L))
+    }
+
+    @Test
+    fun sw4kbDeswizzleIsBijectiveForBc1AndBc7Surfaces() {
+        // 256x256 => 64x64 = 4,096 blocks
+        val totalBlocks = 64 * 64
+
+        // 1) BC1 (8 B/block, 32x16 micro-tiles)
+        val rawBc1 = ByteArray(totalBlocks * 8)
+        for (i in 0 until totalBlocks) {
+            ByteBuffer.wrap(rawBc1, i * 8, 8).order(ByteOrder.LITTLE_ENDIAN).putInt(i).putInt(i xor 0x5A5A)
+        }
+        val linBc1 = Rpf9TtpfIconLoader.deswizzleBc1Sw4kb(rawBc1, 256, 256)
+        assertNotNull(linBc1)
+        val seenBc1 = HashSet<Int>(totalBlocks * 2)
+        for (dst in 0 until totalBlocks) {
+            val bb = ByteBuffer.wrap(linBc1!!, dst * 8, 8).order(ByteOrder.LITTLE_ENDIAN)
+            val id = bb.getInt(0)
+            assertEquals(id xor 0x5A5A, bb.getInt(4))
+            assertTrue("BC1 block $id out of bounds", id in 0 until totalBlocks)
+            assertTrue("Duplicate BC1 block $id", seenBc1.add(id))
+        }
+        assertEquals(totalBlocks, seenBc1.size)
+
+        // Spot-check BC1 bit order (LSB->MSB): x0, y0, y1, x1, x2, y2, x3, y3, x4
+        // (bx=1, by=0) -> src=1; (bx=0, by=1) -> src=2; (bx=0, by=2) -> src=4; (bx=2, by=0) -> src=8
+        assertEquals(1, ByteBuffer.wrap(linBc1!!, 1 * 8, 4).order(ByteOrder.LITTLE_ENDIAN).int)
+        assertEquals(2, ByteBuffer.wrap(linBc1, 64 * 8, 4).order(ByteOrder.LITTLE_ENDIAN).int)
+        assertEquals(4, ByteBuffer.wrap(linBc1, 128 * 8, 4).order(ByteOrder.LITTLE_ENDIAN).int)
+        assertEquals(8, ByteBuffer.wrap(linBc1, 2 * 8, 4).order(ByteOrder.LITTLE_ENDIAN).int)
+
+        // 2) BC7 / BC3 (16 B/block, 16x16 micro-tiles)
+        val rawBc7 = ByteArray(totalBlocks * 16)
+        for (i in 0 until totalBlocks) {
+            ByteBuffer.wrap(rawBc7, i * 16, 16).order(ByteOrder.LITTLE_ENDIAN).putInt(i).putInt(i xor 0x3C3C)
+        }
+        val linBc7 = Rpf9TtpfIconLoader.deswizzle16ByteSw4kb(rawBc7, 256, 256)
+        assertNotNull(linBc7)
+        val seenBc7 = HashSet<Int>(totalBlocks * 2)
+        for (dst in 0 until totalBlocks) {
+            val bb = ByteBuffer.wrap(linBc7!!, dst * 16, 16).order(ByteOrder.LITTLE_ENDIAN)
+            val id = bb.getInt(0)
+            assertEquals(id xor 0x3C3C, bb.getInt(4))
+            assertTrue("BC7 block $id out of bounds", id in 0 until totalBlocks)
+            assertTrue("Duplicate BC7 block $id", seenBc7.add(id))
+        }
+        assertEquals(totalBlocks, seenBc7.size)
+
+        // Spot-check BC7 bit order (LSB->MSB): y0, y1, x0, x1, y2, x2, y3, x3
+        // (bx=0, by=1) -> src=1; (bx=0, by=2) -> src=2; (bx=1, by=0) -> src=4; (bx=2, by=0) -> src=8
+        assertEquals(1, ByteBuffer.wrap(linBc7!!, 64 * 16, 4).order(ByteOrder.LITTLE_ENDIAN).int)
+        assertEquals(2, ByteBuffer.wrap(linBc7, 128 * 16, 4).order(ByteOrder.LITTLE_ENDIAN).int)
+        assertEquals(4, ByteBuffer.wrap(linBc7, 1 * 16, 4).order(ByteOrder.LITTLE_ENDIAN).int)
+        assertEquals(8, ByteBuffer.wrap(linBc7, 2 * 16, 4).order(ByteOrder.LITTLE_ENDIAN).int)
+    }
+
+    @Test
+    fun parsesSyntheticRds5EtpfExtractsZlibAndSkipsNonZlibGracefully() {
+        fun zlibCompress(input: ByteArray): ByteArray {
+            val def = java.util.zip.Deflater()
+            def.setInput(input)
+            def.finish()
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(4096)
+            while (!def.finished()) {
+                val n = def.deflate(buf)
+                if (n > 0) out.write(buf, 0, n)
+            }
+            def.end()
+            return out.toByteArray()
+        }
+
+        // Build synthetic RDS5 + ETPF file with 2 textures:
+        //  - tex 0 ("radio_flash_fm", 256x256 BC1, codec=0x20 zlib, vpage=0x10)
+        //  - tex 1 ("audio_mix_the_vault", 256x256 BC7, codec=0x1C non-zlib, vpage=0x18)
+        val idZlib = "radio_flash_fm"
+        val idNonZlib = "audio_mix_the_vault"
+        val h0 = Rpf9TtpfIconLoader.murmurHash3X64_128H1(idZlib)
+        val h1 = Rpf9TtpfIconLoader.murmurHash3X64_128H1(idNonZlib)
+        assertTrue(Rpf9TtpfIconLoader.unsignedCompareLong(h0, h1) < 0)
+
+        val bc1Raw = ByteArray(32_768)
+        for (i in 0 until 4096) {
+            ByteBuffer.wrap(bc1Raw, i * 8, 8).order(ByteOrder.LITTLE_ENDIAN).putInt(0x10000 + i)
+        }
+        val zPayload = zlibCompress(bc1Raw)
+        val zAlignedLen = ((zPayload.size + 255) / 256) * 256
+        val zTailPad = zAlignedLen - zPayload.size
+
+        val nonZlibPayload = ByteArray(200) { (it and 0xFF).toByte() }
+        val nonZlibAlignedLen = 256
+        val nonZlibTailPad = nonZlibAlignedLen - nonZlibPayload.size
+
+        val etpfOff = 0x100
+        val chunk0Off = 0x200
+        val chunk1Off = chunk0Off + zAlignedLen
+        val endOff = chunk1Off + nonZlibAlignedLen
+        val fileBytes = ByteArray(endOff)
+        val bb = ByteBuffer.wrap(fileBytes).order(ByteOrder.LITTLE_ENDIAN)
+
+        // RDS5 header (24 bytes): numChunks=4 (chunk0, chunk1, end sentinel, trailing 0 row)
+        bb.putInt(0, Rpf9TtpfIconLoader.MAGIC_RDS5)
+        bb.putInt(4, 4)
+        bb.putInt(8, 0x28000)
+        bb.putInt(12, 0)
+        bb.putInt(16, etpfOff ushr 8)
+        bb.putInt(20, 0)
+
+        // Chunk 0 (vpage = 0x11 -> low2 = 1, hi20 = 4; codec = 0x20)
+        val vpage0 = 0x11
+        val w0_0 = (chunk0Off ushr 8) or (0x20 shl 24) or ((vpage0 and 3) shl 30)
+        val w1_0 = (vpage0 ushr 2) or (zTailPad shl 20)
+        bb.putInt(24, w0_0)
+        bb.putInt(28, w1_0)
+
+        // Chunk 1 (vpage = 0x19 -> low2 = 1, hi20 = 6; codec = 0x1C)
+        val vpage1 = 0x19
+        val w0_1 = (chunk1Off ushr 8) or (0x1C shl 24) or ((vpage1 and 3) shl 30)
+        val w1_1 = (vpage1 ushr 2) or (nonZlibTailPad shl 20)
+        bb.putInt(32, w0_1)
+        bb.putInt(36, w1_1)
+
+        // End sentinel row
+        val vpageEnd = 0x29
+        bb.putInt(40, (endOff ushr 8) or ((vpageEnd and 3) shl 30))
+        bb.putInt(44, vpageEnd ushr 2)
+        // Row 3 remains all zeros
+
+        // ETPF header at 0x100
+        bb.putInt(etpfOff, Rpf9TtpfIconLoader.MAGIC_ETPF)
+        bb.putInt(etpfOff + 4, 1)
+        bb.putInt(etpfOff + 8, 2)
+        bb.putInt(etpfOff + 12, 0)
+
+        // Descriptor 0: 256x256, dxgi=71 (BC1), tileMode=1, vpage=vpage0
+        val d0_256 = 255 or (255 shl 14) or (1 shl 28)
+        bb.putInt(etpfOff + 16, d0_256)
+        bb.putInt(etpfOff + 20, (Rpf9TtpfIconLoader.DXGI_BC1_UNORM shl 3) or (1 shl 24))
+        bb.putInt(etpfOff + 24, vpage0)
+        bb.putInt(etpfOff + 28, 0)
+
+        // Descriptor 1: 256x256, dxgi=98 (BC7), tileMode=1, vpage=vpage1
+        bb.putInt(etpfOff + 32, d0_256)
+        bb.putInt(etpfOff + 36, (Rpf9TtpfIconLoader.DXGI_BC7_UNORM shl 3) or (1 shl 24))
+        bb.putInt(etpfOff + 40, vpage1)
+        bb.putInt(etpfOff + 44, 0)
+
+        // Sorted 64-bit hashes at etpfOff + 16 + 2*16
+        bb.putLong(etpfOff + 48, h0)
+        bb.putLong(etpfOff + 56, h1)
+
+        System.arraycopy(zPayload, 0, fileBytes, chunk0Off, zPayload.size)
+        System.arraycopy(nonZlibPayload, 0, fileBytes, chunk1Off, nonZlibPayload.size)
+
+        val tmp = File.createTempFile("rpf9_ttpf_test", ".ttpf")
+        try {
+            tmp.writeBytes(fileBytes)
+            RandomAccessFile(tmp, "r").use { raf ->
+                val parsed = Rpf9TtpfIconLoader.parseTtpfIndex(raf.channel)
+                assertNotNull(parsed)
+                assertEquals(2, parsed!!.chunks.size)
+                assertEquals(2, parsed.textures.size)
+
+                val res0 = Rpf9TtpfIconLoader.extractLinearBcSurface(raf.channel, parsed, idZlib)
+                assertTrue(res0 is Rpf9TtpfIconLoader.ExtractSurfaceResult.Decoded)
+                val dec = res0 as Rpf9TtpfIconLoader.ExtractSurfaceResult.Decoded
+                assertEquals(256, dec.texture.width)
+                assertEquals(256, dec.texture.height)
+                assertEquals(Rpf9TtpfIconLoader.DXGI_BC1_UNORM, dec.texture.dxgiFormat)
+                assertEquals(32_768, dec.linearBlocks.size)
+                // (bx=1, by=0) in linear output came from swizzled block 1 (0x10001)
+                assertEquals(0x10001, ByteBuffer.wrap(dec.linearBlocks, 8, 4).order(ByteOrder.LITTLE_ENDIAN).int)
+
+                val res1 = Rpf9TtpfIconLoader.extractLinearBcSurface(raf.channel, parsed, idNonZlib)
+                assertTrue(res1 is Rpf9TtpfIconLoader.ExtractSurfaceResult.SkippedNonZlib)
+                val skip = res1 as Rpf9TtpfIconLoader.ExtractSurfaceResult.SkippedNonZlib
+                assertEquals(0x1C, skip.codec)
+                assertEquals(nonZlibPayload.size, skip.compSize)
+
+                val resMissing = Rpf9TtpfIconLoader.extractLinearBcSurface(raf.channel, parsed, "radio_does_not_exist")
+                assertTrue(resMissing is Rpf9TtpfIconLoader.ExtractSurfaceResult.NotFound)
+            }
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    @Test
+    fun cachedIconDirectoryResolvesAfterSourceArchiveDeletion() {
+        val tempDir = File(System.getProperty("java.io.tmpdir"), "rpf9_icon_cache_test_${System.nanoTime()}")
+        assertTrue(tempDir.mkdirs())
+        try {
+            val fakePng = ByteArray(128) { 0x42 }
+            val flashFile = File(tempDir, "radio_flash_fm.png").apply { writeBytes(fakePng) }
+            val podFile = File(tempDir, "audio_podcast_drunk_kings.png").apply { writeBytes(fakePng) }
+            val vaultOverride = File(tempDir, "the_vault_radio.png").apply { writeBytes(fakePng) }
+            File(tempDir, "manifest.tsv").writeText(
+                "radio_flash_fm\tFlash FM\n" +
+                    "audio_podcast_drunk_kings\tDrunk Kings\n"
+            )
+
+            // Hydrate strictly from cache directory (simulating warm boot after ttdb_ui.ttpf is deleted)
+            val lookup = Rpf9TtpfIconLoader.loadCachedIconsFromDir(tempDir)
+            assertEquals(flashFile.name, Rpf9TtpfIconLoader.resolveFromLookupMap(lookup, "Flash FM")?.name)
+            assertEquals(flashFile.name, Rpf9TtpfIconLoader.resolveFromLookupMap(lookup, "radio_flash_fm")?.name)
+            assertEquals(podFile.name, Rpf9TtpfIconLoader.resolveFromLookupMap(lookup, "Drunk Kings")?.name)
+            assertEquals(podFile.name, Rpf9TtpfIconLoader.resolveFromLookupMap(lookup, "audio_podcast_drunk_kings")?.name)
+            // User-dropped icons/ override resolves both "The Vault Radio" and "The Vault"
+            assertEquals(vaultOverride.name, Rpf9TtpfIconLoader.resolveFromLookupMap(lookup, "The Vault Radio")?.name)
+            assertEquals(vaultOverride.name, Rpf9TtpfIconLoader.resolveFromLookupMap(lookup, "The Vault")?.name)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

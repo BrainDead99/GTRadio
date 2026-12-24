@@ -10,6 +10,7 @@ add_library(gtradio_at3 SHARED
     at3_jni.cpp
     minimp3_jni.cpp
     gen3_turbo_jni.cpp
+    rpf9_tex_jni.cpp
     ${AT3_DIR}/atrac.cpp
     ${AT3_DIR}/atrac3.cpp
     ${AT3_DIR}/atrac3plus.cpp

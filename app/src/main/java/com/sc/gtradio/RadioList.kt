@@ -1952,6 +1952,7 @@ class MediaItemListAdapter(
         if (payloads.isEmpty()) {
             holder.item = mediaItem
             holder.titleView.text = mediaItem.mediaMetadata.title
+            holder.albumArt.tag = mediaItem.mediaId
             val cachedBmp = mediaItem.mediaMetadata.artworkUri?.let { DynamicThemeManager.getCachedBitmap(it, 256) }
                 ?: mediaItem.mediaMetadata.iconBitmap
             if (cachedBmp != null) {
@@ -1960,11 +1961,14 @@ class MediaItemListAdapter(
                 holder.albumArt.setImageResource(R.drawable.outline_radio_24)
                 mediaItem.mediaMetadata.artworkUri?.let { artUri ->
                     val ctx = holder.itemView.context.applicationContext
+                    val expectedId = mediaItem.mediaId
                     CoroutineScope(Dispatchers.IO).launch {
                         val loaded = DynamicThemeManager.loadBitmap(ctx, artUri, 256)
                         if (loaded != null) {
                             withContext(Dispatchers.Main.immediate) {
-                                if (holder.bindingAdapterPosition != androidx.recyclerview.widget.RecyclerView.NO_POSITION) {
+                                if (holder.bindingAdapterPosition != androidx.recyclerview.widget.RecyclerView.NO_POSITION &&
+                                    holder.albumArt.tag == expectedId
+                                ) {
                                     holder.albumArt.setImageBitmap(loaded)
                                 }
                             }

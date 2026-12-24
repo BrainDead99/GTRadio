@@ -262,7 +262,13 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
             activeScope.launch(Dispatchers.IO) {
                 for (item in missing) {
                     val stationTitle = item.mediaMetadata.title?.toString() ?: ""
-                    val uri = item.mediaMetadata.artworkUri
+                    val themeUri = if (DynamicThemeManager.isDynamicThemeEnabled(ctx)) {
+                        DynamicThemeManager.resolveStationIconUriForSeries(ctx, lastSeriesTitle, stationTitle)
+                    } else {
+                        null
+                    }
+                    val uri = themeUri
+                        ?: item.mediaMetadata.artworkUri
                         ?: DynamicThemeManager.resolveStationIconUriForSeries(ctx, lastSeriesTitle, stationTitle)
                     val bmp = uri?.let {
                         DynamicThemeManager.getCachedBitmap(it, 256)

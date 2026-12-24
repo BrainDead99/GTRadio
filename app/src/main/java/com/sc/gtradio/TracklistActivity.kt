@@ -1197,11 +1197,22 @@ class TracklistActivity : AppCompatActivity() {
 
                     val iconKey = item.mediaId
                     holder.binding.rowShowIcon.tag = iconKey
-                    val iconUri = DynamicThemeManager.resolveStationIconUriForSeries(
-                        this@TracklistActivity,
-                        seriesTitle,
-                        stationLabel
-                    )
+                    val themeIconUri = if (DynamicThemeManager.isDynamicThemeEnabled(this@TracklistActivity)) {
+                        DynamicThemeManager.resolveStationIconUriForSeries(
+                            this@TracklistActivity,
+                            seriesTitle,
+                            stationLabel
+                        )
+                    } else {
+                        null
+                    }
+                    val iconUri = themeIconUri
+                        ?: meta.artworkUri
+                        ?: DynamicThemeManager.resolveStationIconUriForSeries(
+                            this@TracklistActivity,
+                            seriesTitle,
+                            stationLabel
+                        )
                     val memBmp = DynamicThemeManager.getCachedBitmap(iconUri, 256)
                     if (memBmp != null) {
                         ImageViewCompat.setImageTintList(holder.binding.rowShowIcon, null)
@@ -1315,14 +1326,65 @@ class TracklistActivity : AppCompatActivity() {
                     }
 
                     when (currentLevel) {
-                        NavLevel.SERIES, NavLevel.STATIONS -> {
+                        NavLevel.SERIES -> {
+                            holder.binding.rowIcon.tag = null
                             holder.binding.rowIcon.setImageResource(R.drawable.outline_radio_24)
+                            holder.binding.rowIcon.setBackgroundColor(Color.TRANSPARENT)
                             holder.binding.rowPlayingIndicator.visibility = View.GONE
                             if (tokens != null) {
                                 holder.binding.cardView.strokeWidth = tokens.cardStrokeWidthDp.dpToPx()
                                 holder.binding.cardView.strokeColor = tokens.cardStroke
                             } else {
                                 holder.binding.cardView.strokeWidth = 0
+                            }
+                        }
+                        NavLevel.STATIONS -> {
+                            holder.binding.rowPlayingIndicator.visibility = View.GONE
+                            if (tokens != null) {
+                                holder.binding.cardView.strokeWidth = tokens.cardStrokeWidthDp.dpToPx()
+                                holder.binding.cardView.strokeColor = tokens.cardStroke
+                            } else {
+                                holder.binding.cardView.strokeWidth = 0
+                            }
+                            val stName = meta.title?.toString() ?: ""
+                            val seriesName = currentGroupName ?: ""
+                            val iconKey = item.mediaId
+                            holder.binding.rowIcon.tag = iconKey
+                            val themeIconUri = if (DynamicThemeManager.isDynamicThemeEnabled(this@TracklistActivity)) {
+                                DynamicThemeManager.resolveStationIconUriForSeries(
+                                    this@TracklistActivity,
+                                    seriesName,
+                                    stName
+                                )
+                            } else {
+                                null
+                            }
+                            val iconUri = themeIconUri
+                                ?: meta.artworkUri
+                                ?: DynamicThemeManager.resolveStationIconUriForSeries(
+                                    this@TracklistActivity,
+                                    seriesName,
+                                    stName
+                                )
+                            val memBmp = DynamicThemeManager.getCachedBitmap(iconUri, 256)
+                            if (memBmp != null) {
+                                ImageViewCompat.setImageTintList(holder.binding.rowIcon, null)
+                                holder.binding.rowIcon.setImageBitmap(memBmp)
+                            } else {
+                                holder.binding.rowIcon.setImageResource(R.drawable.outline_radio_24)
+                                if (iconUri != null) {
+                                    lifecycleScope.launch(Dispatchers.IO) {
+                                        val diskBmp = DynamicThemeManager.loadBitmap(this@TracklistActivity, iconUri, 256)
+                                        if (diskBmp != null) {
+                                            withContext(Dispatchers.Main.immediate) {
+                                                if (holder.binding.rowIcon.tag == iconKey) {
+                                                    ImageViewCompat.setImageTintList(holder.binding.rowIcon, null)
+                                                    holder.binding.rowIcon.setImageBitmap(diskBmp)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                         NavLevel.SONGS, NavLevel.EPISODES -> {
