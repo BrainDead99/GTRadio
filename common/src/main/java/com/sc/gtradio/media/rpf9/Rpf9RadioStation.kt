@@ -19,6 +19,9 @@ import com.sc.gtradio.media.core.RadioSegmentType
 import com.sc.gtradio.media.core.RadioStation
 import com.sc.gtradio.media.core.RadioTelemetryBridge
 import com.sc.gtradio.media.core.StationDispatchers
+import com.sc.gtradio.media.core.TalkEpisodeInfo
+import com.sc.gtradio.media.core.TalkShowInfo
+import com.sc.gtradio.media.core.TalkTracklistCapableStation
 import com.sc.gtradio.media.core.TracklistCapableStation
 import com.sc.gtradio.media.core.TracklistTrack
 import com.sc.gtradio.media.core.buildStationMediaMetadata
@@ -61,7 +64,7 @@ class Rpf9RadioStation(
     adsEnabled: Boolean,
     weatherChatterEnabled: Boolean,
     newsReportsEnabled: Boolean
-) : RadioStation, TracklistCapableStation {
+) : RadioStation, TracklistCapableStation, TalkTracklistCapableStation {
 
     override var onMetadataChanged: ((MediaMetadata) -> Unit)? = null
     override var stationName: String =
@@ -136,6 +139,57 @@ class Rpf9RadioStation(
     private val cleanClipById: Map<String, Rpf9ClipEntry> by lazy {
         cleanMusicClips.associateBy { it.adatOffset.toString(16) }
     }
+
+    private val talkEpisodesByKey: Map<String, Rpf9TalkEpisodeEntry> by lazy {
+        if (!stationEntry.isTalkStation || stationEntry.talkShows.isEmpty()) {
+            emptyMap()
+        } else {
+            val map = LinkedHashMap<String, Rpf9TalkEpisodeEntry>()
+            for (show in stationEntry.talkShows) {
+                for (ep in show.episodes) {
+                    val key = talkEpisodeKey(ep.trackListHash)
+                    map[key] = ep
+                }
+            }
+            map
+        }
+    }
+
+    private val dynamicTalkShows: List<TalkShowInfo> by lazy {
+        if (!stationEntry.isTalkStation || stationEntry.talkShows.isEmpty()) {
+            emptyList()
+        } else {
+            val stKey = getTalkStationKey()
+            stationEntry.talkShows.map { show ->
+                val eps = show.episodes.map { ep ->
+                    val partCount = ep.parts.size
+                    val partsLabel = if (partCount == 1) "1 part" else "$partCount parts"
+                    TalkEpisodeInfo(
+                        showId = show.showId,
+                        order = ep.episodeNumber,
+                        audioKey = talkEpisodeKey(ep.trackListHash),
+                        episodeTitle = "Episode ${ep.episodeNumber}",
+                        guests = "",
+                        durationSec = ((ep.totalDurationMs + 500L) / 1000L).toInt(),
+                        description = partsLabel
+                    )
+                }
+                TalkShowInfo(
+                    seriesKey = TALK_SERIES_KEY,
+                    stationKey = stKey,
+                    showId = show.showId,
+                    showTitle = show.showTitle,
+                    host = "",
+                    stationLabel = stationTitle,
+                    description = "",
+                    episodes = eps
+                )
+            }
+        }
+    }
+
+    private fun talkEpisodeKey(trackListHash: Int): String =
+        String.format(Locale.ROOT, "tl_%08x", trackListHash)
 
     override var adsEnabled: Boolean = adsEnabled
         set(value) {
@@ -545,7 +599,9 @@ class Rpf9RadioStation(
     ) {
         val metaGen = metadataGeneration.incrementAndGet()
         val wantArt = allowAlbumArt && isAlbumArtEnabled()
-        val hasDistinctArtist = meta.artist.isNotBlank() && meta.artist != stationTitle
+        val hasDistinctArtist = meta.artist.isNotBlank() &&
+            meta.artist != stationTitle &&
+            !meta.artist.equals(meta.title, ignoreCase = true)
 
         // Publish immediate zero-IO metadata synchronously so Hero/mini-bar/notification show
         // Song Title + Artist on frame 0 (matching station.metadata before IO completes).
@@ -730,7 +786,73 @@ class Rpf9RadioStation(
         Rpf9StreamingDataSource.clearSeekableCache()
     }
 
+    // ── TalkTracklistCapableStation (Ordered Multi-Part Gen4 Talk Episodes) ──
+
+    override fun supportsTalkTracklist(): Boolean =
+        stationEntry.isTalkStation && dynamicTalkShows.isNotEmpty()
+
+    override fun getTalkSeriesKeys(): List<String> = listOf(TALK_SERIES_KEY)
+
+    override fun getTalkStationKey(): String =
+        String.format(Locale.ROOT, "%08x", stationEntry.stationHash)
+
+    override fun getDynamicTalkShows(): List<TalkShowInfo>? =
+        if (stationEntry.isTalkStation) dynamicTalkShows else null
+
+    override fun getAvailableTalkEpisodeKeys(): Set<String> = talkEpisodesByKey.keys
+
+    override fun getTalkEpisodeDurationSec(audioKey: String): Int? {
+        val ep = talkEpisodesByKey[audioKey.lowercase(Locale.ROOT)] ?: return null
+        return ((ep.totalDurationMs + 500L) / 1000L).toInt()
+    }
+
+    override fun playTalkEpisode(
+        audioKey: String,
+        player: GTRadioPlayer,
+        onEpisodeFinished: () -> Unit,
+        onMetadataReady: (durationMs: Long) -> Unit
+    ) {
+        stop()
+        val ep = talkEpisodesByKey[audioKey.lowercase(Locale.ROOT)] ?: return
+        if (ep.parts.isEmpty()) return
+        val uris = ep.parts.map { part ->
+            Rpf9StreamRegistry.buildStreamUri(
+                archiveId = seriesIndex.archiveId,
+                adatOffset = part.adatOffset,
+                seekMs = 0L,
+                seekable = true
+            )
+        }
+        val durationsMs = ep.parts.map { it.durationMs }
+        val totalMs = ep.totalDurationMs
+        val firstPart = ep.parts.first()
+        onMetadataReady(totalMs)
+        val startEpisode = {
+            player.djVoiceOverlayPlayer?.stopOverlay()
+            player.resetMusicDuckGain()
+            player.resetStationTrimGain()
+            player.setSwitchFadeGainImmediate(1.0f)
+            RadioTelemetryBridge.updateAudioFormat(firstPart.channels, firstPart.sampleRate)
+            player.playCleanQueue(
+                uris = uris,
+                segmentDurationsMs = durationsMs,
+                onEnded = onEpisodeFinished
+            )
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            startEpisode()
+        } else {
+            mainHandler.post(startEpisode)
+        }
+    }
+
+    override fun stopTalkEpisodePlayback() {
+        stop()
+        Rpf9StreamingDataSource.clearSeekableCache()
+    }
+
     companion object {
+        private const val TALK_SERIES_KEY = "gen4_rpf9"
         private const val DJ_DUCK_GAIN = 0.45f
         private const val DJ_DUCK_RAMP_MS = 220L
         private const val MIX_POLL_INTERVAL_MS = 500L

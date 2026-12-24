@@ -180,4 +180,187 @@ class Rpf9ParserUnitTest {
         assertNull(DynamicThemeManager.resolveSiblingIconFamily("Radio Series III"))
         assertNull(DynamicThemeManager.resolveSiblingIconFamily("Radio Series V"))
     }
+
+    private fun testClip(
+        adatOffset: Long,
+        durationMs: Long,
+        trackId: Int = -1
+    ): Rpf9ClipEntry {
+        val markers = if (trackId > 0) {
+            listOf(Rpf9AdatParser.TrackIdMarker(trackId = trackId, frameOffset = 0L, timeMs = 0L))
+        } else {
+            emptyList()
+        }
+        return Rpf9ClipEntry(
+            soundHash = adatOffset.toInt(),
+            containerHash29 = (adatOffset and 0x1FFFFFFFL).toInt(),
+            adatOffset = adatOffset,
+            adatSize = 0x4000,
+            durationMs = durationMs,
+            channels = 2,
+            sampleRate = 48_000,
+            stemCount = 1,
+            asciiHint = "",
+            artistHint = "",
+            trackMarkers = markers,
+            djWindow = DjMarkerWindow()
+        )
+    }
+
+    @Test
+    fun podcastPositionalTrackIdRecoveryAndMissingArtistFallback() {
+        // 6-episode podcast where episodes 1 (idx 0) and 4 (idx 3) lack 0xBD chunks
+        val sixEpisodes = listOf(
+            testClip(0x1000L, 665_000L, trackId = -1),
+            testClip(0x2000L, 734_000L, trackId = 14002),
+            testClip(0x3000L, 640_000L, trackId = 14003),
+            testClip(0x4000L, 623_000L, trackId = -1),
+            testClip(0x5000L, 642_000L, trackId = 14005),
+            testClip(0x6000L, 631_000L, trackId = 14006)
+        )
+        val titles = mapOf(
+            14001 to "Episode Alpha",
+            14002 to "Episode Beta",
+            14003 to "Episode Gamma",
+            14004 to "Episode Delta",
+            14005 to "Episode Epsilon",
+            14006 to "Episode Zeta",
+            12001 to "Act One",
+            12002 to "Act Two",
+            12003 to "Act Three",
+            12004 to "Act Four"
+        )
+        val artists = mapOf(
+            14001 to "Podcast Six",
+            14002 to "Podcast Six",
+            14003 to "Podcast Six",
+            14004 to "Podcast Six",
+            14005 to "Podcast Six",
+            14006 to "Podcast Six",
+            12001 to "Podcast Four",
+            12002 to "Podcast Four",
+            // 12003 intentionally absent to verify show displayName fallback
+            12004 to "Podcast Four"
+        )
+
+        assertEquals(14001, Rpf9MetadataRepository.resolvePodcastEpisodeTrackId(sixEpisodes, 0, titles))
+        assertEquals(14002, Rpf9MetadataRepository.resolvePodcastEpisodeTrackId(sixEpisodes, 1, titles))
+        assertEquals(14004, Rpf9MetadataRepository.resolvePodcastEpisodeTrackId(sixEpisodes, 3, titles))
+
+        val ep1Meta = Rpf9MetadataRepository.resolvePodcastEpisodeMeta(sixEpisodes, "Podcast Six", 0, titles, artists)
+        assertEquals(14001, ep1Meta.trackId)
+        assertEquals("Episode Alpha", ep1Meta.title)
+        assertEquals("Podcast Six", ep1Meta.artist)
+
+        val ep4Meta = Rpf9MetadataRepository.resolvePodcastEpisodeMeta(sixEpisodes, "Podcast Six", 3, titles, artists)
+        assertEquals(14004, ep4Meta.trackId)
+        assertEquals("Episode Delta", ep4Meta.title)
+        assertEquals("Podcast Six", ep4Meta.artist)
+
+        // When text tables are absent, positional inference does not fabricate an unverified ID
+        assertEquals(-1, Rpf9MetadataRepository.resolvePodcastEpisodeTrackId(sixEpisodes, 0, emptyMap()))
+        val fallbackMeta = Rpf9MetadataRepository.resolvePodcastEpisodeMeta(sixEpisodes, "Podcast Six", 0, emptyMap(), emptyMap())
+        assertEquals("Episode 1", fallbackMeta.title)
+        assertEquals("Podcast Six", fallbackMeta.artist)
+
+        // Missing <id>A (12003) falls back cleanly to show displayName
+        val fourEpisodes = listOf(
+            testClip(0xA000L, 797_000L, trackId = 12001),
+            testClip(0xB000L, 652_000L, trackId = 12002),
+            testClip(0xC000L, 758_000L, trackId = 12003),
+            testClip(0xD000L, 850_000L, trackId = 12004)
+        )
+        val missingArtistMeta = Rpf9MetadataRepository.resolvePodcastEpisodeMeta(fourEpisodes, "Podcast Four", 2, titles, artists)
+        assertEquals(12003, missingArtistMeta.trackId)
+        assertEquals("Act Three", missingArtistMeta.title)
+        assertEquals("Podcast Four", missingArtistMeta.artist)
+    }
+
+    @Test
+    fun extractTalkShowsGroupsOrderedMultiPartEpisodesAndFiltersShortBumpers() {
+        val sharedAdvert1 = testClip(0x90000L, 42_000L, trackId = -1)
+        val sharedAdvert2 = testClip(0x91000L, 75_000L, trackId = -1)
+        val sharedOffsets = setOf(sharedAdvert1.adatOffset, sharedAdvert2.adatOffset)
+
+        val bumper1 = testClip(0x10000L, 14_000L, trackId = -1)
+        val bumper2 = testClip(0x11000L, 34_000L, trackId = -1)
+
+        val show1Ep1Part1 = testClip(0x20000L, 120_000L, trackId = 3101)
+        val show1Ep1Part2 = testClip(0x21000L, 240_000L, trackId = 3101)
+        val show1Ep1Part3 = testClip(0x22000L, 180_000L, trackId = 3101)
+
+        val show1Ep2Part1 = testClip(0x23000L, 95_000L, trackId = 3101)
+        val show1Ep2Part2 = testClip(0x24000L, 310_000L, trackId = 3101)
+
+        val show2Ep1Part1 = testClip(0x30000L, 270_000L, trackId = 3102)
+        val show2Ep1Part2 = testClip(0x31000L, 320_000L, trackId = 3102)
+
+        val trackLists = listOf(
+            // Bumper list containing one leaked shared advert clip
+            Rpf9TrackListEntry(0x01, Rpf9RelParser.TrackCategory.OTHER, listOf(bumper1, sharedAdvert1)),
+            // Pure shared advert pool
+            Rpf9TrackListEntry(0x02, Rpf9RelParser.TrackCategory.OTHER, listOf(sharedAdvert1, sharedAdvert2)),
+            // Show 1 Episode 1 (3 ordered parts)
+            Rpf9TrackListEntry(0x03, Rpf9RelParser.TrackCategory.OTHER, listOf(show1Ep1Part1, show1Ep1Part2, show1Ep1Part3)),
+            // Short native bumper pool (< 60s, no trackId)
+            Rpf9TrackListEntry(0x04, Rpf9RelParser.TrackCategory.OTHER, listOf(bumper2)),
+            // Show 1 Episode 2 (2 ordered parts)
+            Rpf9TrackListEntry(0x05, Rpf9RelParser.TrackCategory.OTHER, listOf(show1Ep2Part1, show1Ep2Part2)),
+            // Show 2 Episode 1 (2 ordered parts)
+            Rpf9TrackListEntry(0x06, Rpf9RelParser.TrackCategory.OTHER, listOf(show2Ep1Part1, show2Ep1Part2)),
+            // Duplicate TrackList referencing same Show 2 Episode 1 parts (must be deduplicated)
+            Rpf9TrackListEntry(0x07, Rpf9RelParser.TrackCategory.OTHER, listOf(show2Ep1Part1, show2Ep1Part2))
+        )
+
+        val shows = Rpf9ArchiveScanner.extractTalkShows(
+            stationHash = 0x12345678,
+            trackLists = trackLists,
+            sharedNonNativeOffsets = sharedOffsets,
+            trackArtistsById = mapOf(3101 to "Talk Show One", 3102 to "Talk Show Two"),
+            trackTitlesById = emptyMap(),
+            stationFallbackName = "Talk Station"
+        )
+
+        assertEquals(2, shows.size)
+
+        val firstShow = shows[0]
+        assertEquals(3101, firstShow.showTrackId)
+        assertEquals("Talk Show One", firstShow.showTitle)
+        assertEquals(2, firstShow.episodes.size)
+        assertEquals(1, firstShow.episodes[0].episodeNumber)
+        assertEquals(listOf(0x20000L, 0x21000L, 0x22000L), firstShow.episodes[0].parts.map { it.adatOffset })
+        assertEquals(540_000L, firstShow.episodes[0].totalDurationMs)
+        assertEquals(2, firstShow.episodes[1].episodeNumber)
+        assertEquals(listOf(0x23000L, 0x24000L), firstShow.episodes[1].parts.map { it.adatOffset })
+        assertEquals(405_000L, firstShow.episodes[1].totalDurationMs)
+
+        val secondShow = shows[1]
+        assertEquals(3102, secondShow.showTrackId)
+        assertEquals("Talk Show Two", secondShow.showTitle)
+        assertEquals(1, secondShow.episodes.size)
+        assertEquals(listOf(0x30000L, 0x31000L), secondShow.episodes[0].parts.map { it.adatOffset })
+        assertEquals(590_000L, secondShow.episodes[0].totalDurationMs)
+    }
+
+    @Test
+    fun podcastVisibilityGuardHidesEmptyOrAbsentPodcasts() {
+        assertFalse(Rpf9MetadataRepository.shouldShowPodcastsSection(null))
+        assertFalse(Rpf9MetadataRepository.shouldShowPodcastsSection(emptyList()))
+        assertFalse(
+            Rpf9MetadataRepository.shouldShowPodcastsSection(
+                listOf(Rpf9PodcastShowEntry("audio_podcast_empty", "Empty Podcast", emptyList()))
+            )
+        )
+        assertTrue(
+            Rpf9MetadataRepository.shouldShowPodcastsSection(
+                listOf(
+                    Rpf9PodcastShowEntry(
+                        channelId = "audio_podcast_sample",
+                        displayName = "Sample Podcast",
+                        episodes = listOf(testClip(0x50000L, 600_000L, trackId = 10001))
+                    )
+                )
+            )
+        )
+    }
 }

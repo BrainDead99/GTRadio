@@ -31,7 +31,8 @@ data class TalkEpisodeItem(
     val guests: String,
     val stationLabel: String,
     val durationSec: Int,
-    val description: String
+    val description: String,
+    val isPodcast: Boolean = false
 )
 
 interface TalkTracklistCapableStation : RadioStation {
@@ -40,6 +41,12 @@ interface TalkTracklistCapableStation : RadioStation {
     fun getTalkStationKey(): String
     fun getAvailableTalkEpisodeKeys(): Set<String>
     fun getTalkEpisodeDurationSec(audioKey: String): Int? = null
+    /**
+     * Optional dynamic talk-show catalog for archive formats whose show/episode structure is
+     * discovered directly from binary containers rather than bundled metadata tables.
+     * Returning `null` falls back to [TalkShowRepository].
+     */
+    fun getDynamicTalkShows(): List<TalkShowInfo>? = null
     fun playTalkEpisode(
         audioKey: String,
         player: GTRadioPlayer,
@@ -57,6 +64,9 @@ object TracklistContract {
     const val TALK_DIVIDER_PREFIX = "tracklist_talk_divider::"
     const val TALK_SHOW_PREFIX = "tracklist_talk_show::"
     const val TALK_EPISODE_PREFIX = "tracklist_talk_ep::"
+    const val PODCAST_DIVIDER_PREFIX = "tracklist_podcast_divider::"
+    const val PODCAST_SHOW_PREFIX = "tracklist_podcast_show::"
+    const val PODCAST_EPISODE_PREFIX = "tracklist_podcast_ep::"
     const val ACTION_TOGGLE_SHUFFLE = "com.sc.gtradio.ACTION_TOGGLE_SHUFFLE"
     const val ACTION_CYCLE_REPEAT = "com.sc.gtradio.ACTION_CYCLE_REPEAT"
     const val ACTION_SEEK_BACK_15 = "com.sc.gtradio.ACTION_SEEK_BACK_15"
@@ -70,6 +80,7 @@ object TracklistContract {
     const val ITEM_TYPE_TALK_EPISODE = "TALK_EPISODE"
     const val EXTRA_ITEM_TYPE = "gtradio_tracklist_item_type"
     const val EXTRA_IS_TALK_EPISODE = "gtradio_is_talk_episode"
+    const val EXTRA_IS_PODCAST_EPISODE = "gtradio_is_podcast_episode"
     const val EXTRA_SHOW_HOST = "gtradio_show_host"
     const val EXTRA_SHOW_DESCRIPTION = "gtradio_show_description"
     const val EXTRA_EPISODE_GUESTS = "gtradio_episode_guests"

@@ -102,6 +102,8 @@ class Rpf9RadioDirector(
     private val nightMusicPicker = Rpf9HistoryPicker<Rpf9ClipEntry>(10, rng)
     private val djBanterPicker = Rpf9HistoryPicker<Rpf9ClipEntry>(10, rng)
     private val identPicker = Rpf9HistoryPicker<Rpf9ClipEntry>(10, rng)
+    private val talkEpisodePicker = Rpf9HistoryPicker<Rpf9TalkEpisodeEntry>(8, rng)
+    private val talkBumperPicker = Rpf9HistoryPicker<Rpf9ClipEntry>(12, rng)
     private val talkPicker = Rpf9HistoryPicker<Rpf9ClipEntry>(12, rng)
     private val advertPicker = Rpf9HistoryPicker<Rpf9ClipEntry>(14, rng)
     private val newsPicker = Rpf9HistoryPicker<Rpf9ClipEntry>(10, rng)
@@ -112,15 +114,32 @@ class Rpf9RadioDirector(
     private val pendingBreakSteps = ArrayDeque<Rpf9BroadcastStep>()
     private var songsRemainingInSweep: Int = pickSweepLength()
     private var lastWasBreak: Boolean = false
+    private var activeTalkEpisode: Rpf9TalkEpisodeEntry? = null
+    private var activeTalkPartIndex: Int = 0
 
     init {
         val sharedAdvertOffsets = HashSet<Long>(sharedAdverts.size * 2)
         for (a in sharedAdverts) sharedAdvertOffsets.add(a.adatOffset)
+        val sharedNewsOffsets = HashSet<Long>(sharedNews.size * 2)
+        for (n in sharedNews) sharedNewsOffsets.add(n.adatOffset)
+
+        val orderedTalkEpisodes = if (station.isTalkStation) {
+            station.talkShows.flatMap { it.episodes }.filter { it.parts.isNotEmpty() }
+        } else {
+            emptyList()
+        }
+        val talkEpisodePartOffsets = HashSet<Long>(orderedTalkEpisodes.sumOf { it.parts.size } * 2)
+        for (ep in orderedTalkEpisodes) {
+            for (part in ep.parts) {
+                talkEpisodePartOffsets.add(part.adatOffset)
+            }
+        }
 
         val dayMusic = LinkedHashMap<Long, Rpf9ClipEntry>()
         val nightMusic = LinkedHashMap<Long, Rpf9ClipEntry>()
         val djBanter = LinkedHashMap<Long, Rpf9ClipEntry>()
         val idents = LinkedHashMap<Long, Rpf9ClipEntry>()
+        val talkBumpers = LinkedHashMap<Long, Rpf9ClipEntry>()
         val talkNative = LinkedHashMap<Long, Rpf9ClipEntry>()
         val localAdverts = LinkedHashMap<Long, Rpf9ClipEntry>()
         var hasExplicitAdvertTrackList = false
@@ -144,7 +163,20 @@ class Rpf9RadioDirector(
                     for (c in tl.clips) localAdverts.putIfAbsent(c.adatOffset, c)
                 }
                 Rpf9RelParser.TrackCategory.TALK -> {
-                    for (c in tl.clips) talkNative.putIfAbsent(c.adatOffset, c)
+                    for (c in tl.clips) {
+                        if (station.isTalkStation && orderedTalkEpisodes.isNotEmpty()) {
+                            if (c.adatOffset !in talkEpisodePartOffsets &&
+                                c.adatOffset !in sharedAdvertOffsets &&
+                                c.adatOffset !in sharedNewsOffsets &&
+                                c.durationMs < Rpf9ArchiveScanner.MIN_TALK_EPISODE_PART_MS &&
+                                c.primaryTrackId <= 1
+                            ) {
+                                talkBumpers.putIfAbsent(c.adatOffset, c)
+                            }
+                        } else {
+                            talkNative.putIfAbsent(c.adatOffset, c)
+                        }
+                    }
                 }
                 else -> {
                     // Custom category TrackLists (including modular Talk Radio shows & special station banter)
@@ -152,8 +184,19 @@ class Rpf9RadioDirector(
                         if (c.adatOffset in sharedAdvertOffsets) {
                             hasExplicitAdvertTrackList = true
                             localAdverts.putIfAbsent(c.adatOffset, c)
+                        } else if (c.adatOffset in sharedNewsOffsets) {
+                            // Handled by sharedNews picker
                         } else if (station.isTalkStation) {
-                            talkNative.putIfAbsent(c.adatOffset, c)
+                            if (orderedTalkEpisodes.isNotEmpty()) {
+                                if (c.adatOffset !in talkEpisodePartOffsets &&
+                                    c.durationMs < Rpf9ArchiveScanner.MIN_TALK_EPISODE_PART_MS &&
+                                    c.primaryTrackId <= 1
+                                ) {
+                                    talkBumpers.putIfAbsent(c.adatOffset, c)
+                                }
+                            } else {
+                                talkNative.putIfAbsent(c.adatOffset, c)
+                            }
                         } else if (c.channels == 1 && c.durationMs in 2_000L..45_000L) {
                             djBanter.putIfAbsent(c.adatOffset, c)
                         } else if (c.primaryTrackId > 1 && c.durationMs >= 45_000L) {
@@ -170,6 +213,8 @@ class Rpf9RadioDirector(
         nightMusicPicker.reset(nightMusic.values)
         djBanterPicker.reset(djBanter.values)
         identPicker.reset(idents.values)
+        talkEpisodePicker.reset(orderedTalkEpisodes)
+        talkBumperPicker.reset(if (talkBumpers.isNotEmpty()) talkBumpers.values else idents.values)
         talkPicker.reset(talkNative.values)
 
         allowsCommercials = !station.isContinuousMix &&
@@ -225,8 +270,11 @@ class Rpf9RadioDirector(
             return pendingBreakSteps.removeFirst()
         }
 
-        // 3. Talk Radio stations: rotate modular talk segments + optional commercial breaks
+        // 3. Talk Radio stations: play ordered multi-part episode TrackLists separated from short bumpers
         if (station.isTalkStation) {
+            if (talkEpisodePicker.isNotEmpty()) {
+                return nextOrderedTalkStep(isInitialTuneIn)
+            }
             if (!isInitialTuneIn && songsRemainingInSweep <= 0) {
                 songsRemainingInSweep = pickSweepLength()
                 queueBreakBlock(isTalk = true)
@@ -355,6 +403,107 @@ class Rpf9RadioDirector(
             if (best == null || cand.durationMs < best!!.durationMs) best = cand
         }
         return best?.takeIf { it.durationMs <= maxFit + 4_000L }
+    }
+
+    private fun nextOrderedTalkStep(isInitialTuneIn: Boolean): Rpf9BroadcastStep {
+        if (isInitialTuneIn) {
+            pendingBreakSteps.clear()
+            val ep = talkEpisodePicker.next()
+            val startIdx = rng.nextInt(ep.parts.size)
+            val part = ep.parts[startIdx]
+            activeTalkEpisode = ep
+            activeTalkPartIndex = startIdx + 1
+            lastWasBreak = false
+            val startOffset = if (part.durationMs > 30_000L) {
+                (rng.nextInt(45) * part.durationMs) / 100L
+            } else {
+                0L
+            }
+            return Rpf9BroadcastStep(
+                clip = part,
+                segmentType = RadioSegmentType.Song,
+                startOffsetMs = startOffset,
+                cueLabel = "TALK_SEGMENT"
+            )
+        }
+
+        val curEp = activeTalkEpisode
+        if (curEp != null && activeTalkPartIndex < curEp.parts.size) {
+            if (!lastWasBreak) {
+                queueTalkMidEpisodeBreak()
+                if (pendingBreakSteps.isNotEmpty()) {
+                    lastWasBreak = true
+                    return pendingBreakSteps.removeFirst()
+                }
+            }
+            val part = curEp.parts[activeTalkPartIndex++]
+            lastWasBreak = false
+            return Rpf9BroadcastStep(
+                clip = part,
+                segmentType = RadioSegmentType.Song,
+                startOffsetMs = 0L,
+                cueLabel = "TALK_SEGMENT"
+            )
+        }
+
+        if (curEp != null) {
+            activeTalkEpisode = null
+            activeTalkPartIndex = 0
+            queueTalkEpisodeEndBreak()
+            if (pendingBreakSteps.isNotEmpty()) {
+                lastWasBreak = true
+                return pendingBreakSteps.removeFirst()
+            }
+        }
+
+        val nextEp = talkEpisodePicker.next()
+        activeTalkEpisode = nextEp
+        val firstPart = nextEp.parts[0]
+        activeTalkPartIndex = 1
+        lastWasBreak = false
+        return Rpf9BroadcastStep(
+            clip = firstPart,
+            segmentType = RadioSegmentType.Song,
+            startOffsetMs = 0L,
+            cueLabel = "TALK_SEGMENT"
+        )
+    }
+
+    private fun queueTalkMidEpisodeBreak() {
+        pendingBreakSteps.clear()
+        val canAd = allowsCommercials && adsEnabled && advertPicker.isNotEmpty()
+        if (talkBumperPicker.isNotEmpty()) {
+            pendingBreakSteps.addLast(
+                Rpf9BroadcastStep(talkBumperPicker.next(), RadioSegmentType.Announcer, cueLabel = "TALK_BUMPER")
+            )
+        }
+        if (canAd) {
+            pendingBreakSteps.addLast(
+                Rpf9BroadcastStep(advertPicker.next(), RadioSegmentType.Commercial, cueLabel = "ADVERT")
+            )
+            if (talkBumperPicker.isNotEmpty()) {
+                pendingBreakSteps.addLast(
+                    Rpf9BroadcastStep(talkBumperPicker.next(), RadioSegmentType.Announcer, cueLabel = "TALK_BUMPER_IN")
+                )
+            }
+        }
+    }
+
+    private fun queueTalkEpisodeEndBreak() {
+        pendingBreakSteps.clear()
+        val hasBumper = talkBumperPicker.isNotEmpty()
+        queueBreakBlock(isTalk = true)
+        val hasCommercialOrNews = pendingBreakSteps.isNotEmpty()
+        if (hasBumper) {
+            pendingBreakSteps.addFirst(
+                Rpf9BroadcastStep(talkBumperPicker.next(), RadioSegmentType.Announcer, cueLabel = "TALK_OUTRO")
+            )
+            if (hasCommercialOrNews) {
+                pendingBreakSteps.addLast(
+                    Rpf9BroadcastStep(talkBumperPicker.next(), RadioSegmentType.Announcer, cueLabel = "TALK_INTRO")
+                )
+            }
+        }
     }
 
     private fun queueBreakBlock(isTalk: Boolean) {

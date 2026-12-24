@@ -110,7 +110,11 @@ class TracklistActivity : AppCompatActivity() {
                     NavLevel.SERIES -> getString(R.string.tracklist_empty_series)
                     NavLevel.STATIONS -> getString(R.string.tracklist_empty_stations)
                     NavLevel.SONGS -> getString(R.string.tracklist_empty_songs)
-                    NavLevel.EPISODES -> "No talk episodes found for this show."
+                    NavLevel.EPISODES -> if (currentSubscribedId?.startsWith(TracklistContract.PODCAST_SHOW_PREFIX) == true) {
+                        "No podcast episodes found for this show."
+                    } else {
+                        "No talk episodes found for this show."
+                    }
                 }
                 binding.emptyView.text = emptyText
                 binding.emptyView.visibility = View.VISIBLE
@@ -512,10 +516,19 @@ class TracklistActivity : AppCompatActivity() {
             }
             NavLevel.EPISODES -> {
                 currentLevel = NavLevel.EPISODES
-                currentStationId = id?.substringBefore("::")
+                val fullSubId = when {
+                    id == null -> TracklistContract.TALK_SHOW_PREFIX
+                    id.startsWith(TracklistContract.PODCAST_SHOW_PREFIX) -> id
+                    id.startsWith(TracklistContract.TALK_SHOW_PREFIX) -> id
+                    else -> TracklistContract.TALK_SHOW_PREFIX + id
+                }
+                currentStationId = fullSubId
+                    .removePrefix(TracklistContract.PODCAST_SHOW_PREFIX)
+                    .removePrefix(TracklistContract.TALK_SHOW_PREFIX)
+                    .substringBefore("::")
                 currentStationName = name
                 applyActionBarTitle(name ?: currentGroupName ?: getString(R.string.title_activity_tracklist))
-                currentSubscribedId = TracklistContract.TALK_SHOW_PREFIX + (id ?: "")
+                currentSubscribedId = fullSubId
             }
         }
 
@@ -838,8 +851,13 @@ class TracklistActivity : AppCompatActivity() {
                 fs.fullscreenTrackSubtitle.text = fsSub
                 fs.fullscreenTrackSubtitle.visibility = if (fsSub.isBlank()) View.GONE else View.VISIBLE
 
+                val isPodcastEpisode = isCurrentMediaPodcastEpisode()
                 val isTalkEpisode = isCurrentMediaTalkEpisode()
-                fs.fullscreenModeSubtitle.text = if (isTalkEpisode) "TALK RADIO" else "TRACKLIST"
+                fs.fullscreenModeSubtitle.text = when {
+                    isPodcastEpisode -> "PODCAST"
+                    isTalkEpisode -> "TALK RADIO"
+                    else -> "TRACKLIST"
+                }
 
                 val bmp = metadata.iconBitmap
                 val albumArtEnabled = PreferenceManager.getDefaultSharedPreferences(this)
@@ -915,8 +933,15 @@ class TracklistActivity : AppCompatActivity() {
         }
     }
 
+    private fun isCurrentMediaPodcastEpisode(): Boolean {
+        return currentNowPlaying.extras?.getBoolean(TracklistContract.EXTRA_IS_PODCAST_EPISODE, false) == true ||
+            currentPlaybackState.extras?.getBoolean(TracklistContract.EXTRA_IS_PODCAST_EPISODE, false) == true ||
+            currentNowPlaying.mediaId?.startsWith(TracklistContract.PODCAST_EPISODE_PREFIX) == true
+    }
+
     private fun isCurrentMediaTalkEpisode(): Boolean {
-        return currentNowPlaying.extras?.getBoolean(TracklistContract.EXTRA_IS_TALK_EPISODE, false) == true ||
+        return isCurrentMediaPodcastEpisode() ||
+            currentNowPlaying.extras?.getBoolean(TracklistContract.EXTRA_IS_TALK_EPISODE, false) == true ||
             currentPlaybackState.extras?.getBoolean(TracklistContract.EXTRA_IS_TALK_EPISODE, false) == true ||
             currentNowPlaying.mediaId?.startsWith(TracklistContract.TALK_EPISODE_PREFIX) == true
     }
@@ -1119,11 +1144,13 @@ class TracklistActivity : AppCompatActivity() {
                     val seriesTitle = extras?.getString("series_title") ?: currentGroupName ?: ""
                     val showDesc = extras?.getString(TracklistContract.EXTRA_SHOW_DESCRIPTION) ?: ""
 
+                    val isPodcastShow = extras?.getBoolean(TracklistContract.EXTRA_IS_PODCAST_EPISODE, false) == true ||
+                        item.mediaId.startsWith(TracklistContract.PODCAST_SHOW_PREFIX)
                     holder.binding.rowShowTitle.text = meta.title
-                    holder.binding.rowShowMeta.text = if (host.isNotBlank()) {
-                        "Host: $host • $epCount $epWord • ${formatDurationMs(totalSec * 1000L)}"
-                    } else {
-                        "$epCount $epWord • ${formatDurationMs(totalSec * 1000L)}"
+                    holder.binding.rowShowMeta.text = when {
+                        host.isNotBlank() -> "Host: $host • $epCount $epWord • ${formatDurationMs(totalSec * 1000L)}"
+                        !isPodcastShow && stationLabel.isNotBlank() -> "$stationLabel • $epCount $epWord • ${formatDurationMs(totalSec * 1000L)}"
+                        else -> "$epCount $epWord • ${formatDurationMs(totalSec * 1000L)}"
                     }
                     holder.binding.rowShowDescription.text = showDesc
                     holder.binding.rowShowDescription.visibility = if (showDesc.isBlank()) View.GONE else View.VISIBLE
@@ -1180,9 +1207,13 @@ class TracklistActivity : AppCompatActivity() {
                     }
 
                     holder.itemView.setOnClickListener {
-                        val showPayload = item.mediaId.removePrefix(TracklistContract.TALK_SHOW_PREFIX)
                         val title = meta.title?.toString()
-                        navigateTo(NavLevel.EPISODES, showPayload, title)
+                        if (item.mediaId.startsWith(TracklistContract.PODCAST_SHOW_PREFIX)) {
+                            navigateTo(NavLevel.EPISODES, item.mediaId, title)
+                        } else {
+                            val showPayload = item.mediaId.removePrefix(TracklistContract.TALK_SHOW_PREFIX)
+                            navigateTo(NavLevel.EPISODES, showPayload, title)
+                        }
                     }
                 }
 

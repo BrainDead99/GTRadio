@@ -63,6 +63,86 @@ object Rpf9MetadataRepository {
         )
     }
 
+    /**
+     * Returns true iff at least one podcast show with playable episodes is present.
+     * Ensures the Podcasts Tracklist section stays strictly hidden on eras without podcasts.
+     */
+    fun shouldShowPodcastsSection(podcasts: List<Rpf9PodcastShowEntry>?): Boolean {
+        if (podcasts.isNullOrEmpty()) return false
+        return podcasts.any { it.episodes.isNotEmpty() }
+    }
+
+    /**
+     * Resolves the effective TrackID for a podcast episode at [episodeIndex] inside [episodes].
+     * Uses the clip's own `0xBD` `trackid` when present; otherwise infers it deterministically
+     * from any tagged sibling in the same podcast show assuming a contiguous 1-based TrackID
+     * block (`baseTrackId = siblingTid - (siblingIdx + 1)`), verified against [trackTitlesById].
+     */
+    fun resolvePodcastEpisodeTrackId(
+        episodes: List<Rpf9ClipEntry>,
+        episodeIndex: Int,
+        trackTitlesById: Map<Int, String>
+    ): Int {
+        val clip = episodes.getOrNull(episodeIndex) ?: return -1
+        val directTid = clip.primaryTrackId
+        if (directTid > 1 && directTid != Rpf9ClipEntry.SENTINEL_EMPTY_TRACKID) {
+            return directTid
+        }
+        for (siblingIdx in episodes.indices) {
+            if (siblingIdx == episodeIndex) continue
+            val siblingTid = episodes[siblingIdx].primaryTrackId
+            if (siblingTid > 1 && siblingTid != Rpf9ClipEntry.SENTINEL_EMPTY_TRACKID) {
+                val baseTrackId = siblingTid - (siblingIdx + 1)
+                val inferredTid = baseTrackId + (episodeIndex + 1)
+                if (inferredTid > 1 &&
+                    inferredTid != Rpf9ClipEntry.SENTINEL_EMPTY_TRACKID &&
+                    trackTitlesById.containsKey(inferredTid)
+                ) {
+                    return inferredTid
+                }
+            }
+        }
+        return -1
+    }
+
+    /**
+     * Resolves clean episode title and show/author metadata for a podcast episode, applying
+     * positional TrackID recovery when an episode container lacks a `0xBD` chunk and falling
+     * back to [showDisplayName] when `<id>A` is absent.
+     */
+    fun resolvePodcastEpisodeMeta(
+        episodes: List<Rpf9ClipEntry>,
+        showDisplayName: String,
+        episodeIndex: Int,
+        trackTitlesById: Map<Int, String>,
+        trackArtistsById: Map<Int, String>
+    ): Rpf9TrackDisplayMeta {
+        val tid = resolvePodcastEpisodeTrackId(episodes, episodeIndex, trackTitlesById)
+        val rawTitle = if (tid > 1) trackTitlesById[tid]?.trim().orEmpty() else ""
+        val rawArtist = if (tid > 1) trackArtistsById[tid]?.trim().orEmpty() else ""
+        val title = rawTitle.ifBlank { "Episode ${episodeIndex + 1}" }
+        val artist = rawArtist.ifBlank { showDisplayName }
+        return Rpf9TrackDisplayMeta(
+            trackId = tid,
+            title = title,
+            artist = artist
+        )
+    }
+
+    fun resolvePodcastEpisodeMeta(
+        index: Rpf9SeriesIndex,
+        show: Rpf9PodcastShowEntry,
+        episodeIndex: Int
+    ): Rpf9TrackDisplayMeta {
+        return resolvePodcastEpisodeMeta(
+            episodes = show.episodes,
+            showDisplayName = show.displayName,
+            episodeIndex = episodeIndex,
+            trackTitlesById = index.trackTitlesById,
+            trackArtistsById = index.trackArtistsById
+        )
+    }
+
     fun formatAsciiHint(raw: String): String {
         val cleaned = raw.trim()
             .removeSuffix("_DSC")

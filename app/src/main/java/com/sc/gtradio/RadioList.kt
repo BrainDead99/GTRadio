@@ -1068,6 +1068,8 @@ class RadioList : Fragment() {
 
                     override fun onPowerToggleClicked() {
                         val isTracklist = currentMetadata.mediaId?.startsWith(TracklistContract.SONG_PREFIX) == true ||
+                            currentMetadata.mediaId?.startsWith(TracklistContract.TALK_EPISODE_PREFIX) == true ||
+                            currentMetadata.mediaId?.startsWith(TracklistContract.PODCAST_EPISODE_PREFIX) == true ||
                             currentPlaybackState.extras?.getString(TracklistContract.EXTRA_PLAYBACK_MODE) == "TRACKLIST"
                         if (currentPlaybackState.isPlaying && isTracklist) {
                             musicServiceConnection?.transportControls?.pause()
@@ -1129,7 +1131,10 @@ class RadioList : Fragment() {
             ?: ""
         val activeGroupId = currentPlaybackState.extras?.getString(TracklistContract.EXTRA_STATION_GROUP_ID)
             ?: sessionExtras?.getString(TracklistContract.EXTRA_STATION_GROUP_ID)
-        val isTracklist = playbackMode == "TRACKLIST" || activeMediaId.startsWith(TracklistContract.SONG_PREFIX)
+        val isTracklist = playbackMode == "TRACKLIST" ||
+            activeMediaId.startsWith(TracklistContract.SONG_PREFIX) ||
+            activeMediaId.startsWith(TracklistContract.TALK_EPISODE_PREFIX) ||
+            activeMediaId.startsWith(TracklistContract.PODCAST_EPISODE_PREFIX)
         val isDifferentGroup = !activeGroupId.isNullOrBlank() && stationGroupId.isNotBlank() && activeGroupId != stationGroupId
         val activeBelongsToThisSeries = if (isTracklist || isDifferentGroup) {
             false

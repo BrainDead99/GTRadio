@@ -98,6 +98,26 @@ data class Rpf9TrackListEntry(
     val clips: List<Rpf9ClipEntry>
 )
 
+data class Rpf9TalkEpisodeEntry(
+    val trackListHash: Int,
+    val showTrackId: Int,
+    val episodeNumber: Int,
+    val parts: List<Rpf9ClipEntry>
+) {
+    val totalDurationMs: Long
+        get() = parts.sumOf { it.durationMs.coerceAtLeast(0L) }
+}
+
+data class Rpf9TalkShowEntry(
+    val showTrackId: Int,
+    val showId: String,
+    val showTitle: String,
+    val episodes: List<Rpf9TalkEpisodeEntry>
+) {
+    val totalDurationMs: Long
+        get() = episodes.sumOf { it.totalDurationMs }
+}
+
 data class Rpf9StationEntry(
     val stationHash: Int,
     val displayNameHash: Int,
@@ -106,7 +126,8 @@ data class Rpf9StationEntry(
     val volumeOffsetDb: Float,
     val isTalkStation: Boolean,
     val isContinuousMix: Boolean,
-    val trackLists: List<Rpf9TrackListEntry>
+    val trackLists: List<Rpf9TrackListEntry>,
+    val talkShows: List<Rpf9TalkShowEntry> = emptyList()
 )
 
 data class Rpf9PodcastShowEntry(
@@ -139,6 +160,11 @@ data class Rpf9SeriesIndex(
 ) {
     fun getStationByHash(stationHash: Int): Rpf9StationEntry? =
         stations.firstOrNull { it.stationHash == stationHash }
+
+    fun hasPodcasts(): Boolean = Rpf9MetadataRepository.shouldShowPodcastsSection(podcasts)
+
+    fun getPodcastByChannelId(channelId: String): Rpf9PodcastShowEntry? =
+        podcasts.firstOrNull { it.channelId == channelId }
 }
 
 /**
@@ -213,7 +239,9 @@ object Rpf9StreamRegistry {
 object Rpf9ArchiveScanner {
 
     private const val CACHE_MAGIC = 0x58493952 // "R9IX" LE
-    private const val CACHE_FORMAT_VERSION = 1
+    private const val CACHE_FORMAT_VERSION = 2
+
+    const val MIN_TALK_EPISODE_PART_MS = 60_000L
 
     private const val SECTOR_ALIGN = 2048L
     private const val PAGE_ALIGN = 4096L
@@ -866,6 +894,16 @@ object Rpf9ArchiveScanner {
             )
         }
 
+        // Resolve shared Adverts & News pools first so talk stations can exclude shared clips
+        val sharedRpfSet = packToRpfIdx["core.radiostation.shared"]?.let { setOf(it) }
+        val newsRpfSet = packToRpfIdx["core.radiostation.news"]?.let { setOf(it) }
+        val sharedAdverts = graph.sharedAdverts.mapNotNull { resolveClip(it, sharedRpfSet) }
+        val sharedNews = graph.sharedNews.mapNotNull { resolveClip(it, newsRpfSet) }
+        val sharedNonNativeOffsets = HashSet<Long>((sharedAdverts.size + sharedNews.size) * 2).apply {
+            for (c in sharedAdverts) add(c.adatOffset)
+            for (c in sharedNews) add(c.adatOffset)
+        }
+
         // Resolve broadcast stations
         val resolvedStations = ArrayList<Rpf9StationEntry>(graph.broadcastStations.size)
         for (st in graph.broadcastStations) {
@@ -899,7 +937,20 @@ object Rpf9ArchiveScanner {
                 ?: String.format(Locale.ROOT, "Station %08X", st.stationHash)
             val isContinuousMix = (musicClipsCount == 1 && longestSingleClipMs >= 20L * 60_000L) ||
                 (resolvedLists.size == 1 && longestSingleClipMs >= 20L * 60_000L && longestClipMarkerCount >= 2)
-            val isTalkStation = !isContinuousMix && musicClipsCount == 0 && resolvedLists.size >= 10
+            val talkShows = if (!isContinuousMix && musicClipsCount == 0) {
+                extractTalkShows(
+                    stationHash = st.stationHash,
+                    trackLists = resolvedLists,
+                    sharedNonNativeOffsets = sharedNonNativeOffsets,
+                    trackArtistsById = textBundle.trackArtistsById,
+                    trackTitlesById = textBundle.trackTitlesById,
+                    stationFallbackName = displayName
+                )
+            } else {
+                emptyList()
+            }
+            val isTalkStation = !isContinuousMix && musicClipsCount == 0 &&
+                (talkShows.isNotEmpty() || resolvedLists.size >= 10)
 
             resolvedStations.add(
                 Rpf9StationEntry(
@@ -910,16 +961,11 @@ object Rpf9ArchiveScanner {
                     volumeOffsetDb = st.volumeOffsetDb,
                     isTalkStation = isTalkStation,
                     isContinuousMix = isContinuousMix,
-                    trackLists = resolvedLists
+                    trackLists = resolvedLists,
+                    talkShows = talkShows
                 )
             )
         }
-
-        // Resolve shared Adverts & News pools
-        val sharedRpfSet = packToRpfIdx["core.radiostation.shared"]?.let { setOf(it) }
-        val newsRpfSet = packToRpfIdx["core.radiostation.news"]?.let { setOf(it) }
-        val sharedAdverts = graph.sharedAdverts.mapNotNull { resolveClip(it, sharedRpfSet) }
-        val sharedNews = graph.sharedNews.mapNotNull { resolveClip(it, newsRpfSet) }
 
         // Resolve Podcasts (stored in index cache for Step G4-B)
         val podcasts = ArrayList<Rpf9PodcastShowEntry>(graph.podcastShows.size)
@@ -978,6 +1024,100 @@ object Rpf9ArchiveScanner {
             trackTitlesById = textBundle.trackTitlesById,
             trackArtistsById = textBundle.trackArtistsById
         )
+    }
+
+    /**
+     * Dynamically extracts ordered multi-part Talk Radio shows and episodes from an RPF9
+     * talk station's TrackLists with zero hardcoded hashes or titles.
+     *
+     * Rules:
+     * - Excludes non-talk categories (`ADVERT`, `NEWS`, `IDENT`, `DJ_BANTER`, `WEATHER`, `MUSIC*`)
+     *   and any clips belonging to [sharedNonNativeOffsets].
+     * - Retains native clips that carry a valid `0xBD` `trackid` (`> 1`, excluding sentinel `6666`)
+     *   or have multi-minute duration (`>= 60_000 ms`). Short native clips (`< 60_000 ms`) with no
+     *   `0xBD` `trackid` belong strictly to the station's bumper/ident pool and are excluded here.
+     * - Preserves each episode TrackList's exact part order, groups episodes by `showTrackId` in
+     *   TrackList order, and resolves official show titles from `<id>A` (falling back to `<id>S`
+     *   or [stationFallbackName]).
+     */
+    fun extractTalkShows(
+        stationHash: Int,
+        trackLists: List<Rpf9TrackListEntry>,
+        sharedNonNativeOffsets: Set<Long>,
+        trackArtistsById: Map<Int, String>,
+        trackTitlesById: Map<Int, String>,
+        stationFallbackName: String
+    ): List<Rpf9TalkShowEntry> {
+        val grouped = LinkedHashMap<Int, ArrayList<Pair<Int, List<Rpf9ClipEntry>>>>()
+        val seenSequences = HashSet<List<Long>>()
+
+        for (tl in trackLists) {
+            when (tl.category) {
+                Rpf9RelParser.TrackCategory.MUSIC,
+                Rpf9RelParser.TrackCategory.MUSIC_NIGHT,
+                Rpf9RelParser.TrackCategory.ADVERT,
+                Rpf9RelParser.TrackCategory.NEWS,
+                Rpf9RelParser.TrackCategory.IDENT,
+                Rpf9RelParser.TrackCategory.DJ_BANTER,
+                Rpf9RelParser.TrackCategory.WEATHER -> continue
+                else -> Unit
+            }
+
+            val nativeClips = tl.clips.filter { it.adatOffset !in sharedNonNativeOffsets }
+            if (nativeClips.isEmpty()) continue
+
+            val parts = nativeClips.filter { clip ->
+                val tid = clip.primaryTrackId
+                val hasValidTrackId = tid > 1 && tid != Rpf9ClipEntry.SENTINEL_EMPTY_TRACKID
+                hasValidTrackId || clip.durationMs >= MIN_TALK_EPISODE_PART_MS
+            }
+            if (parts.isEmpty()) continue
+
+            val seqKey = parts.map { it.adatOffset }
+            if (!seenSequences.add(seqKey)) continue
+
+            val showTrackId = parts
+                .map { it.primaryTrackId }
+                .firstOrNull { it > 1 && it != Rpf9ClipEntry.SENTINEL_EMPTY_TRACKID }
+                ?: 0
+
+            grouped.getOrPut(showTrackId) { ArrayList() }.add(tl.trackListHash to parts)
+        }
+
+        if (grouped.isEmpty()) return emptyList()
+
+        val shows = ArrayList<Rpf9TalkShowEntry>(grouped.size)
+        var unnamedIndex = 0
+        for ((showTrackId, epList) in grouped) {
+            val resolvedTitle = if (showTrackId > 1) {
+                trackArtistsById[showTrackId]?.trim()?.takeIf { it.isNotBlank() }
+                    ?: trackTitlesById[showTrackId]?.trim()?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+            val showTitle = resolvedTitle ?: run {
+                unnamedIndex++
+                if (grouped.size == 1) stationFallbackName else "$stationFallbackName Show $unnamedIndex"
+            }
+            val showId = String.format(Locale.ROOT, "rpf9_%08x_show_%d", stationHash, showTrackId)
+            val episodes = epList.mapIndexed { idx, (tlHash, parts) ->
+                Rpf9TalkEpisodeEntry(
+                    trackListHash = tlHash,
+                    showTrackId = showTrackId,
+                    episodeNumber = idx + 1,
+                    parts = parts
+                )
+            }
+            shows.add(
+                Rpf9TalkShowEntry(
+                    showTrackId = showTrackId,
+                    showId = showId,
+                    showTitle = showTitle,
+                    episodes = episodes
+                )
+            )
+        }
+        return shows
     }
 
     // ── Persistent Binary Cache (`context.filesDir/rpf9_index_cache_<id>.bin`) ──
@@ -1076,6 +1216,20 @@ object Rpf9ArchiveScanner {
                         dos.writeInt(tl.clips.size)
                         for (c in tl.clips) writeClip(dos, c)
                     }
+                    dos.writeInt(st.talkShows.size)
+                    for (show in st.talkShows) {
+                        dos.writeInt(show.showTrackId)
+                        dos.writeUTF(show.showId)
+                        dos.writeUTF(show.showTitle)
+                        dos.writeInt(show.episodes.size)
+                        for (ep in show.episodes) {
+                            dos.writeInt(ep.trackListHash)
+                            dos.writeInt(ep.showTrackId)
+                            dos.writeInt(ep.episodeNumber)
+                            dos.writeInt(ep.parts.size)
+                            for (part in ep.parts) writeClip(dos, part)
+                        }
+                    }
                 }
 
                 dos.writeInt(index.sharedAdverts.size)
@@ -1158,7 +1312,26 @@ object Rpf9ArchiveScanner {
                         for (k in 0 until clipCnt) clips.add(readClip(dis))
                         tls.add(Rpf9TrackListEntry(tlh, cat, clips))
                     }
-                    stations.add(Rpf9StationEntry(sh, dnh, dName, wp, volDb, isTalk, isMix, tls))
+                    val talkShowCnt = dis.readInt()
+                    val talkShows = ArrayList<Rpf9TalkShowEntry>(talkShowCnt)
+                    for (j in 0 until talkShowCnt) {
+                        val sTid = dis.readInt()
+                        val sId = dis.readUTF()
+                        val sTitle = dis.readUTF()
+                        val epCnt = dis.readInt()
+                        val eps = ArrayList<Rpf9TalkEpisodeEntry>(epCnt)
+                        for (k in 0 until epCnt) {
+                            val epTlHash = dis.readInt()
+                            val epShowTid = dis.readInt()
+                            val epNum = dis.readInt()
+                            val partCnt = dis.readInt()
+                            val parts = ArrayList<Rpf9ClipEntry>(partCnt)
+                            for (p in 0 until partCnt) parts.add(readClip(dis))
+                            eps.add(Rpf9TalkEpisodeEntry(epTlHash, epShowTid, epNum, parts))
+                        }
+                        talkShows.add(Rpf9TalkShowEntry(sTid, sId, sTitle, eps))
+                    }
+                    stations.add(Rpf9StationEntry(sh, dnh, dName, wp, volDb, isTalk, isMix, tls, talkShows))
                 }
 
                 val advCnt = dis.readInt()
