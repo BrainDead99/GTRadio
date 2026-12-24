@@ -277,21 +277,21 @@ class MusicServiceConnection(private val context: Context, serviceComponent: Com
     fun durationMs(): Long {
         val b = mediaBrowser
         val browserDur = b?.duration ?: 0L
-        if (browserDur > 0L && browserDur != androidx.media3.common.C.TIME_UNSET) {
-            return browserDur
-        }
-        val sessionDur = sessionExtras.value?.getLong(com.sc.gtradio.media.core.TracklistContract.EXTRA_DURATION_MS, 0L)
-            ?: currentExtras?.getLong(com.sc.gtradio.media.core.TracklistContract.EXTRA_DURATION_MS, 0L)
+        val sessionDur = sessionExtras.value?.getLong(TracklistContract.EXTRA_DURATION_MS, 0L)
+            ?: currentExtras?.getLong(TracklistContract.EXTRA_DURATION_MS, 0L)
             ?: 0L
-        if (sessionDur > 0L) return sessionDur
+        val metaExtras = nowPlaying.value?.extras
+        val metaDur = metaExtras?.getLong("duration_ms", 0L)?.takeIf { it > 0L }
+            ?: metaExtras?.getLong(TracklistContract.EXTRA_DURATION_MS, 0L)
+            ?: 0L
+        val curPos = (b?.currentPosition ?: 0L).coerceAtLeast(0L)
 
-        val metaDur = nowPlaying.value?.extras?.getLong("duration_ms", 0L) ?: 0L
-        if (metaDur > 0L) return metaDur
-
-        val metaTracklistDur = nowPlaying.value?.extras?.getLong(com.sc.gtradio.media.core.TracklistContract.EXTRA_DURATION_MS, 0L) ?: 0L
-        if (metaTracklistDur > 0L) return metaTracklistDur
-
-        return 0L
+        return TracklistContract.resolveEffectiveDurationMs(
+            playerDurationMs = browserDur,
+            sessionDurationMs = sessionDur,
+            metadataDurationMs = metaDur,
+            currentPositionMs = curPos
+        )
     }
 
     fun currentPositionMs(): Long {
@@ -353,6 +353,10 @@ class MusicServiceConnection(private val context: Context, serviceComponent: Com
         }
 
         override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
+            updatePlaybackState()
+        }
+
+        override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
             updatePlaybackState()
         }
     }

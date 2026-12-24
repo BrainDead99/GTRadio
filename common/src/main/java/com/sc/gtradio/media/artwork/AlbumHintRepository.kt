@@ -54,8 +54,12 @@ object AlbumHintRepository {
     @Volatile
     private var loaded = false
 
-    private val hintMap = ConcurrentHashMap<String, AlbumHint>(4096)
-    private val titleBuckets = ConcurrentHashMap<String, MutableList<PreNormalizedHint>>(2048)
+    @Volatile
+    private var hintMap: Map<String, AlbumHint> = emptyMap()
+
+    @Volatile
+    private var titleBuckets: Map<String, List<PreNormalizedHint>> = emptyMap()
+
     private val normKeyCache = ConcurrentHashMap<String, String>(2048)
     private val lookupCache = ConcurrentHashMap<String, Any>(1024)
 
@@ -79,7 +83,23 @@ object AlbumHintRepository {
     fun normalizeKey(input: String): String {
         if (input.isBlank()) return ""
         normKeyCache[input]?.let { return it }
+        val result = computeNormalizedKey(input)
+        if (normKeyCache.size >= MAX_NORM_CACHE_SIZE) {
+            normKeyCache.clear()
+        }
+        normKeyCache[input] = result
+        return result
+    }
 
+    private fun normalizeKeyWithLocalMemo(input: String, memo: HashMap<String, String>): String {
+        if (input.isBlank()) return ""
+        memo[input]?.let { return it }
+        val result = computeNormalizedKey(input)
+        memo[input] = result
+        return result
+    }
+
+    private fun computeNormalizedKey(input: String): String {
         val s = AlbumArtDownloader.stripDiacriticsAndLower(input)
         val len = s.length
         val sb = StringBuilder(len + 8)
@@ -159,17 +179,11 @@ object AlbumHintRepository {
         }
         flushToken()
 
-        val result = if (sb.length > 4 && sb[0] == 't' && sb[1] == 'h' && sb[2] == 'e' && sb[3] == ' ') {
+        return if (sb.length > 4 && sb[0] == 't' && sb[1] == 'h' && sb[2] == 'e' && sb[3] == ' ') {
             sb.substring(4)
         } else {
             sb.toString()
         }
-
-        if (normKeyCache.size >= MAX_NORM_CACHE_SIZE) {
-            normKeyCache.clear()
-        }
-        normKeyCache[input] = result
-        return result
     }
 
     fun cleanTitleNoParens(s: String): String {
@@ -256,45 +270,75 @@ object AlbumHintRepository {
         return res
     }
 
-    private fun addToTitleBucket(bucketKey: String, entry: PreNormalizedHint) {
+    private fun addToTitleBucket(
+        buckets: HashMap<String, ArrayList<PreNormalizedHint>>,
+        bucketKey: String,
+        entry: PreNormalizedHint
+    ) {
         if (bucketKey.isEmpty()) return
-        val list = titleBuckets.computeIfAbsent(bucketKey) { ArrayList(2) }
+        val list = buckets.getOrPut(bucketKey) { ArrayList(2) }
         for (existing in list) {
             if (existing.hint === entry.hint) return
         }
         list.add(entry)
     }
 
-    private fun registerHint(hint: AlbumHint) {
-        val normT = normalizeKey(hint.title)
-        val cleanT = normalizeKey(cleanTitleNoParens(hint.title))
+    private fun registerHintInto(
+        targetHints: HashMap<String, AlbumHint>,
+        targetBuckets: HashMap<String, ArrayList<PreNormalizedHint>>,
+        normMemo: HashMap<String, String>,
+        hint: AlbumHint
+    ) {
+        val normT = normalizeKeyWithLocalMemo(hint.title, normMemo)
+        val cleanRaw = cleanTitleNoParens(hint.title)
+        val cleanT = if (cleanRaw == hint.title) normT else normalizeKeyWithLocalMemo(cleanRaw, normMemo)
         val tNoStop = stripStopWords(normT)
-        val cleanTNoStop = stripStopWords(cleanT)
+        val cleanTNoStop = if (cleanT == normT) tNoStop else stripStopWords(cleanT)
         val cleanTNoDigits = stripDigits(cleanT)
 
         val normTNoSpace = AlbumArtDownloader.stripSpaces(normT)
-        val cleanTNoSpace = AlbumArtDownloader.stripSpaces(cleanT)
-        val cleanTNoStopNoSpace = AlbumArtDownloader.stripSpaces(cleanTNoStop)
+        val cleanTNoSpace = if (cleanT == normT) normTNoSpace else AlbumArtDownloader.stripSpaces(cleanT)
+        val cleanTNoStopNoSpace = if (cleanTNoStop == cleanT) cleanTNoSpace else AlbumArtDownloader.stripSpaces(cleanTNoStop)
+
+        fun putKey(a: String, t: String) {
+            val k = "$a|$t"
+            if (!targetHints.containsKey(k)) {
+                targetHints[k] = hint
+            }
+        }
 
         fun registerArtistKeys(artistName: String) {
-            val normA = normalizeKey(artistName)
-            val primA = normalizeKey(extractPrimaryArtist(artistName))
+            val normA = normalizeKeyWithLocalMemo(artistName, normMemo)
+            val primRaw = extractPrimaryArtist(artistName)
+            val primA = if (primRaw == artistName) normA else normalizeKeyWithLocalMemo(primRaw, normMemo)
             val normANoSpace = AlbumArtDownloader.stripSpaces(normA)
-            val primANoSpace = AlbumArtDownloader.stripSpaces(primA)
+            val primANoSpace = if (primA == normA) normANoSpace else AlbumArtDownloader.stripSpaces(primA)
 
-            hintMap.putIfAbsent("$normA|$normT", hint)
-            hintMap.putIfAbsent("$normA|$cleanT", hint)
-            hintMap.putIfAbsent("$primA|$normT", hint)
-            hintMap.putIfAbsent("$primA|$cleanT", hint)
-            hintMap.putIfAbsent("$normA|$tNoStop", hint)
-            hintMap.putIfAbsent("$normA|$cleanTNoStop", hint)
-            hintMap.putIfAbsent("$primA|$tNoStop", hint)
-            hintMap.putIfAbsent("$primA|$cleanTNoStop", hint)
-            hintMap.putIfAbsent("$primA|$cleanTNoDigits", hint)
-            hintMap.putIfAbsent("$normANoSpace|$normTNoSpace", hint)
-            hintMap.putIfAbsent("$primANoSpace|$cleanTNoSpace", hint)
-            hintMap.putIfAbsent("$normANoSpace|$cleanTNoSpace", hint)
-            hintMap.putIfAbsent("$primANoSpace|$cleanTNoStopNoSpace", hint)
+            putKey(normA, normT)
+            if (cleanT != normT) putKey(normA, cleanT)
+            if (tNoStop != normT && tNoStop != cleanT) putKey(normA, tNoStop)
+            if (cleanTNoStop != normT && cleanTNoStop != cleanT && cleanTNoStop != tNoStop) putKey(normA, cleanTNoStop)
+
+            if (primA != normA) {
+                putKey(primA, normT)
+                if (cleanT != normT) putKey(primA, cleanT)
+                if (tNoStop != normT && tNoStop != cleanT) putKey(primA, tNoStop)
+                if (cleanTNoStop != normT && cleanTNoStop != cleanT && cleanTNoStop != tNoStop) putKey(primA, cleanTNoStop)
+            }
+            if (cleanTNoDigits != normT && cleanTNoDigits != cleanT && cleanTNoDigits != tNoStop && cleanTNoDigits != cleanTNoStop) {
+                putKey(primA, cleanTNoDigits)
+            } else if (primA != normA) {
+                putKey(primA, cleanTNoDigits)
+            }
+
+            putKey(normANoSpace, normTNoSpace)
+            if (cleanTNoSpace != normTNoSpace) putKey(normANoSpace, cleanTNoSpace)
+            if (primANoSpace != normANoSpace || cleanTNoSpace != normTNoSpace) {
+                putKey(primANoSpace, cleanTNoSpace)
+            }
+            if (cleanTNoStopNoSpace != cleanTNoSpace) {
+                putKey(primANoSpace, cleanTNoStopNoSpace)
+            }
         }
 
         registerArtistKeys(hint.artist)
@@ -311,28 +355,79 @@ object AlbumHintRepository {
         val dlNormT = AlbumArtDownloader.normalizeText(hint.title)
         val dlAlphaT = AlbumArtDownloader.stripSpaces(dlNormT)
 
+        val alphaA = AlbumArtDownloader.stripSpaces(dlNormA)
+        val alphaPrimA = if (dlPrimA == dlNormA) alphaA else AlbumArtDownloader.stripSpaces(dlPrimA)
+        val alphaEffA = if (dlNormEffA == dlNormA) alphaA else AlbumArtDownloader.stripSpaces(dlNormEffA)
+        val alphaPrimEffA = if (dlPrimEffA == dlPrimA) alphaPrimA else AlbumArtDownloader.stripSpaces(dlPrimEffA)
+
         val pre = PreNormalizedHint(
             hint = hint,
             normArtist = dlNormA,
-            alphaArtist = AlbumArtDownloader.stripSpaces(dlNormA),
+            alphaArtist = alphaA,
             primArtist = dlPrimA,
-            alphaPrimArtist = AlbumArtDownloader.stripSpaces(dlPrimA),
+            alphaPrimArtist = alphaPrimA,
             normEffArtist = dlNormEffA,
-            alphaEffArtist = AlbumArtDownloader.stripSpaces(dlNormEffA),
+            alphaEffArtist = alphaEffA,
             primEffArtist = dlPrimEffA,
-            alphaPrimEffArtist = AlbumArtDownloader.stripSpaces(dlPrimEffA),
+            alphaPrimEffArtist = alphaPrimEffA,
             normTitle = dlNormT,
             alphaTitle = dlAlphaT
         )
 
-        addToTitleBucket(dlNormT, pre)
-        addToTitleBucket(dlAlphaT, pre)
-        addToTitleBucket(normT, pre)
-        addToTitleBucket(cleanT, pre)
-        addToTitleBucket(cleanTNoSpace, pre)
-        if (cleanTNoStop.length >= 3) {
-            addToTitleBucket(cleanTNoStop, pre)
+        addToTitleBucket(targetBuckets, dlNormT, pre)
+        if (dlAlphaT != dlNormT) addToTitleBucket(targetBuckets, dlAlphaT, pre)
+        if (normT != dlNormT && normT != dlAlphaT) addToTitleBucket(targetBuckets, normT, pre)
+        if (cleanT != normT && cleanT != dlNormT) addToTitleBucket(targetBuckets, cleanT, pre)
+        if (cleanTNoSpace != dlAlphaT && cleanTNoSpace != cleanT) addToTitleBucket(targetBuckets, cleanTNoSpace, pre)
+        if (cleanTNoStop.length >= 3 && cleanTNoStop != cleanT) {
+            addToTitleBucket(targetBuckets, cleanTNoStop, pre)
         }
+    }
+
+    private fun parsePipeLine(line: String): AlbumHint? {
+        val len = line.length
+        var start = 0
+        while (start < len && line[start] <= ' ') start++
+        var end = len
+        while (end > start && line[end - 1] <= ' ') end--
+        if (start >= end) return null
+        if (line.regionMatches(start, "station|", 0, 8)) return null
+
+        val p0 = line.indexOf('|', start)
+        if (p0 < 0 || p0 >= end) return null
+        val p1 = line.indexOf('|', p0 + 1)
+        if (p1 < 0 || p1 >= end) return null
+        val p2 = line.indexOf('|', p1 + 1)
+        if (p2 < 0 || p2 >= end) return null
+        val p3 = line.indexOf('|', p2 + 1)
+        if (p3 < 0 || p3 >= end) return null
+        val p4 = line.indexOf('|', p3 + 1)
+        if (p4 < 0 || p4 >= end) return null
+        val p5 = line.indexOf('|', p4 + 1)
+        if (p5 < 0 || p5 >= end) return null
+        val p6 = line.indexOf('|', p5 + 1)
+        if (p6 < 0 || p6 >= end) return null
+        val p7 = line.indexOf('|', p6 + 1)
+        val field7End = if (p7 in (p6 + 1) until end) p7 else end
+
+        fun slice(s: Int, e: Int): String {
+            var a = s
+            var b = e
+            while (a < b && line[a] <= ' ') a++
+            while (b > a && line[b - 1] <= ' ') b--
+            return if (a >= b) "" else line.substring(a, b)
+        }
+
+        return AlbumHint(
+            station = slice(start, p0),
+            artist = slice(p0 + 1, p1),
+            title = slice(p1 + 1, p2),
+            officialAlbum = slice(p2 + 1, p3),
+            year = slice(p3 + 1, p4).toIntOrNull() ?: 0,
+            status = slice(p4 + 1, p5),
+            hintArtist = slice(p5 + 1, p6),
+            hintAlbum = slice(p6 + 1, field7End)
+        )
     }
 
     @Synchronized
@@ -340,30 +435,21 @@ object AlbumHintRepository {
         if (loaded && hintMap.isNotEmpty()) return
         val startNs = System.nanoTime()
 
+        val localHints = HashMap<String, AlbumHint>(16_384)
+        val localBuckets = HashMap<String, ArrayList<PreNormalizedHint>>(8_192)
+        val localNormMemo = HashMap<String, String>(4_096)
+
         var count = 0
         for (filename in KNOWN_HINT_FILES) {
             try {
                 context.assets.open(filename).use { inputStream ->
-                    BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8)).use { reader ->
+                    BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8), 32_768).use { reader ->
                         var line = reader.readLine()
                         while (line != null) {
-                            val trimmed = line.trim()
-                            if (trimmed.isNotBlank() && !trimmed.startsWith("station|")) {
-                                val parts = trimmed.split('|')
-                                if (parts.size >= 8) {
-                                    val hint = AlbumHint(
-                                        station = parts[0].trim(),
-                                        artist = parts[1].trim(),
-                                        title = parts[2].trim(),
-                                        officialAlbum = parts[3].trim(),
-                                        year = parts[4].trim().toIntOrNull() ?: 0,
-                                        status = parts[5].trim(),
-                                        hintArtist = parts[6].trim(),
-                                        hintAlbum = parts[7].trim()
-                                    )
-                                    registerHint(hint)
-                                    count++
-                                }
+                            val hint = parsePipeLine(line)
+                            if (hint != null) {
+                                registerHintInto(localHints, localBuckets, localNormMemo, hint)
+                                count++
                             }
                             line = reader.readLine()
                         }
@@ -374,21 +460,28 @@ object AlbumHintRepository {
                 GTRadioLogger.log("AlbumHintRepository: Failed to load $filename", e)
             }
         }
+        hintMap = localHints
+        titleBuckets = localBuckets
         loadedHintCount = count
         lookupCache.clear()
         loaded = true
         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
         GTRadioLogger.log(
-            "AlbumHintRepository: Loaded $loadedHintCount hints (${hintMap.size} keys, ${titleBuckets.size} buckets) in ${elapsedMs}ms"
+            "AlbumHintRepository: Loaded $loadedHintCount hints (${localHints.size} keys, ${localBuckets.size} buckets) in ${elapsedMs}ms"
         )
     }
 
     @Synchronized
     internal fun loadHintsForTest(hints: List<AlbumHint>) {
         clearMemoryCache()
+        val localHints = HashMap<String, AlbumHint>((hints.size * 6).coerceAtLeast(64))
+        val localBuckets = HashMap<String, ArrayList<PreNormalizedHint>>((hints.size * 3).coerceAtLeast(64))
+        val localNormMemo = HashMap<String, String>((hints.size * 2).coerceAtLeast(64))
         for (hint in hints) {
-            registerHint(hint)
+            registerHintInto(localHints, localBuckets, localNormMemo, hint)
         }
+        hintMap = localHints
+        titleBuckets = localBuckets
         loadedHintCount = hints.size
         loaded = true
     }
@@ -441,31 +534,34 @@ object AlbumHintRepository {
         val cleanTNoSpace = AlbumArtDownloader.stripSpaces(cleanT)
         val cleanTNoStopNoSpace = AlbumArtDownloader.stripSpaces(cleanTNoStop)
 
-        hintMap["$normA|$normT"]?.let { return it }
-        hintMap["$normA|$cleanT"]?.let { return it }
-        hintMap["$primA|$normT"]?.let { return it }
-        hintMap["$primA|$cleanT"]?.let { return it }
-        hintMap["$normA|$tNoStop"]?.let { return it }
-        hintMap["$normA|$cleanTNoStop"]?.let { return it }
-        hintMap["$primA|$tNoStop"]?.let { return it }
-        hintMap["$primA|$cleanTNoStop"]?.let { return it }
-        hintMap["$primA|$cleanTNoDigits"]?.let { return it }
-        hintMap["$normANoSpace|$normTNoSpace"]?.let { return it }
-        hintMap["$primANoSpace|$cleanTNoSpace"]?.let { return it }
-        hintMap["$normANoSpace|$cleanTNoSpace"]?.let { return it }
-        hintMap["$primANoSpace|$cleanTNoStopNoSpace"]?.let { return it }
+        val hints = hintMap
+        val bucketMap = titleBuckets
+
+        hints["$normA|$normT"]?.let { return it }
+        hints["$normA|$cleanT"]?.let { return it }
+        hints["$primA|$normT"]?.let { return it }
+        hints["$primA|$cleanT"]?.let { return it }
+        hints["$normA|$tNoStop"]?.let { return it }
+        hints["$normA|$cleanTNoStop"]?.let { return it }
+        hints["$primA|$tNoStop"]?.let { return it }
+        hints["$primA|$cleanTNoStop"]?.let { return it }
+        hints["$primA|$cleanTNoDigits"]?.let { return it }
+        hints["$normANoSpace|$normTNoSpace"]?.let { return it }
+        hints["$primANoSpace|$cleanTNoSpace"]?.let { return it }
+        hints["$normANoSpace|$cleanTNoSpace"]?.let { return it }
+        hints["$primANoSpace|$cleanTNoStopNoSpace"]?.let { return it }
 
         // O(1) normalized title-bucket lookup: check artist match ONLY against the 1-3 entries sharing this title
         val qNormT = AlbumArtDownloader.normalizeText(songTitle)
         val qAlphaT = AlbumArtDownloader.stripSpaces(qNormT)
 
         val buckets = arrayOf(
-            titleBuckets[qNormT],
-            if (qAlphaT != qNormT) titleBuckets[qAlphaT] else null,
-            if (normT != qNormT) titleBuckets[normT] else null,
-            if (cleanT != normT && cleanT != qNormT) titleBuckets[cleanT] else null,
-            if (cleanTNoSpace != qAlphaT) titleBuckets[cleanTNoSpace] else null,
-            if (cleanTNoStop.length >= 3 && cleanTNoStop != cleanT) titleBuckets[cleanTNoStop] else null
+            bucketMap[qNormT],
+            if (qAlphaT != qNormT) bucketMap[qAlphaT] else null,
+            if (normT != qNormT) bucketMap[normT] else null,
+            if (cleanT != normT && cleanT != qNormT) bucketMap[cleanT] else null,
+            if (cleanTNoSpace != qAlphaT) bucketMap[cleanTNoSpace] else null,
+            if (cleanTNoStop.length >= 3 && cleanTNoStop != cleanT) bucketMap[cleanTNoStop] else null
         )
 
         var anyBucket = false
@@ -524,8 +620,8 @@ object AlbumHintRepository {
     }
 
     fun clearMemoryCache() {
-        hintMap.clear()
-        titleBuckets.clear()
+        hintMap = emptyMap()
+        titleBuckets = emptyMap()
         normKeyCache.clear()
         lookupCache.clear()
         loadedHintCount = 0

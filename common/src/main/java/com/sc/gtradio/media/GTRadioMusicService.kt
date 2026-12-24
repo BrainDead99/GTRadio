@@ -906,12 +906,24 @@ open class GTRadioMusicService : MediaLibraryService() {
                     putInt(TracklistContract.EXTRA_TRACK_INDEX, activeTracklistIndex)
                     putInt(TracklistContract.EXTRA_TRACK_COUNT, activeTracklistTracks.size)
                 }
-                val dur = radioPlayer.getDurationMs()
-                if (dur > 0L) {
-                    putLong(TracklistContract.EXTRA_DURATION_MS, dur)
+                val playerDur = radioPlayer.getDurationMs()
+                val fallbackDur = if (isTalkPlayback) {
+                    if (isPodcastPlayback) {
+                        activePodcastShow?.episodes?.getOrNull(activeTalkIndex)?.durationMs
+                            ?: activeTalkEpisodes.getOrNull(activeTalkIndex)?.durationSec?.toLong()?.times(1000L)
+                            ?: 0L
+                    } else {
+                        activeTalkEpisodes.getOrNull(activeTalkIndex)?.durationSec?.toLong()?.times(1000L) ?: 0L
+                    }
                 } else {
-                    putLong(TracklistContract.EXTRA_DURATION_MS, 0L)
+                    0L
                 }
+                val dur = when {
+                    playerDur > 0L && fallbackDur > 0L && playerDur + 2_000L < fallbackDur -> fallbackDur
+                    playerDur > 0L -> playerDur
+                    else -> fallbackDur
+                }
+                putLong(TracklistContract.EXTRA_DURATION_MS, dur.coerceAtLeast(0L))
             } else {
                 putString(TracklistContract.EXTRA_STATION_ID, activeStation?.mediaId ?: "")
             }
@@ -2813,16 +2825,47 @@ open class GTRadioMusicService : MediaLibraryService() {
                 playerReadyForCurrentSwitch = true
             }
             if (playbackMode == PlaybackMode.TRACKLIST && playbackState == Player.STATE_READY) {
-                val currentTrack = activeTracklistTracks.getOrNull(activeTracklistIndex)
-                if (currentTrack != null) {
-                    val dur = radioPlayer.getDurationMs()
-                    val art = AlbumArtDownloader.getMemoryCachedAlbumArt(currentTrack.artist, currentTrack.title)
-                    val changed = publishTracklistMetadataIfChanged(currentTrack, activeTracklistIndex, art, dur)
-                    if (changed) {
+                if (isTalkPlayback) {
+                    val currentEp = activeTalkEpisodes.getOrNull(activeTalkIndex)
+                    if (currentEp != null) {
+                        val isPod = isPodcastPlayback || currentEp.isPodcast
+                        val expectedDur = if (isPod) {
+                            activePodcastShow?.episodes?.getOrNull(activeTalkIndex)?.durationMs
+                                ?: (currentEp.durationSec * 1000L)
+                        } else {
+                            currentEp.durationSec * 1000L
+                        }
+                        val playerDur = radioPlayer.getDurationMs()
+                        val resolvedDur = TracklistContract.resolveEffectiveDurationMs(
+                            playerDurationMs = playerDur,
+                            sessionDurationMs = expectedDur,
+                            metadataDurationMs = expectedDur
+                        )
+                        val st = activeTalkStation
+                        val seriesTitle = if (isPod) {
+                            activePodcastGroupId?.let { getStationGroup(it)?.groupName } ?: ""
+                        } else {
+                            st?.let { getStationGroupContainingMedia(it.mediaId)?.groupName } ?: ""
+                        }
+                        val iconUri = st?.mediaItem?.mediaMetadata?.artworkUri
+                            ?: DynamicThemeManager.resolveStationIconUriForSeries(applicationContext, seriesTitle, currentEp.stationLabel)
+                        val art = DynamicThemeManager.getCachedBitmap(iconUri, 512)
+                        publishTalkEpisodeMetadata(currentEp, seriesTitle, art, resolvedDur)
+                    } else {
                         mediaLibrarySession.setSessionExtras(buildSessionExtras())
                     }
                 } else {
-                    mediaLibrarySession.setSessionExtras(buildSessionExtras())
+                    val currentTrack = activeTracklistTracks.getOrNull(activeTracklistIndex)
+                    if (currentTrack != null) {
+                        val dur = radioPlayer.getDurationMs()
+                        val art = AlbumArtDownloader.getMemoryCachedAlbumArt(currentTrack.artist, currentTrack.title)
+                        val changed = publishTracklistMetadataIfChanged(currentTrack, activeTracklistIndex, art, dur)
+                        if (changed) {
+                            mediaLibrarySession.setSessionExtras(buildSessionExtras())
+                        }
+                    } else {
+                        mediaLibrarySession.setSessionExtras(buildSessionExtras())
+                    }
                 }
             }
         }

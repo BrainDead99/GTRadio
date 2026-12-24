@@ -32,6 +32,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import androidx.recyclerview.widget.SimpleItemAnimator
 import com.sc.gtradio.common.DynamicThemeManager
 import com.sc.gtradio.databinding.ActivityTracklistBinding
 import com.sc.gtradio.databinding.ItemTracklistRowBinding
@@ -175,6 +176,8 @@ class TracklistActivity : AppCompatActivity() {
     }
 
     private val sessionExtrasObserver = Observer<Bundle?> {
+        updateFullscreenModeSubtitle()
+        updateTransportRowMode(currentPlaybackState)
         updateDurationAndPosition()
     }
 
@@ -220,6 +223,7 @@ class TracklistActivity : AppCompatActivity() {
         adapter = TracklistAdapter()
         binding.tracklistRecyclerView.layoutManager = LinearLayoutManager(this)
         binding.tracklistRecyclerView.adapter = adapter
+        (binding.tracklistRecyclerView.itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
 
         setupPlayerControls()
 
@@ -472,8 +476,9 @@ class TracklistActivity : AppCompatActivity() {
         if (currentPlaybackState.isPlaying) {
             tickerJob = lifecycleScope.launch {
                 while (isActive && isActivityResumed && currentPlaybackState.isPlaying) {
+                    updateFullscreenModeSubtitle()
                     updateTransportRowMode(currentPlaybackState)
-            updateDurationAndPosition()
+                    updateDurationAndPosition()
                     delay(500L)
                 }
             }
@@ -851,13 +856,8 @@ class TracklistActivity : AppCompatActivity() {
                 fs.fullscreenTrackSubtitle.text = fsSub
                 fs.fullscreenTrackSubtitle.visibility = if (fsSub.isBlank()) View.GONE else View.VISIBLE
 
-                val isPodcastEpisode = isCurrentMediaPodcastEpisode()
                 val isTalkEpisode = isCurrentMediaTalkEpisode()
-                fs.fullscreenModeSubtitle.text = when {
-                    isPodcastEpisode -> "PODCAST"
-                    isTalkEpisode -> "TALK RADIO"
-                    else -> "TRACKLIST"
-                }
+                updateFullscreenModeSubtitle()
 
                 val bmp = metadata.iconBitmap
                 val albumArtEnabled = PreferenceManager.getDefaultSharedPreferences(this)
@@ -898,6 +898,7 @@ class TracklistActivity : AppCompatActivity() {
                 }
             }
 
+            updateFullscreenModeSubtitle()
             updateTransportRowMode(currentPlaybackState)
             updateDurationAndPosition()
         } else {
@@ -933,18 +934,43 @@ class TracklistActivity : AppCompatActivity() {
         }
     }
 
-    private fun isCurrentMediaPodcastEpisode(): Boolean {
-        return currentNowPlaying.extras?.getBoolean(TracklistContract.EXTRA_IS_PODCAST_EPISODE, false) == true ||
-            currentPlaybackState.extras?.getBoolean(TracklistContract.EXTRA_IS_PODCAST_EPISODE, false) == true ||
-            currentNowPlaying.mediaId?.startsWith(TracklistContract.PODCAST_EPISODE_PREFIX) == true
+    private fun updateFullscreenModeSubtitle() {
+        val (isTalkEpisode, isPodcastEpisode) = resolveCurrentSpokenWordFlags()
+        binding.fullscreenPlayer.fullscreenModeSubtitle.text = when {
+            isPodcastEpisode -> "PODCAST"
+            isTalkEpisode -> "TALK RADIO"
+            else -> "TRACKLIST"
+        }
     }
 
-    private fun isCurrentMediaTalkEpisode(): Boolean {
-        return isCurrentMediaPodcastEpisode() ||
-            currentNowPlaying.extras?.getBoolean(TracklistContract.EXTRA_IS_TALK_EPISODE, false) == true ||
-            currentPlaybackState.extras?.getBoolean(TracklistContract.EXTRA_IS_TALK_EPISODE, false) == true ||
-            currentNowPlaying.mediaId?.startsWith(TracklistContract.TALK_EPISODE_PREFIX) == true
+    private fun resolveCurrentSpokenWordFlags(): Pair<Boolean, Boolean> {
+        val nowExtras = currentNowPlaying.extras
+        val nowIsTalk = if (nowExtras?.containsKey(TracklistContract.EXTRA_IS_TALK_EPISODE) == true) {
+            nowExtras.getBoolean(TracklistContract.EXTRA_IS_TALK_EPISODE, false)
+        } else {
+            null
+        }
+        val nowIsPodcast = if (nowExtras?.containsKey(TracklistContract.EXTRA_IS_PODCAST_EPISODE) == true) {
+            nowExtras.getBoolean(TracklistContract.EXTRA_IS_PODCAST_EPISODE, false)
+        } else {
+            null
+        }
+        val sessExtras = musicServiceConnection.sessionExtras.value
+        val stateExtras = currentPlaybackState.extras
+        return TracklistContract.resolveSpokenWordFlags(
+            nowPlayingMediaId = currentNowPlaying.mediaId,
+            nowPlayingIsTalk = nowIsTalk,
+            nowPlayingIsPodcast = nowIsPodcast,
+            sessionIsTalk = sessExtras?.getBoolean(TracklistContract.EXTRA_IS_TALK_EPISODE, false) == true,
+            sessionIsPodcast = sessExtras?.getBoolean(TracklistContract.EXTRA_IS_PODCAST_EPISODE, false) == true,
+            stateIsTalk = stateExtras?.getBoolean(TracklistContract.EXTRA_IS_TALK_EPISODE, false) == true,
+            stateIsPodcast = stateExtras?.getBoolean(TracklistContract.EXTRA_IS_PODCAST_EPISODE, false) == true
+        )
     }
+
+    private fun isCurrentMediaPodcastEpisode(): Boolean = resolveCurrentSpokenWordFlags().second
+
+    private fun isCurrentMediaTalkEpisode(): Boolean = resolveCurrentSpokenWordFlags().first
 
     private fun updateTransportRowMode(state: GTRadioPlaybackState) {
         val fs = binding.fullscreenPlayer

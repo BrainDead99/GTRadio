@@ -496,27 +496,35 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
             )
 
             var granule = 0L
+            var lastWrittenGranule = 0L
             val pendingOffsets = IntArray(PACKETS_PER_OGG_PAGE)
             val pendingLengths = IntArray(PACKETS_PER_OGG_PAGE)
             var pendingCount = 0
             var pendingSegs = 0
 
-            fun flushPageSlices(srcBuf: ByteArray, isEos: Boolean) {
-                if (pendingCount == 0) {
-                    if (isEos) {
-                        writeOggPage(out, OGG_FLAG_EOS, granule, serial, pageSeq++, emptyList())
-                    }
-                    return
-                }
-                val finalGranule = if (isEos && hdr.totalFrames > 0L) {
+            fun computeEosGranule(): Long {
+                val target = if (hdr.totalFrames > 0L) {
                     minOf(granule, hdr.totalFrames + OPUS_PRE_SKIP.toLong())
                 } else {
                     granule
                 }
+                return target.coerceAtLeast(lastWrittenGranule)
+            }
+
+            fun flushPageSlices(srcBuf: ByteArray, isEos: Boolean) {
+                if (pendingCount == 0) {
+                    if (isEos) {
+                        val finalGranule = computeEosGranule()
+                        writeOggPage(out, OGG_FLAG_EOS, finalGranule, serial, pageSeq++, emptyList())
+                        lastWrittenGranule = finalGranule
+                    }
+                    return
+                }
+                val pageGranule = if (isEos) computeEosGranule() else granule
                 writeOggPageFromSlices(
                     out = out,
                     headerType = if (isEos) OGG_FLAG_EOS else 0,
-                    granulePos = finalGranule,
+                    granulePos = pageGranule,
                     serial = serial,
                     pageSeq = pageSeq++,
                     srcBuf = srcBuf,
@@ -524,6 +532,7 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
                     lengths = pendingLengths,
                     count = pendingCount
                 )
+                lastWrittenGranule = pageGranule
                 pendingCount = 0
                 pendingSegs = 0
             }

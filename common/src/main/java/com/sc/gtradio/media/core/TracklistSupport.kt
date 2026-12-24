@@ -103,4 +103,73 @@ object TracklistContract {
     const val EXTRA_TRACK_INDEX = "gtradio_track_index"
     const val EXTRA_DURATION_MS = "duration_ms"
     const val EXTRA_STATION_GROUP_ID = "gtradio_station_group_id"
+
+    /**
+     * Resolves `(isTalkEpisode, isPodcastEpisode)` cleanly across `Podcast -> Talk Radio -> Music`
+     * transitions without letting stale `sessionExtras` / `playbackState.extras` override an
+     * explicit `nowPlaying` mediaId or metadata flags.
+     */
+    fun resolveSpokenWordFlags(
+        nowPlayingMediaId: String?,
+        nowPlayingIsTalk: Boolean?,
+        nowPlayingIsPodcast: Boolean?,
+        sessionIsTalk: Boolean,
+        sessionIsPodcast: Boolean,
+        stateIsTalk: Boolean,
+        stateIsPodcast: Boolean
+    ): Pair<Boolean, Boolean> {
+        if (!nowPlayingMediaId.isNullOrBlank()) {
+            when {
+                nowPlayingMediaId.startsWith(PODCAST_EPISODE_PREFIX) -> return true to true
+                nowPlayingMediaId.startsWith(TALK_EPISODE_PREFIX) -> return true to false
+                nowPlayingMediaId.startsWith(SONG_PREFIX) -> return false to false
+            }
+        }
+        if (nowPlayingIsPodcast == true) {
+            return true to true
+        }
+        if (nowPlayingIsTalk != null) {
+            return nowPlayingIsTalk to (nowPlayingIsTalk && nowPlayingIsPodcast == true)
+        }
+        val fallbackPodcast = sessionIsPodcast || stateIsPodcast
+        val fallbackTalk = fallbackPodcast || sessionIsTalk || stateIsTalk
+        return fallbackTalk to (fallbackTalk && fallbackPodcast)
+    }
+
+    /**
+     * Reconciles `player.duration` against authoritative container/metadata duration so a
+     * truncated or stale player duration never shrinks the Tracklist/Podcast progress bar below
+     * the known episode duration.
+     */
+    fun resolveEffectiveDurationMs(
+        playerDurationMs: Long,
+        sessionDurationMs: Long,
+        metadataDurationMs: Long,
+        currentPositionMs: Long = 0L
+    ): Long {
+        val validPlayer = if (playerDurationMs > 0L && playerDurationMs != androidx.media3.common.C.TIME_UNSET) {
+            playerDurationMs
+        } else {
+            0L
+        }
+        val validMeta = metadataDurationMs.coerceAtLeast(0L)
+        val validSession = sessionDurationMs.coerceAtLeast(0L)
+        val authoritative = if (validMeta > 0L) validMeta else validSession
+
+        if (validPlayer <= 0L) {
+            return authoritative
+        }
+        if (authoritative <= 0L) {
+            return validPlayer
+        }
+        // Player reported a shorter/truncated duration than metadata (or playback already exceeded it)
+        if (validPlayer + 2_000L < authoritative || (currentPositionMs > validPlayer + 1_000L && authoritative > validPlayer)) {
+            return authoritative
+        }
+        // Stale player timeline from a previous longer item before timeline update settles
+        if (validMeta > 0L && validPlayer > validMeta + 10_000L && (validSession <= 0L || kotlin.math.abs(validSession - validMeta) <= 2_000L)) {
+            return validMeta
+        }
+        return maxOf(validPlayer, authoritative)
+    }
 }

@@ -1,10 +1,12 @@
 package com.sc.gtradio.media.rpf9
 
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import com.sc.gtradio.common.DynamicThemeManager
 import com.sc.gtradio.media.SeriesEra
 import com.sc.gtradio.media.core.DjMarkerWindow
 import com.sc.gtradio.media.core.StationInfoRepository
+import com.sc.gtradio.media.core.TracklistContract
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -13,6 +15,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
@@ -360,6 +364,205 @@ class Rpf9ParserUnitTest {
                         episodes = listOf(testClip(0x50000L, 600_000L, trackId = 10001))
                     )
                 )
+            )
+        )
+    }
+
+    @Test
+    fun synthesizeFullOggOpusPreservesFullDurationAndMonotonicEosGranule() {
+        val blockSize = 4096 // 2 blocks per ADAT page (block 0 sentinel header + block 1 packets)
+        val totalPages = 4
+        val packetsPerPage = 30
+        val totalPackets = totalPages * packetsPerPage // 120 packets * 960 = 115,200 frames (2.400s)
+        val totalFramesExpected = (totalPackets * 960L) - 480L // trimmed by 480 frames at tail
+
+        val rawData = ByteArray(totalPages * blockSize)
+        for (p in 0 until totalPages) {
+            val pageStart = p * blockSize
+            val bb = ByteBuffer.wrap(rawData, pageStart, blockSize).order(ByteOrder.LITTLE_ENDIAN)
+            bb.putInt(0, -1) // sentinel
+            bb.putInt(4, 1)  // 1 Stem-0 block (block 1)
+            var bp = pageStart + Rpf9AdatParser.PAGE_BLOCK_BYTES
+            for (k in 0 until packetsPerPage) {
+                val pktLen = 16
+                rawData[bp] = (pktLen and 0xFF).toByte()
+                rawData[bp + 1] = ((pktLen ushr 8) and 0xFF).toByte()
+                rawData[bp + 2] = 0xFC.toByte() // 20ms stereo CELT FB (960 frames @ 48 kHz)
+                bp += 2 + pktLen
+            }
+            rawData[bp] = 0xFF.toByte()
+            rawData[bp + 1] = 0xFF.toByte()
+        }
+
+        val tmp = File.createTempFile("rpf9_synth_test", ".bin")
+        try {
+            tmp.writeBytes(rawData)
+            val oggBytes = RandomAccessFile(tmp, "r").use { raf ->
+                val hdr = Rpf9AdatParser.AdatStreamHeader(
+                    adatOffset = 0L,
+                    dataAbsOffset = 0L,
+                    dataSize = rawData.size,
+                    blockCount = totalPages,
+                    blockSize = blockSize,
+                    stemCount = 1,
+                    sampleRate = 48_000,
+                    channels = 2,
+                    codec = Rpf9AdatParser.CODEC_OPUS,
+                    totalInterleavedSamples = totalFramesExpected * 2L,
+                    totalFrames = totalFramesExpected,
+                    seekInterleaved = LongArray(0)
+                )
+                Rpf9StreamingDataSource.synthesizeFullOggOpus(raf.channel, hdr, serial = 0x12345678)
+            }
+
+            var pos = 0
+            var pageCount = 0
+            var prevGranule = -1L
+            var lastHeaderType = 0
+            var lastGranule = 0L
+            while (pos < oggBytes.size) {
+                assertEquals("OggS", String(oggBytes, pos, 4, StandardCharsets.US_ASCII))
+                val headerType = oggBytes[pos + 5].toInt() and 0xFF
+                val bb = ByteBuffer.wrap(oggBytes, pos, 27).order(ByteOrder.LITTLE_ENDIAN)
+                val granule = bb.getLong(6)
+                val numSegs = oggBytes[pos + 26].toInt() and 0xFF
+                var bodyLen = 0
+                for (s in 0 until numSegs) {
+                    bodyLen += oggBytes[pos + 27 + s].toInt() and 0xFF
+                }
+                val pageLen = 27 + numSegs + bodyLen
+                val pageCopy = oggBytes.copyOfRange(pos, pos + pageLen)
+                val storedCrc = ByteBuffer.wrap(pageCopy, 22, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                pageCopy[22] = 0; pageCopy[23] = 0; pageCopy[24] = 0; pageCopy[25] = 0
+                assertEquals("Valid Ogg CRC on page $pageCount", storedCrc, Rpf9StreamingDataSource.computeOggCrc32(pageCopy))
+
+                if (pageCount == 0) {
+                    assertEquals(0x02, headerType and 0x02)
+                }
+                assertTrue("Granule must be monotonic on page $pageCount", granule >= prevGranule)
+                prevGranule = granule
+                lastHeaderType = headerType
+                lastGranule = granule
+                pos += pageLen
+                pageCount++
+            }
+            assertEquals(oggBytes.size, pos)
+            assertTrue("Expected EOS flag on final Ogg page", (lastHeaderType and 0x04) != 0)
+            assertEquals(totalFramesExpected + 312L, lastGranule)
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    @Test
+    fun resolveEffectiveDurationMsPrefersAuthoritativeMetadataOverTruncatedPlayerDuration() {
+        // Regression for 5:47 podcast episode (346,941 ms) showing truncated 0:46 player duration
+        assertEquals(
+            346_941L,
+            TracklistContract.resolveEffectiveDurationMs(
+                playerDurationMs = 46_000L,
+                sessionDurationMs = 346_941L,
+                metadataDurationMs = 346_941L,
+                currentPositionMs = 47_500L
+            )
+        )
+        // Stale longer player timeline from a previous episode before timeline settles
+        assertEquals(
+            346_941L,
+            TracklistContract.resolveEffectiveDurationMs(
+                playerDurationMs = 703_813L,
+                sessionDurationMs = 346_941L,
+                metadataDurationMs = 346_941L,
+                currentPositionMs = 0L
+            )
+        )
+        // Standard music track where metadata duration is initially 0
+        assertEquals(
+            215_000L,
+            TracklistContract.resolveEffectiveDurationMs(
+                playerDurationMs = 215_000L,
+                sessionDurationMs = 0L,
+                metadataDurationMs = 0L,
+                currentPositionMs = 12_000L
+            )
+        )
+        // Unset player duration falls back cleanly to metadata duration
+        assertEquals(
+            346_941L,
+            TracklistContract.resolveEffectiveDurationMs(
+                playerDurationMs = C.TIME_UNSET,
+                sessionDurationMs = 0L,
+                metadataDurationMs = 346_941L,
+                currentPositionMs = 0L
+            )
+        )
+    }
+
+    @Test
+    fun resolveSpokenWordFlagsPreservesTalkControlsAcrossPodcastToTalkTransitions() {
+        // Switching from Podcast to multi-part Talk Radio while stale sessionExtras still has podcast=true
+        assertEquals(
+            true to false,
+            TracklistContract.resolveSpokenWordFlags(
+                nowPlayingMediaId = "${TracklistContract.TALK_EPISODE_PREFIX}st1::show1::tl_1234",
+                nowPlayingIsTalk = true,
+                nowPlayingIsPodcast = false,
+                sessionIsTalk = true,
+                sessionIsPodcast = true,
+                stateIsTalk = true,
+                stateIsPodcast = true
+            )
+        )
+        // Switching from Podcast to Talk Radio even if sessionExtras transiently dropped talk flag
+        assertEquals(
+            true to false,
+            TracklistContract.resolveSpokenWordFlags(
+                nowPlayingMediaId = "${TracklistContract.TALK_EPISODE_PREFIX}st1::show2::tl_5678",
+                nowPlayingIsTalk = true,
+                nowPlayingIsPodcast = false,
+                sessionIsTalk = false,
+                sessionIsPodcast = false,
+                stateIsTalk = false,
+                stateIsPodcast = false
+            )
+        )
+        // Podcast episode reports both talk=true and podcast=true
+        assertEquals(
+            true to true,
+            TracklistContract.resolveSpokenWordFlags(
+                nowPlayingMediaId = "${TracklistContract.PODCAST_EPISODE_PREFIX}grp1::pod1::1d3727000",
+                nowPlayingIsTalk = true,
+                nowPlayingIsPodcast = true,
+                sessionIsTalk = false,
+                sessionIsPodcast = false,
+                stateIsTalk = false,
+                stateIsPodcast = false
+            )
+        )
+        // Switching from Talk Radio / Podcast to a regular music song clears spoken-word controls immediately
+        assertEquals(
+            false to false,
+            TracklistContract.resolveSpokenWordFlags(
+                nowPlayingMediaId = "${TracklistContract.SONG_PREFIX}st2::track_01",
+                nowPlayingIsTalk = false,
+                nowPlayingIsPodcast = false,
+                sessionIsTalk = true,
+                sessionIsPodcast = true,
+                stateIsTalk = true,
+                stateIsPodcast = true
+            )
+        )
+        // Fallback to sessionExtras when nowPlaying has not bound a mediaId yet
+        assertEquals(
+            true to false,
+            TracklistContract.resolveSpokenWordFlags(
+                nowPlayingMediaId = null,
+                nowPlayingIsTalk = null,
+                nowPlayingIsPodcast = null,
+                sessionIsTalk = true,
+                sessionIsPodcast = false,
+                stateIsTalk = false,
+                stateIsPodcast = false
             )
         )
     }

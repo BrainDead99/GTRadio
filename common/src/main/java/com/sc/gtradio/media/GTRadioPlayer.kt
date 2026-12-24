@@ -217,6 +217,24 @@ class GTRadioPlayer(val exoPlayer: ExoPlayer) : ForwardingPlayer(exoPlayer) {
                     listener.onPositionDiscontinuity(reason)
                 }
 
+                override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
+                    val effective = if (activeSessionMetadata != MediaMetadata.EMPTY) {
+                        activeSessionMetadata
+                    } else {
+                        mediaMetadata
+                    }
+                    listener.onMediaMetadataChanged(effective)
+                }
+
+                override fun onPlaylistMetadataChanged(mediaMetadata: MediaMetadata) {
+                    val effective = if (activeSessionMetadata != MediaMetadata.EMPTY) {
+                        activeSessionMetadata
+                    } else {
+                        mediaMetadata
+                    }
+                    listener.onPlaylistMetadataChanged(effective)
+                }
+
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                     if (isTracklistMode && cleanSegmentDurationsMs.size > 1) {
                         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) {
@@ -225,7 +243,12 @@ class GTRadioPlayer(val exoPlayer: ExoPlayer) : ForwardingPlayer(exoPlayer) {
                         listener.onMediaItemTransition(this@GTRadioPlayer.currentMediaItem, reason)
                         return
                     }
-                    listener.onMediaItemTransition(mediaItem, reason)
+                    val effectiveItem = if (activeSessionMetadata != MediaMetadata.EMPTY || hasActiveQueueOrStation) {
+                        this@GTRadioPlayer.currentMediaItem ?: mediaItem
+                    } else {
+                        mediaItem
+                    }
+                    listener.onMediaItemTransition(effectiveItem, reason)
                 }
 
                 override fun onEvents(player: Player, events: Player.Events) {
@@ -775,6 +798,21 @@ class GTRadioPlayer(val exoPlayer: ExoPlayer) : ForwardingPlayer(exoPlayer) {
             return cleanSegmentDurationsMs.sum()
         }
         val timeline = exoPlayer.currentTimeline
+        if (cleanSegmentDurationsMs.isNotEmpty()) {
+            var totalMs = 0L
+            val window = Timeline.Window()
+            for (i in cleanSegmentDurationsMs.indices) {
+                val segDur = cleanSegmentDurationsMs[i]
+                if (segDur > 0L) {
+                    totalMs += segDur
+                } else if (!timeline.isEmpty && i < timeline.windowCount) {
+                    timeline.getWindow(i, window)
+                    val wd = window.durationMs
+                    if (wd > 0L && wd != C.TIME_UNSET) totalMs += wd
+                }
+            }
+            if (totalMs > 0L) return totalMs
+        }
         if (timeline.isEmpty) {
             val d = exoPlayer.duration
             return if (d > 0L && d != C.TIME_UNSET) d else 0L
@@ -882,13 +920,22 @@ class GTRadioPlayer(val exoPlayer: ExoPlayer) : ForwardingPlayer(exoPlayer) {
         exoPlayer.repeatMode = Player.REPEAT_MODE_OFF
         setStreamMuted(false)
         exoPlayer.clearMediaItems()
+        val itemMeta = activeSessionMetadata
         for (uri in uris) {
-            exoPlayer.addMediaItem(MediaItem.fromUri(uri))
+            val itemBuilder = MediaItem.Builder().setUri(uri)
+            if (itemMeta != MediaMetadata.EMPTY) {
+                itemBuilder.setMediaMetadata(itemMeta)
+            }
+            exoPlayer.addMediaItem(itemBuilder.build())
         }
 
         val totalDur = getDurationMs()
         if (totalDur > 0L) {
             onCleanQueuePrepared?.invoke(totalDur)
+            val unifiedTimeline = currentTimeline
+            for (l in playerListeners) {
+                l.onTimelineChanged(unifiedTimeline, Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED)
+            }
         }
 
         cleanTrackListener = object : Player.Listener {
