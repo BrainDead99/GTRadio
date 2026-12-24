@@ -525,6 +525,7 @@ open class GTRadioMusicService : MediaLibraryService() {
         AlbumArtDownloader.init(applicationContext)
         serviceScope.launch(Dispatchers.IO) {
             AlbumHintRepository.ensureLoaded(applicationContext)
+            TalkShowRepository.ensureLoaded(applicationContext)
             val currentUri = PreferenceManager.getDefaultSharedPreferences(applicationContext)
                 ?.getString(getString(R.string.radio_folders_uri_key), "") ?: ""
             if (currentUri.isNotBlank()) {
@@ -1058,10 +1059,15 @@ open class GTRadioMusicService : MediaLibraryService() {
 
             val group = getStationGroupContainingMedia(stationId) ?: return
             if (!isTalkSupportedGroup(group)) return
-            if (group.isRpf9Group && group.rpf9SeriesIndex == null && !stationCache.containsKey(stationId)) {
+            if ((group.isRpf9Group && group.rpf9SeriesIndex == null && !stationCache.containsKey(stationId)) ||
+                !TalkShowRepository.isLoaded()
+            ) {
                 val reqGen = tracklistRequestGen.incrementAndGet()
                 serviceScope.launch(Dispatchers.IO) {
-                    group.prewarmGen3Archives(applicationContext)
+                    TalkShowRepository.ensureLoaded(applicationContext)
+                    if (group.isRpf9Group && group.rpf9SeriesIndex == null) {
+                        group.prewarmGen3Archives(applicationContext)
+                    }
                     val loadedStation = getRadioStation(group, stationId)
                     if (loadedStation != null) {
                         withContext(Dispatchers.Main.immediate) {
@@ -1074,7 +1080,7 @@ open class GTRadioMusicService : MediaLibraryService() {
                 return
             }
             val station = getRadioStation(group, stationId) as? TalkTracklistCapableStation ?: return
-            val show = resolveTalkShowById(station, showId) ?: return
+            val show = resolveTalkShowById(station, showId, allowIoLoad = false) ?: return
             val availableEps = resolveAvailableShowEpisodes(station, show)
             if (availableEps.isEmpty()) return
 
@@ -1142,10 +1148,13 @@ open class GTRadioMusicService : MediaLibraryService() {
 
             val group = getStationGroup(rawGroupId) ?: return
             if (!group.isRpf9Group) return
-            if (group.rpf9SeriesIndex == null) {
+            if (group.rpf9SeriesIndex == null || !TalkShowRepository.isLoaded()) {
                 val reqGen = tracklistRequestGen.incrementAndGet()
                 serviceScope.launch(Dispatchers.IO) {
-                    group.prewarmGen3Archives(applicationContext)
+                    TalkShowRepository.ensureLoaded(applicationContext)
+                    if (group.rpf9SeriesIndex == null) {
+                        group.prewarmGen3Archives(applicationContext)
+                    }
                     if (group.rpf9SeriesIndex != null) {
                         withContext(Dispatchers.Main.immediate) {
                             if (tracklistRequestGen.get() == reqGen) {
@@ -1160,18 +1169,27 @@ open class GTRadioMusicService : MediaLibraryService() {
             val show = rpf9Index.getPodcastByChannelId(channelId) ?: return
             if (show.episodes.isEmpty()) return
 
+            val enrichmentShow = TalkShowRepository.getCachedShowById(
+                TalkShowRepository.rpf9PodcastShowId(show.channelId)
+            )
+            val showHost = enrichmentShow?.host?.trim().orEmpty()
             val episodeItems = show.episodes.mapIndexed { idx, clip ->
                 val resolved = Rpf9MetadataRepository.resolvePodcastEpisodeMeta(rpf9Index, show, idx)
+                val enrichmentEp = TalkShowRepository.findCachedPodcastEpisode(
+                    channelId = show.channelId,
+                    trackId = resolved.trackId,
+                    episodeOrder = idx + 1
+                )
                 TalkEpisodeItem(
                     showId = show.channelId,
                     episodeKey = clip.adatOffset.toString(16),
                     showTitle = show.displayName,
                     episodeTitle = resolved.title,
-                    host = resolved.artist,
-                    guests = "",
+                    host = showHost.ifBlank { resolved.artist },
+                    guests = enrichmentEp?.guests?.trim().orEmpty(),
                     stationLabel = show.displayName,
                     durationSec = ((clip.durationMs + 500L) / 1000L).toInt(),
-                    description = "",
+                    description = enrichmentEp?.description?.trim().orEmpty(),
                     isPodcast = true
                 )
             }
@@ -2264,8 +2282,44 @@ open class GTRadioMusicService : MediaLibraryService() {
         }
     }
 
+    private fun enrichDynamicTalkShow(show: TalkShowInfo, allowIoLoad: Boolean): TalkShowInfo {
+        if (!show.seriesKey.equals(TalkShowRepository.SERIES_GEN4_RPF9, ignoreCase = true)) {
+            return show
+        }
+        val enrichmentShowId = TalkShowRepository.rpf9TalkShowIdFromDynamicId(show.showId) ?: return show
+        val enrichmentShow = if (allowIoLoad) {
+            TalkShowRepository.getShowById(applicationContext, enrichmentShowId)
+        } else {
+            TalkShowRepository.getCachedShowById(enrichmentShowId)
+        } ?: return show
+
+        val enrichedEpisodes = show.episodes.map { ep ->
+            val epKey = "ep_${ep.order}"
+            val enrichmentEp = if (allowIoLoad) {
+                TalkShowRepository.findEpisode(applicationContext, enrichmentShowId, epKey)
+            } else {
+                TalkShowRepository.findEpisode(enrichmentShowId, epKey)
+            }
+            if (enrichmentEp == null) {
+                ep
+            } else {
+                ep.copy(
+                    guests = enrichmentEp.guests.ifBlank { ep.guests },
+                    description = enrichmentEp.description.ifBlank { ep.description }
+                )
+            }
+        }
+        return show.copy(
+            host = enrichmentShow.host.ifBlank { show.host },
+            description = enrichmentShow.description.ifBlank { show.description },
+            episodes = enrichedEpisodes
+        )
+    }
+
     private fun resolveTalkShowsForStation(station: TalkTracklistCapableStation): List<TalkShowInfo> {
-        station.getDynamicTalkShows()?.let { return it }
+        station.getDynamicTalkShows()?.let { dynamic ->
+            return dynamic.map { enrichDynamicTalkShow(it, allowIoLoad = true) }
+        }
         return TalkShowRepository.getShowsForSeriesAndStation(
             applicationContext,
             station.getTalkSeriesKeys(),
@@ -2273,11 +2327,20 @@ open class GTRadioMusicService : MediaLibraryService() {
         )
     }
 
-    private fun resolveTalkShowById(station: TalkTracklistCapableStation, showId: String): TalkShowInfo? {
+    private fun resolveTalkShowById(
+        station: TalkTracklistCapableStation,
+        showId: String,
+        allowIoLoad: Boolean = true
+    ): TalkShowInfo? {
         station.getDynamicTalkShows()?.let { dynamic ->
-            return dynamic.firstOrNull { it.showId == showId }
+            val found = dynamic.firstOrNull { it.showId == showId } ?: return null
+            return enrichDynamicTalkShow(found, allowIoLoad = allowIoLoad)
         }
-        return TalkShowRepository.getShowById(applicationContext, showId)
+        return if (allowIoLoad) {
+            TalkShowRepository.getShowById(applicationContext, showId)
+        } else {
+            TalkShowRepository.getCachedShowById(showId)
+        }
     }
 
     private fun isTalkSupportedGroup(group: StationGroup): Boolean {
@@ -2407,8 +2470,12 @@ open class GTRadioMusicService : MediaLibraryService() {
                 val extras = Bundle().apply {
                     putString(TracklistContract.EXTRA_ITEM_TYPE, TracklistContract.ITEM_TYPE_TALK_SHOW)
                     putString(TracklistContract.EXTRA_STATION_ID, station.mediaId)
-                    putString(TracklistContract.EXTRA_SHOW_HOST, show.host)
-                    putString(TracklistContract.EXTRA_SHOW_DESCRIPTION, show.description)
+                    if (show.host.isNotBlank()) {
+                        putString(TracklistContract.EXTRA_SHOW_HOST, show.host)
+                    }
+                    if (show.description.isNotBlank()) {
+                        putString(TracklistContract.EXTRA_SHOW_DESCRIPTION, show.description)
+                    }
                     putString(TracklistContract.EXTRA_STATION_LABEL, show.stationLabel)
                     putString("series_title", group.groupName)
                     putInt(TracklistContract.EXTRA_EPISODE_COUNT, eps.size)
@@ -2454,14 +2521,24 @@ open class GTRadioMusicService : MediaLibraryService() {
             )
 
             for (show in podcastShows) {
+                val enrichment = TalkShowRepository.getShowById(
+                    applicationContext,
+                    TalkShowRepository.rpf9PodcastShowId(show.channelId)
+                )
+                val showHost = enrichment?.host?.trim().orEmpty()
+                val showDesc = enrichment?.description?.trim().orEmpty()
                 val totalDurSec = show.episodes.sumOf { ((it.durationMs + 500L) / 1000L).toInt() }
                 val epWord = if (show.episodes.size == 1) "Episode" else "Episodes"
                 val extras = Bundle().apply {
                     putString(TracklistContract.EXTRA_ITEM_TYPE, TracklistContract.ITEM_TYPE_TALK_SHOW)
                     putBoolean(TracklistContract.EXTRA_IS_PODCAST_EPISODE, true)
                     putString(TracklistContract.EXTRA_STATION_ID, rawGroupId)
-                    putString(TracklistContract.EXTRA_SHOW_HOST, "")
-                    putString(TracklistContract.EXTRA_SHOW_DESCRIPTION, "")
+                    if (showHost.isNotBlank()) {
+                        putString(TracklistContract.EXTRA_SHOW_HOST, showHost)
+                    }
+                    if (showDesc.isNotBlank()) {
+                        putString(TracklistContract.EXTRA_SHOW_DESCRIPTION, showDesc)
+                    }
                     putString(TracklistContract.EXTRA_STATION_LABEL, show.displayName)
                     putString("series_title", group.groupName)
                     putInt(TracklistContract.EXTRA_EPISODE_COUNT, show.episodes.size)
@@ -2469,7 +2546,8 @@ open class GTRadioMusicService : MediaLibraryService() {
                 }
                 val meta = MediaMetadata.Builder()
                     .setTitle(show.displayName)
-                    .setSubtitle("${show.episodes.size} $epWord")
+                    .setSubtitle(showHost.ifBlank { "${show.episodes.size} $epWord" })
+                    .setDescription(showDesc)
                     .setIsBrowsable(true)
                     .setIsPlayable(false)
                     .setExtras(extras)
@@ -2496,9 +2574,23 @@ open class GTRadioMusicService : MediaLibraryService() {
         val show = rpf9Index.getPodcastByChannelId(channelId) ?: return emptyList()
         if (show.episodes.isEmpty()) return emptyList()
 
+        val enrichmentShow = TalkShowRepository.getShowById(
+            applicationContext,
+            TalkShowRepository.rpf9PodcastShowId(show.channelId)
+        )
+        val showHost = enrichmentShow?.host?.trim().orEmpty()
         val items = ArrayList<MediaItem>(show.episodes.size)
         for ((idx, clip) in show.episodes.withIndex()) {
             val resolved = Rpf9MetadataRepository.resolvePodcastEpisodeMeta(rpf9Index, show, idx)
+            val enrichmentEp = TalkShowRepository.findPodcastEpisode(
+                context = applicationContext,
+                channelId = show.channelId,
+                trackId = resolved.trackId,
+                episodeOrder = idx + 1
+            )
+            val epGuests = enrichmentEp?.guests?.trim().orEmpty()
+            val epDesc = enrichmentEp?.description?.trim().orEmpty()
+            val effectiveArtist = showHost.ifBlank { resolved.artist }
             val durSec = ((clip.durationMs + 500L) / 1000L).toInt()
             val epKey = clip.adatOffset.toString(16)
             val extras = Bundle().apply {
@@ -2506,18 +2598,25 @@ open class GTRadioMusicService : MediaLibraryService() {
                 putBoolean(TracklistContract.EXTRA_IS_TALK_EPISODE, true)
                 putBoolean(TracklistContract.EXTRA_IS_PODCAST_EPISODE, true)
                 putString(TracklistContract.EXTRA_STATION_ID, rawGroupId)
-                putString(TracklistContract.EXTRA_SHOW_HOST, resolved.artist)
-                putString(TracklistContract.EXTRA_EPISODE_GUESTS, "")
-                putString(TracklistContract.EXTRA_SHOW_DESCRIPTION, "")
+                if (showHost.isNotBlank()) {
+                    putString(TracklistContract.EXTRA_SHOW_HOST, showHost)
+                }
+                if (epGuests.isNotBlank()) {
+                    putString(TracklistContract.EXTRA_EPISODE_GUESTS, epGuests)
+                }
+                if (epDesc.isNotBlank()) {
+                    putString(TracklistContract.EXTRA_SHOW_DESCRIPTION, epDesc)
+                }
                 putString(TracklistContract.EXTRA_STATION_LABEL, show.displayName)
                 putString("series_title", group.groupName)
                 putInt(TracklistContract.EXTRA_EPISODE_DURATION_SEC, durSec)
             }
             val meta = MediaMetadata.Builder()
                 .setTitle(resolved.title)
-                .setSubtitle(resolved.artist)
-                .setArtist(resolved.artist)
+                .setSubtitle(effectiveArtist)
+                .setArtist(effectiveArtist)
                 .setAlbumTitle(show.displayName)
+                .setDescription(epDesc)
                 .setIsPlayable(true)
                 .setIsBrowsable(false)
                 .setExtras(extras)
@@ -2552,9 +2651,15 @@ open class GTRadioMusicService : MediaLibraryService() {
                 putString(TracklistContract.EXTRA_ITEM_TYPE, TracklistContract.ITEM_TYPE_TALK_EPISODE)
                 putBoolean(TracklistContract.EXTRA_IS_TALK_EPISODE, true)
                 putString(TracklistContract.EXTRA_STATION_ID, rawStationId)
-                putString(TracklistContract.EXTRA_SHOW_HOST, show.host)
-                putString(TracklistContract.EXTRA_EPISODE_GUESTS, ep.guests)
-                putString(TracklistContract.EXTRA_SHOW_DESCRIPTION, ep.description)
+                if (show.host.isNotBlank()) {
+                    putString(TracklistContract.EXTRA_SHOW_HOST, show.host)
+                }
+                if (ep.guests.isNotBlank()) {
+                    putString(TracklistContract.EXTRA_EPISODE_GUESTS, ep.guests)
+                }
+                if (ep.description.isNotBlank()) {
+                    putString(TracklistContract.EXTRA_SHOW_DESCRIPTION, ep.description)
+                }
                 putString(TracklistContract.EXTRA_STATION_LABEL, show.stationLabel)
                 putString("series_title", group.groupName)
                 putInt(TracklistContract.EXTRA_EPISODE_DURATION_SEC, durSec)
@@ -2562,7 +2667,7 @@ open class GTRadioMusicService : MediaLibraryService() {
             val meta = MediaMetadata.Builder()
                 .setTitle(ep.episodeTitle)
                 .setSubtitle(show.showTitle)
-                .setArtist(show.host)
+                .setArtist(show.host.ifBlank { show.stationLabel })
                 .setAlbumTitle(show.showTitle)
                 .setDescription(ep.description)
                 .setIsPlayable(true)

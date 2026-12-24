@@ -1,6 +1,7 @@
 package com.sc.gtradio.media.core
 
 import com.sc.gtradio.media.GTRadioPlayer
+import java.util.Locale
 
 data class TracklistTrack(
     val id: String,
@@ -171,5 +172,42 @@ object TracklistContract {
             return validMeta
         }
         return maxOf(validPlayer, authoritative)
+    }
+
+    /**
+     * Formats the subtitle metadata line on Talk Radio & Podcast show cards while avoiding
+     * an empty `"Host:  •"` prefix when the host is unconfirmed/blank.
+     */
+    fun formatTalkShowMetaLine(
+        host: String,
+        stationLabel: String,
+        isPodcastShow: Boolean,
+        episodeCount: Int,
+        formattedDuration: String
+    ): String {
+        val epWord = if (episodeCount == 1) "Episode" else "Episodes"
+        val cleanHost = host.trim()
+        val cleanStation = stationLabel.trim()
+        return when {
+            cleanHost.isNotBlank() -> "Host: $cleanHost • $episodeCount $epWord • $formattedDuration"
+            !isPodcastShow && cleanStation.isNotBlank() -> "$cleanStation • $episodeCount $epWord • $formattedDuration"
+            else -> "$episodeCount $epWord • $formattedDuration"
+        }
+    }
+
+    /**
+     * Formats optional episode guest credits for episode rows, preserving legacy rows that
+     * already include `"Host:"` / `"Guest:"` / `"Guests:"` labels and prefixing raw guest
+     * credits with `"Guests: "`.
+     */
+    fun formatTalkEpisodeGuestsLine(guests: String): String {
+        val clean = guests.trim()
+        if (clean.isEmpty()) return ""
+        val lower = clean.lowercase(Locale.ROOT)
+        return if (lower.startsWith("host:") || lower.startsWith("guest:") || lower.startsWith("guests:")) {
+            clean
+        } else {
+            "Guests: $clean"
+        }
     }
 }

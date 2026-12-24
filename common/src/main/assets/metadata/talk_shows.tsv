@@ -71,3 +71,60 @@ EPISODE|rpf7_beyond_insemination|1|mono_beyond_insemination.awc|Part 1||871|Duan
 EPISODE|rpf7_beyond_insemination|2|mono_zbeyond_insemination_part_2.awc|Part 2||918|Duane dishes out more questionable ranch advice and awkward personal revelations to Blaine County callers.
 SHOW|gen3_rpf7|radio_11_talk_02|rpf7_bless_your_heart|Bless Your Heart|Bobby June|Blaine County Radio|Homespun country cooking and small-town politics served with aggressive Southern hospitality.
 EPISODE|rpf7_bless_your_heart|1|mono_bless_your_heart.awc|Full Episode||1748|Bobby June blends traditional country recipes with sharp-tongued gossip and chaotic interviews with local politicians.
+
+# --- GEN4 (gen4_rpf9) TALK RADIO ENRICHMENT (5 Shows, 15 Episodes) ---
+SHOW|gen4_rpf9|radio_wktt|rpf9_talk_3101|The Richard Bastion Show|Richard Bastion|WKTT|Loud populist call-in and commentary show where veteran patriot shock jock Richard Bastion sounds off on modern culture, politics, and outraged callers.
+EPISODE|rpf9_talk_3101|1|ep_1|Episode 1||1362|Richard Bastion fires up the WKTT airwaves with bombastic commentary, bizarre hot takes, and heated debates with loyal listeners.
+EPISODE|rpf9_talk_3101|2|ep_2|Episode 2||1249|Bastion doubles down on culture-war outrage, questionable investments, and frantic studio rants across another marathon call-in broadcast.
+
+SHOW|gen4_rpf9|radio_wktt|rpf9_talk_3102|Hit The Bricks|Dominic "The Brick" Brizzolato|WKTT|Retired pro defensive tackle "The Brick" brings loud locker-room energy, unfiltered football rants, and stubborn comeback talk to WKTT.
+EPISODE|rpf9_talk_3102|1|ep_1|Episode 1||593|Dominic "The Brick" Brizzolato blasts modern football culture, team owners, and rivals between aggressive gridiron hot takes.
+EPISODE|rpf9_talk_3102|2|ep_2|Episode 2||1095|The disgraced sack-record legend doubles down on locker-room war stories, fiery sports arguments, and loud-mouthed commentary.
+
+SHOW|gen4_rpf9|radio_the_wipe|rpf9_talk_3401|ASK DR. NITA|Dr. Nita|The Wipe|Candid call-in advice and counseling program on The Wipe where Dr. Nita fields tangled relationship dilemmas and messy personal dramas.
+EPISODE|rpf9_talk_3401|1|ep_1|Episode 1||801|Dr. Nita opens the phone lines to offer blunt guidance on modern relationships, everyday stress, and awkward personal conflicts.
+EPISODE|rpf9_talk_3401|2|ep_2|Episode 2||721|Another round of unfiltered call-in counseling as listeners seek Dr. Nita's take on bad habits and chaotic home lives.
+EPISODE|rpf9_talk_3401|3|ep_3|Episode 3||635|Callers dial in with escalating personal headaches while Dr. Nita tries to steer the advice line back on track.
+EPISODE|rpf9_talk_3401|4|ep_4|Episode 4||790|Dr. Nita tackles late-night confessions, rocky romances, and unpredictable caller questions on The Wipe.
+
+SHOW|gen4_rpf9|radio_the_wipe|rpf9_talk_3402|SHE GOT ASSETS||The Wipe|High-energy wealth, hustle, and lifestyle talk show on The Wipe unpacking ambition, status culture, and chasing the bag.
+EPISODE|rpf9_talk_3402|1|ep_1|Episode 1||809|Lively studio discussion breaking down big money moves, modern hustle culture, and extravagant lifestyle advice.
+EPISODE|rpf9_talk_3402|2|ep_2|Episode 2||784|Candid talk on wealth, confidence, and bold financial flexes with opinionated callers chiming in on The Wipe.
+EPISODE|rpf9_talk_3402|3|ep_3|Episode 3||789|More unfiltered banter covering entrepreneurship, social climbing, and staying ahead in the city's luxury scene.
+EPISODE|rpf9_talk_3402|4|ep_4|Episode 4||730|Sharp-tongued money talk and outrageous lifestyle takes closing out another busy broadcast on The Wipe.
+
+SHOW|gen4_rpf9|radio_the_wipe|rpf9_talk_3403|EL OTRO LADO||The Wipe|Late-night Spanish-language talk program on The Wipe exploring strange mysteries, local legends, and stories from "the other side."
+EPISODE|rpf9_talk_3403|1|ep_1|Episode 1||942|Eerie listener stories, unexplained phenomena, and late-night mysteries broadcast across the airwaves on The Wipe.
+EPISODE|rpf9_talk_3403|2|ep_2|Episode 2||1147|Deep-night conversations diving into bizarre urban folklore, strange sightings, and unsettling caller accounts.
+EPISODE|rpf9_talk_3403|3|ep_3|Episode 3||1133|Another chilling broadcast unpacking coastal legends, conspiracy theories, and voices from the unknown.
+
+# --- GEN4 (gen4_rpf9) PODCASTS ENRICHMENT (5 Shows, 20 Episodes) ---
+SHOW|gen4_rpf9|audio_podcast_drunk_kings|rpf9_podcast_audio_podcast_drunk_kings|Drunk Kings||Podcast|Late-night Vice City hip-hop and club-culture interview podcast sitting down with buzzing rappers, DJs, and nightlife personalities.
+EPISODE|rpf9_podcast_audio_podcast_drunk_kings|1|tid_10001|Episode #403 - The Real Dimez|The Real Dimez|704|Vice City rap duo The Real Dimez (Roxy & Bae-Luxe) stop by to talk viral tracks, packed club nights, and rising fame.
+EPISODE|rpf9_podcast_audio_podcast_drunk_kings|2|tid_10002|Episode #404 - DWNPLY|DWNPLY|609|Breakout rapper DWNPLY drops in to talk about his rise, flashy lifestyle, Eris sneaker collab, and local rap rivalries.
+EPISODE|rpf9_podcast_audio_podcast_drunk_kings|3|tid_10003|Episode #405 - Wax|Wax|417|Unfiltered late-night studio hangout with Wax trading nightlife stories, music talk, and wild behind-the-scenes moments.
+EPISODE|rpf9_podcast_audio_podcast_drunk_kings|4|tid_10004|Episode #402 - Family||333|Loose, rowdy roundtable episode trading personal anecdotes, jokes, and chaotic takes on loyalty and family.
+EPISODE|rpf9_podcast_audio_podcast_drunk_kings|5|tid_10005|Episode #406 - Stevie J|Stevie J|347|Club VYB resident DJ Stevie J joins the mics to break down dancefloor energy, record crates, and VIP booth stories.
+
+SHOW|gen4_rpf9|audio_podcast_final_act|rpf9_podcast_audio_podcast_final_act|Final Act||Podcast|Raw, off-the-rails confessional storytelling podcast unpacking outrageous showbiz misadventures, wild detours, and rock-bottom tales.
+EPISODE|rpf9_podcast_audio_podcast_final_act|1|tid_12001|I Was In a Titty Bar||798|A candid, chaotic recollection of late-night detours and bizarre encounters inside backwater adult clubs.
+EPISODE|rpf9_podcast_audio_podcast_final_act|2|tid_12002|Juggling with Dog Turds||653|Absurd, cringe-inducing anecdotes about terrible decisions, messy situations, and trying to keep life together.
+EPISODE|rpf9_podcast_audio_podcast_final_act|3|tid_12003|Sucked Into a Girl-Pool||758|Wild party stories and unexpected turns from a night out that spiraled completely off the rails.
+EPISODE|rpf9_podcast_audio_podcast_final_act|4|tid_12004|Meltdown||850|Showbiz war stories and turbulent confessions touching on fame, excess, and trying to stage a personal comeback.
+
+SHOW|gen4_rpf9|audio_podcast_fmm|rpf9_podcast_audio_podcast_fmm|Fuck, Marry, Murder||Podcast|Sensational true-crime and scandal podcast diving into infamous killers, bizarre conspiracies, and notorious headlines.
+EPISODE|rpf9_podcast_audio_podcast_fmm|1|tid_14001|Eddie Low||666|Chilling deep dive into the twisted trail and dark notoriety of infamous Liberty City serial killer Eddie Low.
+EPISODE|rpf9_podcast_audio_podcast_fmm|2|tid_14002|Russo Assassination||735|Unpacking the 1965 Vice Beach assassination of President Joe S. Russo and the wild conspiracy theories surrounding it.
+EPISODE|rpf9_podcast_audio_podcast_fmm|3|tid_14003|Fatal Incursion||640|Revisiting the mysterious disappearance of cult clowncore rap-metal collective Fatal Incursion over the straits.
+EPISODE|rpf9_podcast_audio_podcast_fmm|4|tid_14004|Brenda Strokes||623|True-crime breakdown exploring the bizarre rumors, motives, and sensational headlines surrounding Brenda Strokes.
+EPISODE|rpf9_podcast_audio_podcast_fmm|5|tid_14005|Bohan Beach Killer||642|Examining the grim coastal murders, theories, and eerie folklore behind the Bohan Beach Killer.
+EPISODE|rpf9_podcast_audio_podcast_fmm|6|tid_14006|Crime Couples||631|Looking at notorious outlaw duos, reckless sprees, and why the public stays obsessed with lovers on the run.
+
+SHOW|gen4_rpf9|audio_podcast_the_safe_trap|rpf9_podcast_audio_podcast_the_safe_trap|The Safe Trap|Freddie|Podcast|Survivalist and doomsday-prepper podcast recorded by former rapper Freddie from inside his fortified underground bunker.
+EPISODE|rpf9_podcast_audio_podcast_the_safe_trap|1|tid_13001|Episode #021 - Countdown to Lockdown||528|Freddie sounds the alarm on looming societal collapse, emergency drills, and why nobody is ready for lockdown.
+EPISODE|rpf9_podcast_audio_podcast_the_safe_trap|2|tid_13002|Episode #022 - The Alchemist||864|Deep-bunker survival talk covering off-grid supplies, strange theories, and Freddie's unconventional prep methods.
+EPISODE|rpf9_podcast_audio_podcast_the_safe_trap|3|tid_13003|Episode #023 - Too Late Now||721|Urgent late-stage apocalypse warnings, bunker defense upgrades, and paranoid survivalist rants from underground.
+
+SHOW|gen4_rpf9|audio_podcast_vc_true_stories|rpf9_podcast_audio_podcast_vc_true_stories|Vice City True Stories|Nancy Buchanan|Podcast|Investigative feature podcast hosted by Nancy Buchanan profiling larger-than-life personalities and local history.
+EPISODE|rpf9_podcast_audio_podcast_vc_true_stories|1|tid_11001|Episode #047 - Camila Fuentes|Camila Fuentes|846|A deep profile tracing former Latin pop star and actress Camila Fuentes and her fiery rise into the Senate.
+EPISODE|rpf9_podcast_audio_podcast_vc_true_stories|2|tid_11002|Episode #048 - The Last Frontier||612|Nancy Buchanan explores another gripping chapter of coastal ambition, reinvention, and untamed local lore.

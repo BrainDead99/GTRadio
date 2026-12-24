@@ -1164,7 +1164,6 @@ class TracklistActivity : AppCompatActivity() {
                     val extras = meta.extras
                     val host = extras?.getString(TracklistContract.EXTRA_SHOW_HOST) ?: ""
                     val epCount = extras?.getInt(TracklistContract.EXTRA_EPISODE_COUNT, 0) ?: 0
-                    val epWord = if (epCount == 1) "Episode" else "Episodes"
                     val totalSec = extras?.getInt(TracklistContract.EXTRA_TOTAL_DURATION_SEC, 0) ?: 0
                     val stationLabel = extras?.getString(TracklistContract.EXTRA_STATION_LABEL) ?: ""
                     val seriesTitle = extras?.getString("series_title") ?: currentGroupName ?: ""
@@ -1173,11 +1172,13 @@ class TracklistActivity : AppCompatActivity() {
                     val isPodcastShow = extras?.getBoolean(TracklistContract.EXTRA_IS_PODCAST_EPISODE, false) == true ||
                         item.mediaId.startsWith(TracklistContract.PODCAST_SHOW_PREFIX)
                     holder.binding.rowShowTitle.text = meta.title
-                    holder.binding.rowShowMeta.text = when {
-                        host.isNotBlank() -> "Host: $host • $epCount $epWord • ${formatDurationMs(totalSec * 1000L)}"
-                        !isPodcastShow && stationLabel.isNotBlank() -> "$stationLabel • $epCount $epWord • ${formatDurationMs(totalSec * 1000L)}"
-                        else -> "$epCount $epWord • ${formatDurationMs(totalSec * 1000L)}"
-                    }
+                    holder.binding.rowShowMeta.text = TracklistContract.formatTalkShowMetaLine(
+                        host = host,
+                        stationLabel = stationLabel,
+                        isPodcastShow = isPodcastShow,
+                        episodeCount = epCount,
+                        formattedDuration = formatDurationMs(totalSec * 1000L)
+                    )
                     holder.binding.rowShowDescription.text = showDesc
                     holder.binding.rowShowDescription.visibility = if (showDesc.isBlank()) View.GONE else View.VISIBLE
 
@@ -1251,8 +1252,9 @@ class TracklistActivity : AppCompatActivity() {
 
                     holder.binding.rowEpisodeTitle.text = meta.title
                     holder.binding.rowEpisodeDuration.text = formatDurationMs(durSec * 1000L)
-                    if (guests.isNotBlank()) {
-                        holder.binding.rowEpisodeGuests.text = guests
+                    val formattedGuests = TracklistContract.formatTalkEpisodeGuestsLine(guests)
+                    if (formattedGuests.isNotBlank()) {
+                        holder.binding.rowEpisodeGuests.text = formattedGuests
                         holder.binding.rowEpisodeGuests.visibility = View.VISIBLE
                     } else {
                         holder.binding.rowEpisodeGuests.visibility = View.GONE
