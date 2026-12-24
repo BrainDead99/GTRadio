@@ -714,8 +714,9 @@ class Rpf9ParserUnitTest {
         val seenBc1 = HashSet<Int>(totalBlocks * 2)
         for (dst in 0 until totalBlocks) {
             val bb = ByteBuffer.wrap(linBc1!!, dst * 8, 8).order(ByteOrder.LITTLE_ENDIAN)
-            val id = bb.getInt(0)
-            assertEquals(id xor 0x5A5A, bb.getInt(4))
+            val id = bb.int
+            val tag = bb.int
+            assertEquals(id xor 0x5A5A, tag)
             assertTrue("BC1 block $id out of bounds", id in 0 until totalBlocks)
             assertTrue("Duplicate BC1 block $id", seenBc1.add(id))
         }
@@ -738,8 +739,9 @@ class Rpf9ParserUnitTest {
         val seenBc7 = HashSet<Int>(totalBlocks * 2)
         for (dst in 0 until totalBlocks) {
             val bb = ByteBuffer.wrap(linBc7!!, dst * 16, 16).order(ByteOrder.LITTLE_ENDIAN)
-            val id = bb.getInt(0)
-            assertEquals(id xor 0x3C3C, bb.getInt(4))
+            val id = bb.int
+            val tag = bb.int
+            assertEquals(id xor 0x3C3C, tag)
             assertTrue("BC7 block $id out of bounds", id in 0 until totalBlocks)
             assertTrue("Duplicate BC7 block $id", seenBc7.add(id))
         }
