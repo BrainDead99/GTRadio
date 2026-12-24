@@ -40,6 +40,9 @@ jobs:
           echo "Release keystore secrets not configured or incomplete; proceeding with unsigned release build."
         fi
 
+    - name: Run Unit Tests
+      run: ./gradlew :common:testDebugUnitTest
+
     - name: Build Debug and Release APKs
       run: ./gradlew :app:assembleDebug :automotive:assembleDebug :app:assembleRelease
 

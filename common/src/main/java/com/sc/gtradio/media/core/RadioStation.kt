@@ -9,6 +9,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.net.Uri
 import android.os.Bundle
+import android.os.Looper
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import com.sc.gtradio.media.artwork.AlbumArtDownloader
@@ -136,8 +137,22 @@ fun buildStationMediaMetadata(
 
     if (isSong && cleanArtist.isNotBlank() && title.isNotBlank()) {
         val ctx = AlbumArtDownloader.appContext
-        val hint = ctx?.let { AlbumHintRepository.findHint(it, cleanArtist, title) }
-        val cachedAlbum = ctx?.let { AlbumArtDownloader.getCachedAlbumName(it, cleanArtist, title) }
+        val onMain = try {
+            val my = Looper.myLooper()
+            my != null && my == Looper.getMainLooper()
+        } catch (_: Throwable) {
+            false
+        }
+        val hint = if (onMain) {
+            AlbumHintRepository.findHintIfLoaded(cleanArtist, title)
+        } else {
+            ctx?.let { AlbumHintRepository.findHint(it, cleanArtist, title) }
+        }
+        val cachedAlbum = if (onMain) {
+            AlbumArtDownloader.getMemoryCachedAlbumName(cleanArtist, title)
+        } else {
+            ctx?.let { AlbumArtDownloader.getCachedAlbumName(it, cleanArtist, title) }
+        }
         resolvedAlbum = albumArtist.takeIf {
             it.isNotBlank() &&
                 !it.equals(groupTitle, ignoreCase = true) &&

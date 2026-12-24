@@ -93,6 +93,7 @@ open class GTRadioMusicService : MediaLibraryService() {
     private var cachedUri: String? = null
     @Volatile private var cacheHydrated = false
     private val tracklistRequestGen = AtomicLong(0)
+    @Volatile private var lastPublishedTracklistMetaKey: String? = null
     private val playbackPrefs by lazy {
         applicationContext.getSharedPreferences("playback_state_prefs", Context.MODE_PRIVATE)
     }
@@ -165,8 +166,8 @@ open class GTRadioMusicService : MediaLibraryService() {
                     } else {
                         val currentTrack = activeTracklistTracks.getOrNull(activeTracklistIndex)
                         if (currentTrack != null) {
-                            val art = AlbumArtDownloader.getCachedAlbumArt(applicationContext, currentTrack.artist, currentTrack.title)
-                            publishTracklistMetadata(currentTrack, activeTracklistIndex, art, totalDur)
+                            val art = AlbumArtDownloader.getMemoryCachedAlbumArt(currentTrack.artist, currentTrack.title)
+                            publishTracklistMetadataIfChanged(currentTrack, activeTracklistIndex, art, totalDur)
                         }
                     }
                     mediaLibrarySession.setSessionExtras(buildSessionExtras())
@@ -924,8 +925,9 @@ open class GTRadioMusicService : MediaLibraryService() {
                 ?: (fullStationList.firstOrNull()?.mediaId?.let { getStationGroupContainingMedia(it) })
                 ?: return
             val firstStation = group.stationList.firstOrNull() ?: return
-            val st = getRadioStation(group, firstStation.mediaId) ?: return
-            startStationWithTuningNoise(group, st, 0, trigger = "play")
+            withStationReadyOnMain(group, firstStation.mediaId) { st ->
+                startStationWithTuningNoise(group, st, 0, trigger = "play")
+            }
             return
         }
 
@@ -951,12 +953,26 @@ open class GTRadioMusicService : MediaLibraryService() {
             val trackId = payload.substringAfter("::")
 
             val group = getStationGroupContainingMedia(stationId)
+            if (group != null && group.isRpf9Group && group.rpf9SeriesIndex == null && !stationCache.containsKey(stationId)) {
+                val reqGen = tracklistRequestGen.incrementAndGet()
+                serviceScope.launch(Dispatchers.IO) {
+                    group.prewarmGen3Archives(applicationContext)
+                    val loadedStation = getRadioStation(group, stationId)
+                    if (loadedStation != null) {
+                        withContext(Dispatchers.Main.immediate) {
+                            if (tracklistRequestGen.get() == reqGen) {
+                                playMediaId(mediaId, extras)
+                            }
+                        }
+                    }
+                }
+                return
+            }
             val station = group?.let { getRadioStation(it, stationId) } as? TracklistCapableStation
             val tracks = station?.getCleanTracks() ?: emptyList()
             val targetTrack = tracks.find { it.id.equals(trackId, ignoreCase = true) } ?: tracks.firstOrNull()
             if (targetTrack != null) {
                 val cachedArt = AlbumArtDownloader.getMemoryCachedAlbumArt(targetTrack.artist, targetTrack.title)
-                    ?: AlbumArtDownloader.getCachedAlbumArt(applicationContext, targetTrack.artist, targetTrack.title)
                 val previewMeta = buildStationMediaMetadata(
                     mediaId = mediaId,
                     title = targetTrack.title,
@@ -1118,9 +1134,10 @@ open class GTRadioMusicService : MediaLibraryService() {
         }
 
         val group = getStationGroupContainingMedia(mediaId) ?: return
-        val st = getRadioStation(group, mediaId) ?: return
-        val stationIndex = group.getStationIndex(st.mediaId)
-        startStationWithTuningNoise(group, st, stationIndex, trigger = "in_app")
+        withStationReadyOnMain(group, mediaId) { st ->
+            val stationIndex = group.getStationIndex(st.mediaId)
+            startStationWithTuningNoise(group, st, stationIndex, trigger = "in_app")
+        }
     }
 
     private fun handlePause() {
@@ -1259,8 +1276,9 @@ open class GTRadioMusicService : MediaLibraryService() {
             }
         }
 
-        val nextSt = getRadioStation(group, nextItem.mediaId) ?: return
-        startStationWithTuningNoise(group, nextSt, nextStationIndex, trigger = "skip_next")
+        withStationReadyOnMain(group, nextItem.mediaId) { nextSt ->
+            startStationWithTuningNoise(group, nextSt, nextStationIndex, trigger = "skip_next")
+        }
     }
 
     private fun handleSkipPrevious() {
@@ -1354,8 +1372,9 @@ open class GTRadioMusicService : MediaLibraryService() {
             }
         }
 
-        val prevSt = getRadioStation(group, prevItem.mediaId) ?: return
-        startStationWithTuningNoise(group, prevSt, prevStationIndex, trigger = "skip_prev")
+        withStationReadyOnMain(group, prevItem.mediaId) { prevSt ->
+            startStationWithTuningNoise(group, prevSt, prevStationIndex, trigger = "skip_prev")
+        }
     }
 
     private fun startStationWithTuningNoise(
@@ -1588,9 +1607,9 @@ open class GTRadioMusicService : MediaLibraryService() {
         radioPlayer.isTracklistMode = true
 
         radioPlayer.setTransitionLoading(true)
+        lastPublishedTracklistMetaKey = null
 
         val cachedArt = AlbumArtDownloader.getMemoryCachedAlbumArt(track.artist, track.title)
-            ?: AlbumArtDownloader.getCachedAlbumArt(applicationContext, track.artist, track.title)
         publishTracklistMetadata(track, index, cachedArt, 0L)
 
         radioPlayer.stopInternal()
@@ -1608,6 +1627,21 @@ open class GTRadioMusicService : MediaLibraryService() {
         val expectedTrackId = track.id
         if (cachedArt == null) {
             serviceScope.launch(Dispatchers.IO) {
+                val diskArt = AlbumArtDownloader.getCachedAlbumArt(applicationContext, track.artist, track.title)
+                AlbumArtDownloader.getCachedAlbumName(applicationContext, track.artist, track.title)
+                if (diskArt != null) {
+                    withContext(Dispatchers.Main.immediate) {
+                        if (playbackMode == PlaybackMode.TRACKLIST &&
+                            tracklistRequestGen.get() == reqGen &&
+                            activeTracklistIndex == expectedIndex &&
+                            activeTracklistTracks.getOrNull(expectedIndex)?.id == expectedTrackId
+                        ) {
+                            val dur = radioPlayer.getDurationMs()
+                            publishTracklistMetadata(track, expectedIndex, diskArt, dur)
+                        }
+                    }
+                    return@launch
+                }
                 val ok = AlbumArtDownloader.fetchEraAccurateArtSync(
                     context = applicationContext,
                     artist = track.artist,
@@ -1651,12 +1685,27 @@ open class GTRadioMusicService : MediaLibraryService() {
         persistPlaybackState()
     }
 
+    private fun publishTracklistMetadataIfChanged(
+        track: TracklistTrack,
+        index: Int,
+        art: Bitmap?,
+        durationMs: Long
+    ): Boolean {
+        val metaKey = "${activeTracklistStationId ?: ""}|${track.id}|$durationMs|${art != null}"
+        if (lastPublishedTracklistMetaKey == metaKey) {
+            return false
+        }
+        publishTracklistMetadata(track, index, art, durationMs)
+        return true
+    }
+
     private fun publishTracklistMetadata(
         track: TracklistTrack,
         index: Int,
         art: Bitmap?,
         durationMs: Long
     ) {
+        lastPublishedTracklistMetaKey = "${activeTracklistStationId ?: ""}|${track.id}|$durationMs|${art != null}"
         val songMediaId = TracklistContract.SONG_PREFIX + (activeTracklistStationId ?: "") + "::" + track.id
         val meta = buildStationMediaMetadata(
             mediaId = songMediaId,
@@ -2230,6 +2279,28 @@ open class GTRadioMusicService : MediaLibraryService() {
         return items
     }
 
+    private fun withStationReadyOnMain(
+        group: StationGroup,
+        mediaId: String,
+        onReady: (RadioStation) -> Unit
+    ) {
+        if (!group.isRpf9Group || group.rpf9SeriesIndex != null || stationCache.containsKey(mediaId)) {
+            val st = getRadioStation(group, mediaId) ?: return
+            onReady(st)
+            return
+        }
+        val expectedToken = ++stationSwitchToken
+        serviceScope.launch(Dispatchers.IO) {
+            group.prewarmGen3Archives(applicationContext)
+            val st = getRadioStation(group, mediaId) ?: return@launch
+            withContext(Dispatchers.Main.immediate) {
+                if (stationSwitchToken == expectedToken) {
+                    onReady(st)
+                }
+            }
+        }
+    }
+
     private fun getRadioStation(group: StationGroup, mediaId: String): RadioStation? {
         if (mediaId.isBlank()) return null
 
@@ -2418,10 +2489,14 @@ open class GTRadioMusicService : MediaLibraryService() {
                 val currentTrack = activeTracklistTracks.getOrNull(activeTracklistIndex)
                 if (currentTrack != null) {
                     val dur = radioPlayer.getDurationMs()
-                    val art = AlbumArtDownloader.getCachedAlbumArt(applicationContext, currentTrack.artist, currentTrack.title)
-                    publishTracklistMetadata(currentTrack, activeTracklistIndex, art, dur)
+                    val art = AlbumArtDownloader.getMemoryCachedAlbumArt(currentTrack.artist, currentTrack.title)
+                    val changed = publishTracklistMetadataIfChanged(currentTrack, activeTracklistIndex, art, dur)
+                    if (changed) {
+                        mediaLibrarySession.setSessionExtras(buildSessionExtras())
+                    }
+                } else {
+                    mediaLibrarySession.setSessionExtras(buildSessionExtras())
                 }
-                mediaLibrarySession.setSessionExtras(buildSessionExtras())
             }
         }
 

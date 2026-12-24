@@ -42,7 +42,54 @@ data class Rpf9ClipEntry(
     val djWindow: DjMarkerWindow
 ) {
     val primaryTrackId: Int
-        get() = trackMarkers.firstOrNull { it.trackId > 1 }?.trackId ?: -1
+        get() = trackMarkers.firstOrNull { it.trackId > 1 && it.trackId != SENTINEL_EMPTY_TRACKID }?.trackId ?: -1
+
+    fun hasMultipleDistinctTracks(): Boolean {
+        var first = -1
+        for (m in trackMarkers) {
+            val tid = m.trackId
+            if (tid <= 1 || tid == SENTINEL_EMPTY_TRACKID) continue
+            if (first == -1) {
+                first = tid
+            } else if (tid != first) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Resolves the active `0xBD` `trackid` for a clip at [positionMs].
+     * - For continuous mixes / multi-track streams, selects the latest marker at or before
+     *   `positionMs + 250 ms` (with a 5-second look-ahead at stream start if the first marker
+     *   is slightly offset from `0 ms`).
+     * - For single-song clips, returns [primaryTrackId] immediately regardless of intro/outro markers.
+     */
+    fun resolveActiveTrackId(positionMs: Long, isContinuousMix: Boolean): Int {
+        if (!isContinuousMix && !hasMultipleDistinctTracks()) {
+            return primaryTrackId
+        }
+        if (trackMarkers.isEmpty()) return -1
+        var activeTid = -1
+        for (m in trackMarkers) {
+            if (m.timeMs <= positionMs + 250L) {
+                activeTid = m.trackId
+            } else {
+                break
+            }
+        }
+        if (activeTid == -1) {
+            val first = trackMarkers[0]
+            if (first.timeMs <= positionMs + 5_000L && first.trackId > 1 && first.trackId != SENTINEL_EMPTY_TRACKID) {
+                return first.trackId
+            }
+        }
+        return activeTid
+    }
+
+    companion object {
+        const val SENTINEL_EMPTY_TRACKID = 6666
+    }
 }
 
 data class Rpf9TrackListEntry(

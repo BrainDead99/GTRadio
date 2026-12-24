@@ -1,8 +1,14 @@
 package com.sc.gtradio.media.rpf9
 
 import androidx.media3.common.util.UnstableApi
+import com.sc.gtradio.common.DynamicThemeManager
+import com.sc.gtradio.media.SeriesEra
+import com.sc.gtradio.media.core.StationInfoRepository
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
@@ -84,5 +90,93 @@ class Rpf9ParserUnitTest {
             assertTrue("Expected non-repeat on 4-item pool", cur != prev)
             prev = cur
         }
+    }
+
+    @Test
+    fun resolveActiveTrackIdHandlesSingleSongsAndContinuousMixes() {
+        val singleClip = Rpf9ClipEntry(
+            soundHash = 1,
+            containerHash29 = 2,
+            adatOffset = 0x1000L,
+            adatSize = 0x2000,
+            durationMs = 210_000L,
+            channels = 2,
+            sampleRate = 48_000,
+            stemCount = 1,
+            asciiHint = "TEST_SONG",
+            artistHint = "TEST_ARTIST",
+            trackMarkers = listOf(
+                Rpf9AdatParser.TrackIdMarker(trackId = 6666, frameOffset = 0L, timeMs = 0L),
+                Rpf9AdatParser.TrackIdMarker(trackId = 1302, frameOffset = 120_000L, timeMs = 2_500L),
+                Rpf9AdatParser.TrackIdMarker(trackId = 6666, frameOffset = 8_640_000L, timeMs = 180_000L)
+            ),
+            djWindow = DjMarkerWindow()
+        )
+        assertEquals(1302, singleClip.primaryTrackId)
+        assertFalse(singleClip.hasMultipleDistinctTracks())
+        assertEquals(1302, singleClip.resolveActiveTrackId(0L, isContinuousMix = false))
+
+        val mixClip = singleClip.copy(
+            durationMs = 3_600_000L,
+            trackMarkers = listOf(
+                Rpf9AdatParser.TrackIdMarker(trackId = 1302, frameOffset = 48_000L, timeMs = 1_000L),
+                Rpf9AdatParser.TrackIdMarker(trackId = 6666, frameOffset = 8_640_000L, timeMs = 180_000L),
+                Rpf9AdatParser.TrackIdMarker(trackId = 1305, frameOffset = 9_360_000L, timeMs = 195_000L)
+            )
+        )
+        assertTrue(mixClip.hasMultipleDistinctTracks())
+        assertEquals(1302, mixClip.resolveActiveTrackId(0L, isContinuousMix = true))
+        assertEquals(1302, mixClip.resolveActiveTrackId(60_000L, isContinuousMix = true))
+        assertEquals(6666, mixClip.resolveActiveTrackId(185_000L, isContinuousMix = true))
+        assertEquals(1305, mixClip.resolveActiveTrackId(200_000L, isContinuousMix = true))
+    }
+
+    @Test
+    fun stationInfoStrictRpf9ScopingBlocksUnscopedFallback() {
+        StationInfoRepository.loadLinesForTest(
+            sequenceOf(
+                "station_key\tgenre\tdj_host\talt_schedule",
+                "flash_fm\t80s POP\tLegacy Host\t",
+                "emotion_98_3\tPOWER BALLADS\tLegacy Ballad Host\t",
+                "worldwide_fm\tECLECTIC\tLegacy Eclectic Host\t",
+                "gen4_rpf9:neon_pulse\tSYNTHWAVE\tGen4 Host\t"
+            )
+        )
+
+        // gen4-rpf9 must never fall back to unscoped legacy rows
+        assertNull(StationInfoRepository.lookupLoaded("Flash FM", era = SeriesEra.GEN4_RPF9))
+        assertNull(StationInfoRepository.lookupLoaded("Emotion 98.3", era = SeriesEra.GEN4_RPF9))
+        assertNull(
+            StationInfoRepository.lookupLoaded(
+                rawName = "Worldwide FM",
+                era = null,
+                stationMediaId = "rpf9_deadbeef_12345678"
+            )
+        )
+
+        // Explicit gen4_rpf9: rows still match
+        val scoped = StationInfoRepository.lookupLoaded("Neon Pulse", era = SeriesEra.GEN4_RPF9)
+        assertNotNull(scoped)
+        assertEquals("SYNTHWAVE", scoped?.genre)
+        assertEquals("Gen4 Host", scoped?.djHost)
+
+        // Legacy unscoped series keep existing lookup behavior
+        val legacy = StationInfoRepository.lookupLoaded("Flash FM", era = null)
+        assertNotNull(legacy)
+        assertEquals("Legacy Host", legacy?.djHost)
+    }
+
+    @Test
+    fun dynamicThemeSiblingIconFamilyLockedStrictlyToRpf3() {
+        val baseRpf3 = DynamicThemeManager.resolveSiblingIconFamily("Radio Series IV")
+        val episodesRpf3 = DynamicThemeManager.resolveSiblingIconFamily("Radio Series Episodes")
+        assertNotNull(baseRpf3)
+        assertEquals(baseRpf3, episodesRpf3)
+
+        assertNull(DynamicThemeManager.resolveSiblingIconFamily("RPF9 Radio"))
+        assertNull(DynamicThemeManager.resolveSiblingIconFamily("Gen4 Audio"))
+        assertNull(DynamicThemeManager.resolveSiblingIconFamily("Radio Series VI"))
+        assertNull(DynamicThemeManager.resolveSiblingIconFamily("Radio Series III"))
+        assertNull(DynamicThemeManager.resolveSiblingIconFamily("Radio Series V"))
     }
 }

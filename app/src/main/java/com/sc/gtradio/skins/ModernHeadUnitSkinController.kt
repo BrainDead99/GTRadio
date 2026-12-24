@@ -882,7 +882,8 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
                 currentTrackTitle = lastTrackTitle,
                 currentTrackArtist = lastTrackArtist,
                 timeBucket = clock.bucket,
-                isTalkStation = lastTelemetry.isTalkStation
+                isTalkStation = lastTelemetry.isTalkStation,
+                stationMediaId = lastTelemetry.activeStationId ?: lastActiveStationId
             )
         } else {
             null

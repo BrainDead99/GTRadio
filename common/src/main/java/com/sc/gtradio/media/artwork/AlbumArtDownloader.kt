@@ -36,6 +36,7 @@ object AlbumArtDownloader {
     var appContext: Context? = null
 
     private val albumNameCache = ConcurrentHashMap<String, String>()
+    private val albumNameMissingOnDisk = ConcurrentHashMap.newKeySet<String>()
     private val negativeArtCache = ConcurrentHashMap.newKeySet<String>()
     private val memoryArtCache = object : LruCache<String, Bitmap>(64) {
         override fun sizeOf(key: String, value: Bitmap): Int = 1
@@ -70,22 +71,11 @@ object AlbumArtDownloader {
         "\\b(remaster|deluxe|expanded|anniversary|reissue|bonus track|edition)\\b",
         RegexOption.IGNORE_CASE
     )
-    private val CACHE_KEY_REGEX = Regex("[^\\p{L}\\p{N}_]+")
-    private val DIACRITICS_REGEX = Regex("\\p{M}+")
-    private val PAREN_REMIX_REGEX = Regex("\\s*\\([^)]*(?:remix|radio edit|clean|explicit|version|mix)[^)]*\\)", RegexOption.IGNORE_CASE)
-    private val BRACKET_REMIX_REGEX = Regex("\\[[^]]*(?:remix|radio edit|clean|explicit|version|mix)[^]]*\\]", RegexOption.IGNORE_CASE)
-    private val FEAT_TAIL_REGEX = Regex("\\b(featuring|feat\\.?|ft\\.?)\\b.*", RegexOption.IGNORE_CASE)
-    private val EDIT_WORDS_REGEX = Regex("\\b(radio edit|clean|explicit)\\b", RegexOption.IGNORE_CASE)
-    private val AND_REGEX = Regex("\\b(and|&)\\b", RegexOption.IGNORE_CASE)
-    private val NON_ALPHANUMERIC_SPACE_REGEX = Regex("[^\\p{L}\\p{N}\\s]")
-    private val WHITESPACE_REGEX = Regex("\\s+")
-    private val ARTIST_SPLIT_REGEX = Regex("\\b(featuring|feat\\.?|ft\\.?|with|meets|vs\\.?|and)\\b|[&/,+,;]", RegexOption.IGNORE_CASE)
     private val PAREN_EDITION_REGEX = Regex("\\s*\\([^)]*(?:Remaster|Deluxe|Expanded|Edition|Anniversary|Reissue|Bonus Track)[^)]*\\)", RegexOption.IGNORE_CASE)
     private val BRACKET_EDITION_REGEX = Regex("\\s*\\[[^]]*(?:Remaster|Deluxe|Expanded|Edition|Anniversary|Reissue|Bonus Track)[^]]*\\]", RegexOption.IGNORE_CASE)
     private val DASH_DELUXE_REGEX = Regex("\\s*-\\s*(?:Deluxe Edition|Deluxe Version|Remastered|Remaster)\\s*$", RegexOption.IGNORE_CASE)
     private val DASH_SINGLE_EP_REGEX = Regex("\\s*-\\s*(?:Single|EP)\\s*$", RegexOption.IGNORE_CASE)
     private val PARENS_ANY_REGEX = Regex("\\(.*?\\)")
-    private val ALT_CACHE_KEY_REGEX = Regex("[^\\p{L}\\p{N}_]")
     private val SPAM_ARTIST_WORDS = setOf(
         "relaxing", "healing", "lullaby", "karaoke", "tribute", "soundtrack", "ambient"
     )
@@ -119,7 +109,21 @@ object AlbumArtDownloader {
     }
 
     fun cacheKey(artist: String, songTitle: String): String {
-        return CACHE_KEY_REGEX.replace("${artist.lowercase(Locale.ROOT)}_${songTitle.lowercase(Locale.ROOT)}", "")
+        val sb = StringBuilder(artist.length + songTitle.length + 1)
+        appendCacheKeyPart(sb, artist)
+        sb.append('_')
+        appendCacheKeyPart(sb, songTitle)
+        return sb.toString()
+    }
+
+    private fun appendCacheKeyPart(sb: StringBuilder, text: String) {
+        for (i in 0 until text.length) {
+            val c = text[i]
+            val lower = if (c in 'A'..'Z') (c.code + 32).toChar() else if (c.code >= 128) c.lowercaseChar() else c
+            if (lower == '_' || Character.isLetterOrDigit(lower)) {
+                sb.append(lower)
+            }
+        }
     }
 
     private fun negativeCacheKey(artist: String, songTitle: String, preferredYear: Int, maxYear: Int): String {
@@ -136,51 +140,242 @@ object AlbumArtDownloader {
         return false
     }
 
-    private fun stripDiacritics(str: String): String {
+    internal fun stripDiacriticsAndLower(str: String): String {
+        val len = str.length
+        if (len == 0) return ""
+        var allAscii = true
+        for (i in 0 until len) {
+            if (str[i].code >= 128) {
+                allAscii = false
+                break
+            }
+        }
+        if (allAscii) {
+            val sb = StringBuilder(len)
+            for (i in 0 until len) {
+                val c = str[i]
+                sb.append(if (c in 'A'..'Z') (c.code + 32).toChar() else c)
+            }
+            return sb.toString()
+        }
         val nfd = Normalizer.normalize(str, Normalizer.Form.NFD)
-        return DIACRITICS_REGEX.replace(nfd, "")
+        val sb = StringBuilder(nfd.length)
+        for (i in 0 until nfd.length) {
+            val c = nfd[i]
+            val t = Character.getType(c)
+            if (t != Character.NON_SPACING_MARK.toInt() &&
+                t != Character.COMBINING_SPACING_MARK.toInt() &&
+                t != Character.ENCLOSING_MARK.toInt()
+            ) {
+                sb.append(if (c in 'A'..'Z') (c.code + 32).toChar() else c.lowercaseChar())
+            }
+        }
+        return sb.toString()
     }
 
-    fun normalizeText(input: String): String {
-        var s = stripDiacritics(input).lowercase(Locale.ROOT)
-        s = PAREN_REMIX_REGEX.replace(s, " ")
-        s = BRACKET_REMIX_REGEX.replace(s, " ")
-        s = FEAT_TAIL_REGEX.replace(s, " ")
-        s = EDIT_WORDS_REGEX.replace(s, " ")
-        s = AND_REGEX.replace(s, " ")
-        s = NON_ALPHANUMERIC_SPACE_REGEX.replace(s, " ")
-        s = s.trim()
-        if (s.startsWith("the ")) {
-            s = s.substring(4).trim()
+    private fun containsRemixKeyword(s: String, start: Int, end: Int): Boolean {
+        val len = end - start
+        if (len < 3) return false
+        for (i in start until end) {
+            when (s[i]) {
+                'r' -> {
+                    if (i + 5 <= end && s.regionMatches(i, "remix", 0, 5)) return true
+                    if (i + 10 <= end && s.regionMatches(i, "radio edit", 0, 10)) return true
+                }
+                'c' -> if (i + 5 <= end && s.regionMatches(i, "clean", 0, 5)) return true
+                'e' -> if (i + 8 <= end && s.regionMatches(i, "explicit", 0, 8)) return true
+                'v' -> if (i + 7 <= end && s.regionMatches(i, "version", 0, 7)) return true
+                'm' -> if (i + 3 <= end && s.regionMatches(i, "mix", 0, 3)) return true
+            }
         }
-        return WHITESPACE_REGEX.replace(s, " ").trim()
+        return false
+    }
+
+    private fun stripRemixGroups(s: String): String {
+        if (s.indexOf('(') < 0 && s.indexOf('[') < 0) return s
+        val len = s.length
+        val sb = StringBuilder(len)
+        var i = 0
+        while (i < len) {
+            val c = s[i]
+            if (c == '(' || c == '[') {
+                val closeChar = if (c == '(') ')' else ']'
+                val closeIdx = s.indexOf(closeChar, i + 1)
+                if (closeIdx > i && containsRemixKeyword(s, i + 1, closeIdx)) {
+                    sb.append(' ')
+                    i = closeIdx + 1
+                    continue
+                }
+            }
+            sb.append(c)
+            i++
+        }
+        return sb.toString()
+    }
+
+    private fun isWordChar(c: Char): Boolean = c == '_' || Character.isLetterOrDigit(c)
+
+    private fun tokenEquals(s: String, start: Int, end: Int, literal: String): Boolean {
+        if (end - start != literal.length) return false
+        for (k in 0 until literal.length) {
+            if (s[start + k] != literal[k]) return false
+        }
+        return true
+    }
+
+    /**
+     * Zero-Regex single-pass normalizer producing output equivalent to the legacy multi-Regex
+     * pipeline with zero Pattern/Matcher allocations.
+     */
+    fun normalizeText(input: String): String {
+        if (input.isEmpty()) return ""
+        val lowered = stripDiacriticsAndLower(input)
+        val s = stripRemixGroups(lowered)
+        val len = s.length
+        val sb = StringBuilder(len)
+
+        var i = 0
+        while (i < len) {
+            val c = s[i]
+            if (!Character.isLetterOrDigit(c)) {
+                i++
+                continue
+            }
+            val start = i
+            while (i < len && Character.isLetterOrDigit(s[i])) {
+                i++
+            }
+            val end = i
+            val prevIsWord = start > 0 && isWordChar(s[start - 1])
+            val nextIsWord = end < len && isWordChar(s[end])
+
+            if (!prevIsWord && !nextIsWord) {
+                if (tokenEquals(s, start, end, "featuring") ||
+                    tokenEquals(s, start, end, "feat") ||
+                    tokenEquals(s, start, end, "ft")
+                ) {
+                    break
+                }
+                if (tokenEquals(s, start, end, "clean") ||
+                    tokenEquals(s, start, end, "explicit") ||
+                    tokenEquals(s, start, end, "and")
+                ) {
+                    continue
+                }
+                if (tokenEquals(s, start, end, "radio") &&
+                    end + 5 <= len &&
+                    s[end] == ' ' &&
+                    tokenEquals(s, end + 1, end + 5, "edit") &&
+                    (end + 5 == len || !isWordChar(s[end + 5]))
+                ) {
+                    i = end + 5
+                    continue
+                }
+            }
+
+            if (sb.isNotEmpty()) sb.append(' ')
+            sb.append(s, start, end)
+        }
+
+        if (sb.length > 4 && sb[0] == 't' && sb[1] == 'h' && sb[2] == 'e' && sb[3] == ' ') {
+            return sb.substring(4)
+        }
+        return sb.toString()
     }
 
     fun extractPrimaryArtist(artist: String): String {
-        val a = stripDiacritics(artist).lowercase(Locale.ROOT)
-        val parts = ARTIST_SPLIT_REGEX.split(a)
-        val first = if (parts.isNotEmpty()) parts[0] else a
-        var res = NON_ALPHANUMERIC_SPACE_REGEX.replace(first, " ").trim()
-        if (res.startsWith("the ")) {
-            res = res.substring(4).trim()
+        if (artist.isEmpty()) return ""
+        val a = stripDiacriticsAndLower(artist)
+        val len = a.length
+        val sb = StringBuilder(len)
+
+        var i = 0
+        while (i < len) {
+            val c = a[i]
+            if (c == '&' || c == '/' || c == ',' || c == '+' || c == ';') {
+                break
+            }
+            if (!Character.isLetterOrDigit(c)) {
+                i++
+                continue
+            }
+            val start = i
+            while (i < len && Character.isLetterOrDigit(a[i])) {
+                i++
+            }
+            val end = i
+            val prevIsWord = start > 0 && isWordChar(a[start - 1])
+            val nextIsWord = end < len && isWordChar(a[end])
+
+            if (!prevIsWord && !nextIsWord) {
+                if (tokenEquals(a, start, end, "featuring") ||
+                    tokenEquals(a, start, end, "feat") ||
+                    tokenEquals(a, start, end, "ft") ||
+                    tokenEquals(a, start, end, "with") ||
+                    tokenEquals(a, start, end, "meets") ||
+                    tokenEquals(a, start, end, "vs") ||
+                    tokenEquals(a, start, end, "and")
+                ) {
+                    break
+                }
+            }
+
+            if (sb.isNotEmpty()) sb.append(' ')
+            sb.append(a, start, end)
         }
-        return WHITESPACE_REGEX.replace(res, " ").trim()
+
+        if (sb.length > 4 && sb[0] == 't' && sb[1] == 'h' && sb[2] == 'e' && sb[3] == ' ') {
+            return sb.substring(4)
+        }
+        return sb.toString()
+    }
+
+    internal fun stripSpaces(s: String): String {
+        if (s.indexOf(' ') < 0) return s
+        val sb = StringBuilder(s.length)
+        for (i in 0 until s.length) {
+            val c = s[i]
+            if (c != ' ') sb.append(c)
+        }
+        return sb.toString()
     }
 
     fun isArtistMatch(targetArtist: String, candidateArtist: String): Pair<Boolean, Int> {
         val normTarget = normalizeText(targetArtist)
         val normCand = normalizeText(candidateArtist)
-
-        val alphaTarget = normTarget.replace(" ", "")
-        val alphaCand = normCand.replace(" ", "")
+        val alphaTarget = stripSpaces(normTarget)
+        val alphaCand = stripSpaces(normCand)
         if (alphaTarget.isNotEmpty() && alphaTarget == alphaCand) {
             return Pair(true, 50)
         }
 
         val primTarget = extractPrimaryArtist(targetArtist)
         val primCand = extractPrimaryArtist(candidateArtist)
-        val alphaPrimTarget = primTarget.replace(" ", "")
-        val alphaPrimCand = primCand.replace(" ", "")
+        return isArtistMatchPreNormalized(
+            normTarget = normTarget,
+            alphaTarget = alphaTarget,
+            primTarget = primTarget,
+            alphaPrimTarget = stripSpaces(primTarget),
+            normCand = normCand,
+            alphaCand = alphaCand,
+            primCand = primCand,
+            alphaPrimCand = stripSpaces(primCand)
+        )
+    }
+
+    internal fun isArtistMatchPreNormalized(
+        normTarget: String,
+        alphaTarget: String,
+        primTarget: String,
+        alphaPrimTarget: String,
+        normCand: String,
+        alphaCand: String,
+        primCand: String,
+        alphaPrimCand: String
+    ): Pair<Boolean, Int> {
+        if (alphaTarget.isNotEmpty() && alphaTarget == alphaCand) {
+            return Pair(true, 50)
+        }
 
         if (alphaPrimTarget.isNotEmpty() && alphaPrimTarget == alphaPrimCand) {
             return Pair(true, 50)
@@ -196,19 +391,23 @@ object AlbumArtDownloader {
         }
 
         // Reject candidates whose artistName contains generic spam words unless present in query artist
-        val spamInCand = SPAM_ARTIST_WORDS.any { spam ->
-            normCand.contains(spam) && !normTarget.contains(spam)
-        }
-        if (spamInCand) {
-            return Pair(false, -90)
+        for (spam in SPAM_ARTIST_WORDS) {
+            if (normCand.contains(spam) && !normTarget.contains(spam)) {
+                return Pair(false, -90)
+            }
         }
 
         // Token overlap >= 60% of primary artist tokens matched as whole words
-        val targetTokens = primTarget.split(" ").map { it.trim() }.filter { it.length >= 2 }
-        val candTokens = normCand.split(" ").map { it.trim() }.filter { it.length >= 2 }
+        val targetTokens = primTarget.split(' ').filter { it.length >= 2 }
+        val candTokens = normCand.split(' ').filter { it.length >= 2 }
         if (targetTokens.isNotEmpty() && candTokens.isNotEmpty()) {
-            val candSet = candTokens.toSet()
-            val overlap = targetTokens.count { candSet.contains(it) }
+            val candSet = if (candTokens.size <= 4) null else candTokens.toHashSet()
+            var overlap = 0
+            for (tok in targetTokens) {
+                if (if (candSet != null) candSet.contains(tok) else candTokens.contains(tok)) {
+                    overlap++
+                }
+            }
             val ratio = overlap.toDouble() / targetTokens.size
             val candRatio = overlap.toDouble() / candTokens.size
 
@@ -230,10 +429,20 @@ object AlbumArtDownloader {
     fun isTrackMatch(targetTitle: String, candidateTitle: String): Pair<Boolean, Int> {
         val normTarget = normalizeText(targetTitle)
         val normCand = normalizeText(candidateTitle)
+        return isTrackMatchPreNormalized(
+            normTarget = normTarget,
+            alphaTarget = stripSpaces(normTarget),
+            normCand = normCand,
+            alphaCand = stripSpaces(normCand)
+        )
+    }
 
-        val alphaTarget = normTarget.replace(" ", "")
-        val alphaCand = normCand.replace(" ", "")
-
+    internal fun isTrackMatchPreNormalized(
+        normTarget: String,
+        alphaTarget: String,
+        normCand: String,
+        alphaCand: String
+    ): Pair<Boolean, Int> {
         if (alphaTarget.isNotEmpty() && alphaTarget == alphaCand) {
             return Pair(true, 30)
         }
@@ -246,8 +455,8 @@ object AlbumArtDownloader {
             return Pair(true, 25)
         }
 
-        val targetWords = normTarget.split(" ").filter { it.length >= 2 && !STOP_WORDS.contains(it) }
-        val candWords = normCand.split(" ").filter { it.length >= 2 && !STOP_WORDS.contains(it) }
+        val targetWords = normTarget.split(' ').filter { it.length >= 2 && !STOP_WORDS.contains(it) }
+        val candWords = normCand.split(' ').filter { it.length >= 2 && !STOP_WORDS.contains(it) }
 
         if (targetWords.isEmpty()) {
             val match = normTarget.isNotEmpty() && (normCand == normTarget || normCand.contains(normTarget))
@@ -255,7 +464,10 @@ object AlbumArtDownloader {
         }
 
         if (candWords.isNotEmpty()) {
-            val overlap = targetWords.count { candWords.contains(it) }
+            var overlap = 0
+            for (w in targetWords) {
+                if (candWords.contains(w)) overlap++
+            }
             val ratio = overlap.toDouble() / targetWords.size
             if (ratio >= 0.5) {
                 val score = if (ratio >= 0.8) 25 else 15
@@ -398,6 +610,7 @@ object AlbumArtDownloader {
                 val cleanAlbum = cleanCollectionName(albumName)
                 txtFile.writeText(cleanAlbum)
                 albumNameCache[key] = cleanAlbum
+                albumNameMissingOnDisk.remove(key)
             }
             synchronized(memoryArtCache) {
                 memoryArtCache.put(key, finalBmp)
@@ -414,8 +627,26 @@ object AlbumArtDownloader {
     }
 
     private fun altCacheKey(artist: String, songTitle: String): String {
-        val raw = "${artist.lowercase(Locale.ROOT).trim()}_${songTitle.lowercase(Locale.ROOT).trim()}"
-        return ALT_CACHE_KEY_REGEX.replace(raw, "_").take(80)
+        val trimmedA = artist.trim()
+        val trimmedT = songTitle.trim()
+        val sb = StringBuilder(minOf(80, trimmedA.length + trimmedT.length + 1))
+        fun appendPart(part: String) {
+            for (i in 0 until part.length) {
+                if (sb.length >= 80) return
+                val c = part[i]
+                val lower = if (c in 'A'..'Z') (c.code + 32).toChar() else if (c.code >= 128) c.lowercaseChar() else c
+                sb.append(if (lower == '_' || Character.isLetterOrDigit(lower)) lower else '_')
+            }
+        }
+        appendPart(trimmedA)
+        if (sb.length < 80) sb.append('_')
+        appendPart(trimmedT)
+        return sb.toString()
+    }
+
+    fun getMemoryCachedAlbumName(artist: String, songTitle: String): String? {
+        if (artist.isBlank() || songTitle.isBlank()) return null
+        return albumNameCache[cacheKey(artist, songTitle)]
     }
 
     fun getMemoryCachedAlbumArt(artist: String, songTitle: String): Bitmap? {
@@ -454,21 +685,27 @@ object AlbumArtDownloader {
     fun getCachedAlbumName(context: Context, artist: String, songTitle: String): String? {
         val key = cacheKey(artist, songTitle)
         albumNameCache[key]?.let { return it }
-        val dir = File(context.filesDir, "era_album_art")
-        var f = File(dir, "$key.txt")
-        if (!f.exists() || f.length() == 0L) {
-            val altKey = altCacheKey(artist, songTitle)
-            val altF = File(dir, "$altKey.txt")
-            if (altF.exists() && altF.length() > 0L) {
-                f = altF
+        if (!albumNameMissingOnDisk.contains(key)) {
+            val dir = File(context.filesDir, "era_album_art")
+            var f = File(dir, "$key.txt")
+            if (!f.exists() || f.length() == 0L) {
+                val altKey = altCacheKey(artist, songTitle)
+                val altF = File(dir, "$altKey.txt")
+                if (altF.exists() && altF.length() > 0L) {
+                    f = altF
+                }
             }
-        }
-        if (f.exists()) {
-            val txt = f.readText().trim()
-            if (txt.isNotBlank()) {
-                albumNameCache[key] = txt
-                return txt
+            if (f.exists()) {
+                val txt = f.readText().trim()
+                if (txt.isNotBlank()) {
+                    albumNameCache[key] = txt
+                    return txt
+                }
             }
+            if (albumNameMissingOnDisk.size >= 4096) {
+                albumNameMissingOnDisk.clear()
+            }
+            albumNameMissingOnDisk.add(key)
         }
         // Clean offline fallback if no $key.txt exists yet
         val hint = AlbumHintRepository.findHint(context, artist, songTitle)
@@ -1115,13 +1352,17 @@ object AlbumArtDownloader {
         if (negativeArtCache.contains(negKey)) {
             return
         }
-        val dir = File(context.filesDir, "era_album_art").apply { mkdirs() }
-        val imgFile = File(dir, "$key.jpg")
-        if (imgFile.exists() && imgFile.length() > 0) return
+        synchronized(memoryArtCache) {
+            if (memoryArtCache.get(key) != null) return
+        }
 
+        val appCtx = context.applicationContext ?: context
         bgExecutor.submit {
             try {
-                val success = fetchEraAccurateArtSync(context, artist, songTitle, preferredYear, maxYear)
+                val dir = File(appCtx.filesDir, "era_album_art").apply { mkdirs() }
+                val imgFile = File(dir, "$key.jpg")
+                if (imgFile.exists() && imgFile.length() > 0) return@submit
+                val success = fetchEraAccurateArtSync(appCtx, artist, songTitle, preferredYear, maxYear)
                 if (success) {
                     onDone?.invoke()
                 }
@@ -1157,6 +1398,7 @@ object AlbumArtDownloader {
             }
         }
         albumNameCache.clear()
+        albumNameMissingOnDisk.clear()
         negativeArtCache.clear()
         synchronized(memoryArtCache) {
             memoryArtCache.evictAll()

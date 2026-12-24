@@ -79,6 +79,16 @@ object Rpf9MetadataRepository {
         }
     }
 
+    fun getMemoryCachedAlbumArt(artist: String, title: String): Bitmap? {
+        if (artist.isBlank() || title.isBlank()) return null
+        return AlbumArtDownloader.getMemoryCachedAlbumArt(artist, title)
+    }
+
+    fun getMemoryCachedAlbumName(artist: String, title: String): String? {
+        if (artist.isBlank() || title.isBlank()) return null
+        return AlbumArtDownloader.getMemoryCachedAlbumName(artist, title)
+    }
+
     fun getCachedAlbumArt(context: Context, artist: String, title: String): Bitmap? {
         if (artist.isBlank() || title.isBlank()) return null
         return AlbumArtDownloader.getCachedAlbumArt(context, artist, title)

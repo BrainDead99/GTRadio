@@ -46,46 +46,62 @@ object StationInfoRepository {
                     reader.readLine() // skip header
                     while (true) {
                         val line = reader.readLine() ?: break
-                        if (line.isBlank()) continue
-                        val parts = line.split('\t')
-                        if (parts.size < 3) continue
-                        val rawKey = parts[0].trim()
-                        val genre = parts[1].trim()
-                        val djHost = parts[2].trim()
-                        val rawSchedule = parts.getOrNull(3)?.trim().orEmpty()
-                        if (rawKey.isEmpty() || genre.isEmpty() || djHost.isEmpty()) continue
-
-                        val scheduleMap = parseSchedule(rawSchedule)
-                        val entry = StationInfoEntry(rawKey, genre, djHost, scheduleMap)
-
-                        val colonIdx = rawKey.indexOf(':')
-                        if (colonIdx > 0) {
-                            val prefix = rawKey.substring(0, colonIdx).lowercase(Locale.ROOT)
-                            val body = rawKey.substring(colonIdx + 1)
-                            val normBody = normalizeKey(body)
-                            entries["$prefix:$normBody"] = entry
-                            val strippedBody = stripFrequencyKey(body)
-                            if (strippedBody.isNotEmpty()) {
-                                strippedEntries.putIfAbsent("$prefix:$strippedBody", entry)
-                            }
-                        } else {
-                            val norm = normalizeKey(rawKey)
-                            entries[norm] = entry
-                            val noExt = rawKey.substringBeforeLast('.')
-                            if (noExt != rawKey) {
-                                entries.putIfAbsent(normalizeKey(noExt), entry)
-                            }
-                            val stripped = stripFrequencyKey(rawKey)
-                            if (stripped.isNotEmpty()) {
-                                strippedEntries.putIfAbsent(stripped, entry)
-                            }
-                        }
+                        parseAndInsertLine(line)
                     }
                 }
             }
         } catch (e: Exception) {
             GTRadioLogger.log("StationInfoRepository: Failed to load $ASSET_PATH", e)
         }
+    }
+
+    private fun parseAndInsertLine(line: String) {
+        if (line.isBlank()) return
+        val parts = line.split('\t')
+        if (parts.size < 3) return
+        val rawKey = parts[0].trim()
+        val genre = parts[1].trim()
+        val djHost = parts[2].trim()
+        val rawSchedule = parts.getOrNull(3)?.trim().orEmpty()
+        if (rawKey.isEmpty() || genre.isEmpty() || djHost.isEmpty()) return
+
+        val scheduleMap = parseSchedule(rawSchedule)
+        val entry = StationInfoEntry(rawKey, genre, djHost, scheduleMap)
+
+        val colonIdx = rawKey.indexOf(':')
+        if (colonIdx > 0) {
+            val prefix = rawKey.substring(0, colonIdx).lowercase(Locale.ROOT)
+            val body = rawKey.substring(colonIdx + 1)
+            val normBody = normalizeKey(body)
+            entries["$prefix:$normBody"] = entry
+            val strippedBody = stripFrequencyKey(body)
+            if (strippedBody.isNotEmpty()) {
+                strippedEntries.putIfAbsent("$prefix:$strippedBody", entry)
+            }
+        } else {
+            val norm = normalizeKey(rawKey)
+            entries[norm] = entry
+            val noExt = rawKey.substringBeforeLast('.')
+            if (noExt != rawKey) {
+                entries.putIfAbsent(normalizeKey(noExt), entry)
+            }
+            val stripped = stripFrequencyKey(rawKey)
+            if (stripped.isNotEmpty()) {
+                strippedEntries.putIfAbsent(stripped, entry)
+            }
+        }
+    }
+
+    @Synchronized
+    internal fun loadLinesForTest(lines: Sequence<String>) {
+        entries.clear()
+        strippedEntries.clear()
+        for (line in lines) {
+            if (!line.startsWith("station_key\t")) {
+                parseAndInsertLine(line)
+            }
+        }
+        loaded = true
     }
 
     fun lookup(
@@ -96,21 +112,69 @@ object StationInfoRepository {
         currentTrackTitle: String? = null,
         currentTrackArtist: String? = null,
         timeBucket: TimeOfDayBucket? = null,
-        isTalkStation: Boolean = false
+        isTalkStation: Boolean = false,
+        stationMediaId: String? = null
     ): ResolvedStationInfo? {
         val rawName = stationName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         ensureLoaded(context)
+        return lookupLoaded(
+            rawName = rawName,
+            era = era,
+            seriesHint = seriesHint,
+            currentTrackTitle = currentTrackTitle,
+            currentTrackArtist = currentTrackArtist,
+            timeBucket = timeBucket,
+            isTalkStation = isTalkStation,
+            stationMediaId = stationMediaId
+        )
+    }
 
+    internal fun lookupLoaded(
+        rawName: String,
+        era: SeriesEra? = null,
+        seriesHint: String? = null,
+        currentTrackTitle: String? = null,
+        currentTrackArtist: String? = null,
+        timeBucket: TimeOfDayBucket? = null,
+        isTalkStation: Boolean = false,
+        stationMediaId: String? = null
+    ): ResolvedStationInfo? {
         val normName = normalizeKey(rawName)
         val strippedName = stripFrequencyKey(rawName)
-        val prefixes = resolvePrefixes(era, seriesHint)
+        val strictRpf9 = isStrictRpf9Series(era, seriesHint, stationMediaId)
+        val prefixes = if (strictRpf9) listOf("gen4_rpf9") else resolvePrefixes(era, seriesHint)
 
-        val entry = findEntry(prefixes, normName, strippedName) ?: return null
+        val entry = findEntry(
+            prefixes = prefixes,
+            normName = normName,
+            strippedName = strippedName,
+            allowUnscopedFallback = !strictRpf9
+        ) ?: return null
         val host = resolveHost(entry, currentTrackTitle, currentTrackArtist, timeBucket, isTalkStation)
         return ResolvedStationInfo(genre = entry.genre, djHost = host)
     }
 
-    private fun findEntry(prefixes: List<String>, normName: String, strippedName: String): StationInfoEntry? {
+    private fun isStrictRpf9Series(
+        era: SeriesEra?,
+        seriesHint: String?,
+        stationMediaId: String?
+    ): Boolean {
+        if (era == SeriesEra.GEN4_RPF9) return true
+        if (stationMediaId != null && stationMediaId.startsWith("rpf9_", ignoreCase = true)) return true
+        val hint = seriesHint?.uppercase(Locale.ROOT).orEmpty()
+        if (hint.isNotEmpty()) {
+            val tokens = nonAlnumRegex.split(hint.lowercase(Locale.ROOT))
+            if (tokens.any { it == "rpf9" || it == "gen4" }) return true
+        }
+        return false
+    }
+
+    private fun findEntry(
+        prefixes: List<String>,
+        normName: String,
+        strippedName: String,
+        allowUnscopedFallback: Boolean
+    ): StationInfoEntry? {
         for (prefix in prefixes) {
             entries["$prefix:$normName"]?.let { return it }
             if (strippedName.isNotEmpty()) {
@@ -118,6 +182,7 @@ object StationInfoRepository {
                 strippedEntries["$prefix:$strippedName"]?.let { return it }
             }
         }
+        if (!allowUnscopedFallback) return null
         entries[normName]?.let { return it }
         if (strippedName.isNotEmpty()) {
             entries[strippedName]?.let { return it }

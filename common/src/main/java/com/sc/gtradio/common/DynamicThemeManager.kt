@@ -87,7 +87,7 @@ object DynamicThemeManager {
     private var lastScannedThemeUri: String? = null
     private var lastThemeUriString: String? = null
 
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val rng = Random()
 
     private val stationAliases = mapOf(
@@ -409,6 +409,35 @@ object DynamicThemeManager {
         return findThemePackForSeriesInternal(context, seriesName, libraryRootDoc)
     }
 
+    private const val SIBLING_FAMILY_RPF3 = "rpf3_shared"
+    // Standardized JVM String.hashCode() values for companion RPF3 expansion pack short codes
+    private val RPF3_EXPANSION_TOKEN_HASHES = intArrayOf(2125272, 2577563, 79620174)
+
+    /**
+     * Identifies packs belonging to the sibling RPF3 base <-> expansion family so cross-pack
+     * station icon fallback is strictly scoped to sibling RPF3 packs and never borrows icons
+     * across different generations (such as gen1 or gen4-rpf9).
+     */
+    internal fun resolveSiblingIconFamily(
+        seriesName: String,
+        aliases: List<String> = emptyList()
+    ): String? {
+        val allNames = if (aliases.isEmpty()) listOf(seriesName) else listOf(seriesName) + aliases
+        for (name in allNames) {
+            val core = tokenizeSeriesName(name).coreTokens
+            if (core.isEmpty()) continue
+            if (core.any { it == "RPF9" || it == "6" || it == "5" || it == "3" }) continue
+            val isRpf3Base = core.any { it == "4" || it == "RPF3" }
+            val isRpf3Expansion = core.any { tok ->
+                tok == "EPISODES" || tok == "EP1" || tok == "EP2" || tok.hashCode() in RPF3_EXPANSION_TOKEN_HASHES
+            }
+            if (isRpf3Base || isRpf3Expansion) {
+                return SIBLING_FAMILY_RPF3
+            }
+        }
+        return null
+    }
+
     fun resolveStationIconUriForSeries(context: Context, seriesName: String, stationName: String): Uri? {
         if (seriesName.isBlank() || stationName.isBlank()) return null
         val pack = findThemePackForIcons(context, seriesName)
@@ -418,10 +447,16 @@ object DynamicThemeManager {
         }
         if (direct != null) return direct
 
-        // Fallback across sibling packs (e.g. episode/expansion series sharing a base city icon set)
+        // Cross-pack icon fallback is strictly locked to sibling RPF3 base <-> expansion packs
+        val sourceFamily = resolveSiblingIconFamily(seriesName, pack?.matchAliases ?: emptyList())
+            ?: return null
         val packs = scannedPacks ?: return null
         val siblingCandidates = packs
-            .filter { it !== pack && it.stationIconUris.isNotEmpty() }
+            .filter { candidate ->
+                candidate !== pack &&
+                    candidate.stationIconUris.isNotEmpty() &&
+                    resolveSiblingIconFamily(candidate.seriesName, candidate.matchAliases) == sourceFamily
+            }
             .sortedByDescending { it.stationIconUris.size }
         for (candidate in siblingCandidates) {
             val found = resolveStationIconUri(candidate.stationIconUris, stationName)

@@ -77,6 +77,7 @@ class Rpf9RadioStation(
     @Volatile private var playing = false
 
     private val playGeneration = AtomicInteger(0)
+    private val metadataGeneration = AtomicLong(0L)
     private val overlayTokenGen = AtomicLong(1L)
 
     private var activeListener: Player.Listener? = null
@@ -86,7 +87,7 @@ class Rpf9RadioStation(
 
     private var activeStep: Rpf9BroadcastStep? = null
     private var activeStreamStartOffsetMs: Long = 0L
-    private var lastDisplayedTrackId: Int = -1
+    private var lastDisplayedTrackId: Int = Int.MIN_VALUE
 
     private var pendingSeamlessStep: Rpf9BroadcastStep? = null
 
@@ -233,8 +234,26 @@ class Rpf9RadioStation(
         }
     }
 
-    private fun setStationOnlyMetadata() {
-        notifyMetadata(buildStationMetadata(stationTitle, "", getCachedStationLogoOnly()))
+    private fun setStationOnlyMetadata(expectedGen: Int = playGeneration.get()) {
+        val metaGen = metadataGeneration.incrementAndGet()
+        activeMetadataJob?.cancel()
+        activeMetadataJob = null
+        val cachedLogo = getCachedStationLogoOnly()
+        notifyMetadata(buildStationMetadata(stationTitle, "", cachedLogo, isSongOrShow = false))
+        if (cachedLogo == null && playing && playGeneration.get() == expectedGen) {
+            activeMetadataJob = stationScope.launch(StationDispatchers.ioDispatcher) {
+                val logo = ensureStationLogoLoadedOnIo() ?: return@launch
+                if (!playing || playGeneration.get() != expectedGen || metadataGeneration.get() != metaGen) {
+                    return@launch
+                }
+                val built = buildStationMetadata(stationTitle, "", logo, isSongOrShow = false)
+                withContext(Dispatchers.Main.immediate) {
+                    if (playing && playGeneration.get() == expectedGen && metadataGeneration.get() == metaGen) {
+                        notifyMetadata(built)
+                    }
+                }
+            }
+        }
     }
 
     private fun emitBroadcastTelemetry(segmentType: RadioSegmentType, cueLabel: String?) {
@@ -299,9 +318,12 @@ class Rpf9RadioStation(
 
         stopMixPoller()
         cancelDjOverlay()
+        activeMetadataJob?.cancel()
+        activeMetadataJob = null
+        metadataGeneration.incrementAndGet()
         activeStep = step
         activeStreamStartOffsetMs = step.startOffsetMs
-        lastDisplayedTrackId = -1
+        lastDisplayedTrackId = Int.MIN_VALUE
 
         val clip = step.clip
         val uri = Rpf9StreamRegistry.buildStreamUri(
@@ -346,15 +368,20 @@ class Rpf9RadioStation(
 
         // Metadata + live mix trackid poller
         if (step.segmentType == RadioSegmentType.Song) {
-            if (clip.trackMarkers.size >= 2) {
-                updateActiveTrackIdMetadata(clip, expectedGen)
+            val isMultiTrackMix = stationEntry.isContinuousMix || clip.hasMultipleDistinctTracks()
+            if (isMultiTrackMix) {
+                updateActiveTrackIdMetadata(
+                    clip = clip,
+                    expectedGen = expectedGen,
+                    explicitPosMs = activeStreamStartOffsetMs
+                )
                 startMixPoller(clip, expectedGen)
             } else {
                 publishSingleClipMetadata(clip, expectedGen)
             }
             scheduleDjOverlays(step, expectedGen)
         } else {
-            setStationOnlyMetadata()
+            setStationOnlyMetadata(expectedGen)
         }
     }
 
@@ -465,25 +492,23 @@ class Rpf9RadioStation(
         mixPollerRunnable = null
     }
 
-    private fun updateActiveTrackIdMetadata(clip: Rpf9ClipEntry, expectedGen: Int) {
+    private fun updateActiveTrackIdMetadata(
+        clip: Rpf9ClipEntry,
+        expectedGen: Int,
+        explicitPosMs: Long? = null
+    ) {
         if (!isMetadataEnabled()) {
-            setStationOnlyMetadata()
+            setStationOnlyMetadata(expectedGen)
             return
         }
-        val livePosMs = activeStreamStartOffsetMs + player.exoPlayer.currentPosition.coerceAtLeast(0L)
-        var activeTid = -1
-        for (m in clip.trackMarkers) {
-            if (m.timeMs <= livePosMs + 250L) {
-                activeTid = m.trackId
-            } else {
-                break
-            }
-        }
+        val livePosMs = explicitPosMs
+            ?: (activeStreamStartOffsetMs + player.exoPlayer.currentPosition.coerceAtLeast(0L))
+        val activeTid = clip.resolveActiveTrackId(livePosMs, isContinuousMix = true)
         if (activeTid == lastDisplayedTrackId) return
         lastDisplayedTrackId = activeTid
 
         if (activeTid <= 1 || activeTid == SENTINEL_EMPTY_TRACKID) {
-            setStationOnlyMetadata()
+            setStationOnlyMetadata(expectedGen)
             return
         }
         val meta = Rpf9MetadataRepository.resolveTrackMeta(
@@ -493,17 +518,21 @@ class Rpf9RadioStation(
             fallbackArtistHint = clip.artistHint,
             stationFallback = stationTitle
         )
+        if (meta.title.isBlank() || (meta.title == stationTitle && meta.artist == stationTitle)) {
+            setStationOnlyMetadata(expectedGen)
+            return
+        }
         publishResolvedTrackMetadata(meta, expectedGen, allowAlbumArt = !stationEntry.isTalkStation)
     }
 
     private fun publishSingleClipMetadata(clip: Rpf9ClipEntry, expectedGen: Int) {
         if (!isMetadataEnabled()) {
-            setStationOnlyMetadata()
+            setStationOnlyMetadata(expectedGen)
             return
         }
         val meta = Rpf9MetadataRepository.resolveClipMeta(seriesIndex, clip, stationTitle)
         if (meta.title.isBlank() || (meta.title == stationTitle && meta.artist == stationTitle)) {
-            setStationOnlyMetadata()
+            setStationOnlyMetadata(expectedGen)
             return
         }
         publishResolvedTrackMetadata(meta, expectedGen, allowAlbumArt = !stationEntry.isTalkStation)
@@ -514,49 +543,89 @@ class Rpf9RadioStation(
         expectedGen: Int,
         allowAlbumArt: Boolean
     ) {
+        val metaGen = metadataGeneration.incrementAndGet()
         val wantArt = allowAlbumArt && isAlbumArtEnabled()
+        val hasDistinctArtist = meta.artist.isNotBlank() && meta.artist != stationTitle
+
+        // Publish immediate zero-IO metadata synchronously so Hero/mini-bar/notification show
+        // Song Title + Artist on frame 0 (matching station.metadata before IO completes).
+        val memArt = if (wantArt && hasDistinctArtist) {
+            Rpf9MetadataRepository.getMemoryCachedAlbumArt(meta.artist, meta.title)
+        } else null
+        val memAlbum = if (hasDistinctArtist) {
+            Rpf9MetadataRepository.getMemoryCachedAlbumName(meta.artist, meta.title) ?: ""
+        } else ""
+        val initialSubtitle = when {
+            hasDistinctArtist && memAlbum.isNotBlank() -> "${meta.artist} • $memAlbum"
+            hasDistinctArtist -> "${meta.artist} • $stationTitle"
+            else -> stationTitle
+        }
+        val cachedLogo = getCachedStationLogoOnly()
+        notifyMetadata(
+            buildStationMetadata(
+                trackTitle = meta.title,
+                trackSubtitle = initialSubtitle,
+                art = memArt ?: cachedLogo,
+                isSongOrShow = true,
+                cleanArtist = meta.artist,
+                cleanAlbum = memAlbum
+            )
+        )
+
         activeMetadataJob?.cancel()
         activeMetadataJob = stationScope.launch(StationDispatchers.ioDispatcher) {
-            if (!playing || playGeneration.get() != expectedGen) return@launch
+            if (!playing || playGeneration.get() != expectedGen || metadataGeneration.get() != metaGen) {
+                return@launch
+            }
             val logo = ensureStationLogoLoadedOnIo()
 
-            if (!wantArt || meta.artist.isBlank() || meta.artist == stationTitle) {
-                val subtitle = if (meta.artist.isNotBlank() && meta.artist != stationTitle) {
-                    "${meta.artist} • $stationTitle"
-                } else {
-                    stationTitle
-                }
-                val built = buildStationMetadata(
-                    trackTitle = meta.title,
-                    trackSubtitle = subtitle,
-                    art = logo,
-                    isSongOrShow = true,
-                    cleanArtist = meta.artist,
-                    cleanAlbum = ""
-                )
-                withContext(Dispatchers.Main.immediate) {
-                    if (playing && playGeneration.get() == expectedGen) notifyMetadata(built)
+            if (!wantArt || !hasDistinctArtist) {
+                if (logo != null && cachedLogo == null) {
+                    val built = buildStationMetadata(
+                        trackTitle = meta.title,
+                        trackSubtitle = initialSubtitle,
+                        art = logo,
+                        isSongOrShow = true,
+                        cleanArtist = meta.artist,
+                        cleanAlbum = ""
+                    )
+                    withContext(Dispatchers.Main.immediate) {
+                        if (playing && playGeneration.get() == expectedGen && metadataGeneration.get() == metaGen) {
+                            notifyMetadata(built)
+                        }
+                    }
                 }
                 return@launch
             }
 
-            val cachedArt = Rpf9MetadataRepository.getCachedAlbumArt(context, meta.artist, meta.title)
+            val cachedArt = memArt ?: Rpf9MetadataRepository.getCachedAlbumArt(context, meta.artist, meta.title)
             val cachedAlbum = Rpf9MetadataRepository.getCachedAlbumName(context, meta.artist, meta.title) ?: ""
             val subtitle = if (cachedAlbum.isNotBlank()) "${meta.artist} • $cachedAlbum" else "${meta.artist} • $stationTitle"
-            val built = buildStationMetadata(
-                trackTitle = meta.title,
-                trackSubtitle = subtitle,
-                art = cachedArt ?: logo,
-                isSongOrShow = true,
-                cleanArtist = meta.artist,
-                cleanAlbum = cachedAlbum
-            )
-            withContext(Dispatchers.Main.immediate) {
-                if (playing && playGeneration.get() == expectedGen) notifyMetadata(built)
+
+            val needsUpdate = (cachedArt != null && cachedArt !== memArt) ||
+                (cachedArt == null && logo != null && cachedLogo == null) ||
+                cachedAlbum != memAlbum
+            if (needsUpdate) {
+                val built = buildStationMetadata(
+                    trackTitle = meta.title,
+                    trackSubtitle = subtitle,
+                    art = cachedArt ?: logo,
+                    isSongOrShow = true,
+                    cleanArtist = meta.artist,
+                    cleanAlbum = cachedAlbum
+                )
+                withContext(Dispatchers.Main.immediate) {
+                    if (playing && playGeneration.get() == expectedGen && metadataGeneration.get() == metaGen) {
+                        notifyMetadata(built)
+                    }
+                }
             }
 
-            if (cachedArt == null && playing && playGeneration.get() == expectedGen) {
+            if (cachedArt == null && playing && playGeneration.get() == expectedGen && metadataGeneration.get() == metaGen) {
                 Rpf9MetadataRepository.fetchAlbumArtAsync(context, meta.artist, meta.title) {
+                    if (!playing || playGeneration.get() != expectedGen || metadataGeneration.get() != metaGen) {
+                        return@fetchAlbumArtAsync
+                    }
                     val freshArt = Rpf9MetadataRepository.getCachedAlbumArt(context, meta.artist, meta.title) ?: logo
                     val freshAlb = Rpf9MetadataRepository.getCachedAlbumName(context, meta.artist, meta.title) ?: ""
                     val freshSub = if (freshAlb.isNotBlank()) "${meta.artist} • $freshAlb" else "${meta.artist} • $stationTitle"
@@ -569,7 +638,7 @@ class Rpf9RadioStation(
                         cleanAlbum = freshAlb
                     )
                     mainHandler.post {
-                        if (playing && playGeneration.get() == expectedGen) {
+                        if (playing && playGeneration.get() == expectedGen && metadataGeneration.get() == metaGen) {
                             notifyMetadata(updated)
                         }
                     }
@@ -596,9 +665,10 @@ class Rpf9RadioStation(
     override fun stop() {
         playing = false
         playGeneration.incrementAndGet()
+        metadataGeneration.incrementAndGet()
         pendingSeamlessStep = null
         activeStep = null
-        lastDisplayedTrackId = -1
+        lastDisplayedTrackId = Int.MIN_VALUE
         if (Looper.myLooper() == Looper.getMainLooper()) {
             clearPlaybackJobs()
             player.resetStationTrimGain()
@@ -637,7 +707,7 @@ class Rpf9RadioStation(
             seekable = true
         )
         onMetadataReady(meta.title, meta.artist, "", Rpf9MetadataRepository.ERA_MAX_YEAR)
-        mainHandler.post {
+        val startClean = {
             player.djVoiceOverlayPlayer?.stopOverlay()
             player.resetMusicDuckGain()
             player.resetStationTrimGain()
@@ -647,6 +717,11 @@ class Rpf9RadioStation(
                 segmentDurationsMs = listOf(clip.durationMs),
                 onEnded = onTrackFinished
             )
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            startClean()
+        } else {
+            mainHandler.post(startClean)
         }
     }
 

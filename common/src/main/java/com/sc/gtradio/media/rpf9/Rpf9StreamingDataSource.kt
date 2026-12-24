@@ -390,8 +390,9 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
         private const val PACKETS_PER_OGG_PAGE = 25
         private const val MAX_SEEKABLE_DATA_BYTES = 24 * 1024 * 1024
 
-        // Small bounded 1-2 track in-RAM LRU for instant Tracklist Ogg binary-search seeking (zero disk cache)
-        private val seekableOggCache = object : LruCache<String, ByteArray>(16 * 1024 * 1024) {
+        // Bounded in-RAM LRU for instant Tracklist Ogg binary-search seeking (zero disk cache).
+        // Sized slightly above MAX_SEEKABLE_DATA_BYTES so any synthesized track stays cached during scrubbing.
+        private val seekableOggCache = object : LruCache<String, ByteArray>(28 * 1024 * 1024) {
             override fun sizeOf(key: String, value: ByteArray): Int = value.size
         }
 
@@ -495,11 +496,13 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
             )
 
             var granule = 0L
-            val pending = ArrayList<ByteArray>(PACKETS_PER_OGG_PAGE)
+            val pendingOffsets = IntArray(PACKETS_PER_OGG_PAGE)
+            val pendingLengths = IntArray(PACKETS_PER_OGG_PAGE)
+            var pendingCount = 0
             var pendingSegs = 0
 
-            fun flush(isEos: Boolean) {
-                if (pending.isEmpty()) {
+            fun flushPageSlices(srcBuf: ByteArray, isEos: Boolean) {
+                if (pendingCount == 0) {
                     if (isEos) {
                         writeOggPage(out, OGG_FLAG_EOS, granule, serial, pageSeq++, emptyList())
                     }
@@ -510,39 +513,98 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
                 } else {
                     granule
                 }
-                writeOggPage(
+                writeOggPageFromSlices(
                     out = out,
                     headerType = if (isEos) OGG_FLAG_EOS else 0,
                     granulePos = finalGranule,
                     serial = serial,
                     pageSeq = pageSeq++,
-                    packets = pending
+                    srcBuf = srcBuf,
+                    offsets = pendingOffsets,
+                    lengths = pendingLengths,
+                    count = pendingCount
                 )
-                pending.clear()
+                pendingCount = 0
                 pendingSegs = 0
             }
 
+            var lastPageBytes = ByteArray(0)
             for (pageIdx in 0 until totalPages) {
                 val relOff = pageIdx.toLong() * hdr.blockSize.toLong()
                 val pageLen = minOf(hdr.blockSize.toLong(), hdr.dataSize.toLong() - relOff).toInt()
                 if (pageLen <= 0) break
                 val pageBytes = Rpf9AdatParser.preadFully(channel, hdr.dataAbsOffset + relOff, pageLen)
                 if (pageBytes.isEmpty()) break
+                lastPageBytes = pageBytes
 
                 extractStem0Packets(pageBytes) { pktBuf, pktOff, pktLen ->
                     val segs = (pktLen / 255) + 1
-                    if (pending.size >= PACKETS_PER_OGG_PAGE || pendingSegs + segs > 255) {
-                        flush(isEos = false)
+                    if (pendingCount >= PACKETS_PER_OGG_PAGE || pendingSegs + segs > 255) {
+                        flushPageSlices(pktBuf, isEos = false)
                     }
-                    val copy = ByteArray(pktLen)
-                    System.arraycopy(pktBuf, pktOff, copy, 0, pktLen)
-                    pending.add(copy)
+                    pendingOffsets[pendingCount] = pktOff
+                    pendingLengths[pendingCount] = pktLen
+                    pendingCount++
                     pendingSegs += segs
                     granule += Rpf9AdatParser.opusPacketFrames48k(pktBuf, pktOff, pktLen).toLong()
                 }
+                if (pageIdx < totalPages - 1 && pendingCount > 0) {
+                    flushPageSlices(pageBytes, isEos = false)
+                }
             }
-            flush(isEos = true)
+            flushPageSlices(lastPageBytes, isEos = true)
             return out.toByteArray()
+        }
+
+        private fun writeOggPageFromSlices(
+            out: ByteArrayOutputStream,
+            headerType: Int,
+            granulePos: Long,
+            serial: Int,
+            pageSeq: Int,
+            srcBuf: ByteArray,
+            offsets: IntArray,
+            lengths: IntArray,
+            count: Int
+        ) {
+            var numSegments = 0
+            var payloadBytes = 0
+            for (i in 0 until count) {
+                val pktLen = lengths[i]
+                numSegments += (pktLen / 255) + 1
+                payloadBytes += pktLen
+            }
+            val page = ByteArray(27 + numSegments + payloadBytes)
+            val bb = ByteBuffer.wrap(page).order(ByteOrder.LITTLE_ENDIAN)
+            page[0] = 'O'.code.toByte()
+            page[1] = 'g'.code.toByte()
+            page[2] = 'g'.code.toByte()
+            page[3] = 'S'.code.toByte()
+            page[4] = 0
+            page[5] = headerType.toByte()
+            bb.putLong(6, granulePos)
+            bb.putInt(14, serial)
+            bb.putInt(18, pageSeq)
+            bb.putInt(22, 0)
+            page[26] = numSegments.toByte()
+
+            var segPos = 27
+            var dataPos = 27 + numSegments
+            for (i in 0 until count) {
+                val pktLen = lengths[i]
+                var rem = pktLen
+                while (rem >= 255) {
+                    page[segPos++] = 255.toByte()
+                    rem -= 255
+                }
+                page[segPos++] = rem.toByte()
+                System.arraycopy(srcBuf, offsets[i], page, dataPos, pktLen)
+                dataPos += pktLen
+            }
+
+            val crc = computeOggCrc32(page)
+            bb.putInt(22, crc)
+            out.write(page)
         }
 
         internal fun buildOpusHead(channels: Int, inputSampleRate: Int): ByteArray {
