@@ -183,6 +183,7 @@ object StationInfoRepository {
         return when (era) {
             SeriesEra.GEN2 -> listOf("gen2")
             SeriesEra.GEN3_RPF7 -> listOf("gen3_rpf7")
+            SeriesEra.GEN4_RPF9 -> listOf("gen4_rpf9")
             SeriesEra.GEN3_RPF3 -> {
                 val isEflc = hint.contains("EPISODES") ||
                     hint.contains("EFLC") ||

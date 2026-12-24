@@ -11,6 +11,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.sc.gtradio.common.GTRadioLogger
 
 /**
@@ -54,6 +55,7 @@ class DjVoiceOverlayPlayer(private val context: Context) {
             .build()
 
         val player = ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(Gen3RoutingDataSourceFactory.create(context)))
             .setAudioAttributes(attrs, /* handleAudioFocus = */ false)
             .build()
 

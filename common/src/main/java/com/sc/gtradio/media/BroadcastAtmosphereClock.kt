@@ -8,7 +8,8 @@ import java.util.Calendar
 enum class SeriesEra {
     GEN2,
     GEN3_RPF3,
-    GEN3_RPF7
+    GEN3_RPF7,
+    GEN4_RPF9
 }
 
 enum class TimeOfDayBucket {
@@ -50,6 +51,7 @@ object BroadcastAtmosphereClock {
     private const val SALT_GEN2 = 0x5A41L       // "SA"
     private const val SALT_RPF3 = 0x4956L       // "IV"
     private const val SALT_RPF7 = 0x5635L       // "V"
+    private const val SALT_RPF9 = 0x5239L       // "R9"
 
     fun isAtmosphericCycleEnabled(context: Context): Boolean {
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
@@ -146,7 +148,7 @@ object BroadcastAtmosphereClock {
                 in 17..22 -> TimeOfDayBucket.EVENING
                 else -> TimeOfDayBucket.NIGHT // 23..2
             }
-            SeriesEra.GEN3_RPF3, SeriesEra.GEN3_RPF7 -> when (hour) {
+            SeriesEra.GEN3_RPF3, SeriesEra.GEN3_RPF7, SeriesEra.GEN4_RPF9 -> when (hour) {
                 in 5..11 -> TimeOfDayBucket.MORNING
                 in 12..16 -> TimeOfDayBucket.AFTERNOON
                 in 17..21 -> TimeOfDayBucket.EVENING
@@ -168,6 +170,7 @@ object BroadcastAtmosphereClock {
             SeriesEra.GEN2 -> SALT_GEN2
             SeriesEra.GEN3_RPF3 -> SALT_RPF3
             SeriesEra.GEN3_RPF7 -> SALT_RPF7
+            SeriesEra.GEN4_RPF9 -> SALT_RPF9
         }
 
         // 12-hour windowing ensures constant-time execution (<5 microseconds) from the current epoch anchor
@@ -213,6 +216,7 @@ object BroadcastAtmosphereClock {
             SeriesEra.GEN2 -> SALT_GEN2
             SeriesEra.GEN3_RPF3 -> SALT_RPF3
             SeriesEra.GEN3_RPF7 -> SALT_RPF7
+            SeriesEra.GEN4_RPF9 -> SALT_RPF9
         }
 
         val seed = (localYear.toLong() * 10000L + localDayOfYear.toLong() * 10L + frontBlock.toLong()) xor eraSalt
@@ -267,7 +271,7 @@ object BroadcastAtmosphereClock {
                     }
                 }
             }
-            SeriesEra.GEN3_RPF3, SeriesEra.GEN3_RPF7 -> {
+            SeriesEra.GEN3_RPF3, SeriesEra.GEN3_RPF7, SeriesEra.GEN4_RPF9 -> {
                 // GEN3 native pool: {SUN, CLOUD, FOG, RAIN, WIND}
                 when {
                     localHour in 22..23 || localHour in 0..3 -> {

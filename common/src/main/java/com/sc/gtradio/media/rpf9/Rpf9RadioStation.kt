@@ -1,0 +1,664 @@
+package com.sc.gtradio.media.rpf9
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.preference.PreferenceManager
+import com.sc.gtradio.common.DynamicThemeManager
+import com.sc.gtradio.common.GTRadioLogger
+import com.sc.gtradio.media.GTRadioPlayer
+import com.sc.gtradio.media.SeriesEra
+import com.sc.gtradio.media.core.RadioSegmentType
+import com.sc.gtradio.media.core.RadioStation
+import com.sc.gtradio.media.core.RadioTelemetryBridge
+import com.sc.gtradio.media.core.StationDispatchers
+import com.sc.gtradio.media.core.TracklistCapableStation
+import com.sc.gtradio.media.core.TracklistTrack
+import com.sc.gtradio.media.core.buildStationMediaMetadata
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
+import java.util.Random
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.pow
+
+/**
+ * Pure-Kotlin, zero-decryption gen4-rpf9 radio station controller.
+ *
+ * Features:
+ * - Direct on-the-fly Ogg Opus streaming (`rpf9://`) with zero disk audio cache
+ * - Category-based rotation with atmospheric night music (`music_night`), DJ banter, idents,
+ *   shared adverts/news, modular talk radio, and deterministic live wall-clock continuous mixes
+ * - Dual-channel `0xBD` DJ intro/outro voice overlays with equal-power ducking (disabled in Tracklist Mode)
+ * - Real-time `0xBD` `trackid` HUD polling for continuous mixes & multi-track streams
+ * - Station `volumeOffsetDb` trim guarded by loudness normalization preference
+ * - Clean, DJ-free music Tracklist playback (`TracklistCapableStation`) with full SeekBar scrubbing
+ */
+@UnstableApi
+class Rpf9RadioStation(
+    override val stationGroupId: String,
+    override val mediaId: String,
+    override val mediaItem: MediaItem,
+    private val seriesIndex: Rpf9SeriesIndex,
+    private val stationEntry: Rpf9StationEntry,
+    private val player: GTRadioPlayer,
+    private val context: Context,
+    adsEnabled: Boolean,
+    weatherChatterEnabled: Boolean,
+    newsReportsEnabled: Boolean
+) : RadioStation, TracklistCapableStation {
+
+    override var onMetadataChanged: ((MediaMetadata) -> Unit)? = null
+    override var stationName: String =
+        (mediaItem.mediaMetadata.title ?: stationEntry.displayName).toString()
+
+    private val stationTitle: String = stationName
+    private val groupTitle: String = (mediaItem.mediaMetadata.subtitle ?: "RPF9 Radio").toString()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val stationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val rng = Random()
+
+    @Volatile private var cachedStationLogo: Bitmap? = null
+    @Volatile private var playing = false
+
+    private val playGeneration = AtomicInteger(0)
+    private val overlayTokenGen = AtomicLong(1L)
+
+    private var activeListener: Player.Listener? = null
+    private var activeOverlayJob: Job? = null
+    private var activeMetadataJob: Job? = null
+    private var mixPollerRunnable: Runnable? = null
+
+    private var activeStep: Rpf9BroadcastStep? = null
+    private var activeStreamStartOffsetMs: Long = 0L
+    private var lastDisplayedTrackId: Int = -1
+
+    private var pendingSeamlessStep: Rpf9BroadcastStep? = null
+
+    private val director = Rpf9RadioDirector(
+        context = context,
+        station = stationEntry,
+        sharedAdverts = seriesIndex.sharedAdverts,
+        sharedNews = seriesIndex.sharedNews,
+        rng = rng
+    ).also { d ->
+        d.adsEnabled = adsEnabled
+        d.newsReportsEnabled = newsReportsEnabled
+    }
+
+    private val cleanMusicClips: List<Rpf9ClipEntry> by lazy {
+        if (stationEntry.isTalkStation || stationEntry.isContinuousMix) {
+            emptyList()
+        } else {
+            val dedup = LinkedHashMap<Long, Rpf9ClipEntry>()
+            for (tl in stationEntry.trackLists) {
+                if (tl.category == Rpf9RelParser.TrackCategory.MUSIC ||
+                    tl.category == Rpf9RelParser.TrackCategory.MUSIC_NIGHT
+                ) {
+                    for (c in tl.clips) {
+                        dedup.putIfAbsent(c.adatOffset, c)
+                    }
+                }
+            }
+            dedup.values.toList()
+        }
+    }
+
+    private val cleanTracklistItems: List<TracklistTrack> by lazy {
+        cleanMusicClips.map { clip ->
+            val meta = Rpf9MetadataRepository.resolveClipMeta(seriesIndex, clip, stationTitle)
+            TracklistTrack(
+                id = clip.adatOffset.toString(16),
+                title = meta.title,
+                artist = meta.artist,
+                stationName = stationTitle,
+                maxYear = Rpf9MetadataRepository.ERA_MAX_YEAR
+            )
+        }.sortedWith(compareBy<TracklistTrack>({ it.title.lowercase(Locale.ROOT) }, { it.artist.lowercase(Locale.ROOT) }))
+    }
+
+    private val cleanClipById: Map<String, Rpf9ClipEntry> by lazy {
+        cleanMusicClips.associateBy { it.adatOffset.toString(16) }
+    }
+
+    override var adsEnabled: Boolean = adsEnabled
+        set(value) {
+            field = value
+            director.adsEnabled = value
+        }
+
+    override var weatherChatterEnabled: Boolean = weatherChatterEnabled
+
+    override var newsReportsEnabled: Boolean = newsReportsEnabled
+        set(value) {
+            field = value
+            director.newsReportsEnabled = value
+        }
+
+    override val supportsSeamlessPrepare: Boolean get() = true
+    override val supportsNeighborPrewarm: Boolean get() = false
+
+    private var currentMetadata: MediaMetadata =
+        buildStationMetadata(stationTitle, "", getCachedStationLogoOnly())
+
+    override val metadata: MediaMetadata
+        get() = currentMetadata
+
+    private fun getCachedStationLogoOnly(): Bitmap? {
+        cachedStationLogo?.let { return it }
+        val bmp = mediaItem.mediaMetadata.artworkUri?.let {
+            DynamicThemeManager.getCachedBitmap(it, 512)
+        }
+        if (bmp != null) cachedStationLogo = bmp
+        return bmp
+    }
+
+    private fun ensureStationLogoLoadedOnIo(): Bitmap? {
+        getCachedStationLogoOnly()?.let { return it }
+        val bmp = mediaItem.mediaMetadata.artworkUri?.let {
+            DynamicThemeManager.loadBitmap(context, it, 512)
+        }
+        if (bmp != null) cachedStationLogo = bmp
+        return bmp
+    }
+
+    private fun isMetadataEnabled(): Boolean {
+        val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+        return prefs.getBoolean("show_song_metadata_enabled", true)
+    }
+
+    private fun isAlbumArtEnabled(): Boolean {
+        val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+        return prefs.getBoolean("download_album_art_enabled", true)
+    }
+
+    private fun computeStationTrimGain(): Float {
+        val db = stationEntry.volumeOffsetDb
+        if (!db.isFinite() || db >= 0f) return 1.0f
+        val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+        val loudnessEnabled = prefs.getBoolean("loudness_normalization_enabled", true)
+        if (loudnessEnabled) return 1.0f
+        return 10.0.pow(db.toDouble() / 20.0).toFloat().coerceIn(0.25f, 1.0f)
+    }
+
+    fun refreshVolumeTrim() {
+        if (playing && !player.isTracklistMode) {
+            player.setStationTrimGain(computeStationTrimGain())
+        }
+    }
+
+    private fun buildStationMetadata(
+        trackTitle: String,
+        trackSubtitle: String,
+        art: Bitmap?,
+        isSongOrShow: Boolean = false,
+        cleanArtist: String = "",
+        cleanAlbum: String = ""
+    ): MediaMetadata {
+        return buildStationMediaMetadata(
+            mediaId = mediaItem.mediaId,
+            title = trackTitle,
+            subtitle = trackSubtitle,
+            artist = cleanArtist.ifBlank { trackSubtitle },
+            albumArtist = cleanAlbum,
+            stationTitle = stationTitle,
+            groupTitle = groupTitle,
+            art = art,
+            isSong = isSongOrShow,
+            durationMs = -1L
+        )
+    }
+
+    private fun notifyMetadata(meta: MediaMetadata) {
+        currentMetadata = meta
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            onMetadataChanged?.invoke(meta)
+        } else {
+            mainHandler.post { onMetadataChanged?.invoke(meta) }
+        }
+    }
+
+    private fun setStationOnlyMetadata() {
+        notifyMetadata(buildStationMetadata(stationTitle, "", getCachedStationLogoOnly()))
+    }
+
+    private fun emitBroadcastTelemetry(segmentType: RadioSegmentType, cueLabel: String?) {
+        RadioTelemetryBridge.updateBroadcastState(
+            era = SeriesEra.GEN4_RPF9,
+            segmentType = segmentType,
+            cueType = cueLabel,
+            isTalkStation = stationEntry.isTalkStation,
+            activeStationId = mediaId
+        )
+    }
+
+    override fun prepareForSeamlessTakeOver(
+        onReady: (commit: () -> Unit) -> Unit,
+        onFailed: () -> Unit
+    ) {
+        val step = director.nextStep(isInitialTuneIn = true)
+        if (step == null) {
+            onFailed()
+            return
+        }
+        pendingSeamlessStep = step
+        onReady {
+            val committed = pendingSeamlessStep
+            pendingSeamlessStep = null
+            if (committed != null) {
+                startBroadcastWithStep(committed)
+            } else {
+                play()
+            }
+        }
+    }
+
+    override fun cancelSeamlessPrepare() {
+        pendingSeamlessStep = null
+    }
+
+    override fun play() {
+        val step = director.nextStep(isInitialTuneIn = true)
+        if (step == null) {
+            GTRadioLogger.w("Rpf9RadioStation[$stationTitle]: No playable clips available")
+            return
+        }
+        startBroadcastWithStep(step)
+    }
+
+    private fun startBroadcastWithStep(step: Rpf9BroadcastStep) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { startBroadcastWithStep(step) }
+            return
+        }
+        val gen = playGeneration.incrementAndGet()
+        clearPlaybackJobs()
+        playing = true
+        player.isTracklistMode = false
+        player.setStationTrimGain(computeStationTrimGain())
+        playStepOnMain(step, gen)
+    }
+
+    private fun playStepOnMain(step: Rpf9BroadcastStep, expectedGen: Int) {
+        if (!playing || playGeneration.get() != expectedGen || player.isTracklistMode) return
+
+        stopMixPoller()
+        cancelDjOverlay()
+        activeStep = step
+        activeStreamStartOffsetMs = step.startOffsetMs
+        lastDisplayedTrackId = -1
+
+        val clip = step.clip
+        val uri = Rpf9StreamRegistry.buildStreamUri(
+            archiveId = seriesIndex.archiveId,
+            adatOffset = clip.adatOffset,
+            seekMs = step.startOffsetMs,
+            seekable = false
+        )
+
+        emitBroadcastTelemetry(step.segmentType, step.cueLabel)
+        RadioTelemetryBridge.updateAudioFormat(clip.channels, clip.sampleRate)
+
+        removeExoListener()
+        val listener = object : Player.Listener {
+            private var advanced = false
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED && !advanced && playing && playGeneration.get() == expectedGen) {
+                    advanced = true
+                    advanceToNextStep(expectedGen)
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                GTRadioLogger.log("Rpf9RadioStation[$stationTitle]: Playback error on $uri: ${error.message}", error)
+                if (!advanced && playing && playGeneration.get() == expectedGen) {
+                    advanced = true
+                    mainHandler.postDelayed({
+                        if (playing && playGeneration.get() == expectedGen) {
+                            advanceToNextStep(expectedGen)
+                        }
+                    }, 250L)
+                }
+            }
+        }
+        activeListener = listener
+        player.exoPlayer.addListener(listener)
+        player.exoPlayer.repeatMode = Player.REPEAT_MODE_OFF
+        player.exoPlayer.setMediaItem(MediaItem.fromUri(uri))
+        player.exoPlayer.prepare()
+        player.playInternal()
+
+        // Metadata + live mix trackid poller
+        if (step.segmentType == RadioSegmentType.Song) {
+            if (clip.trackMarkers.size >= 2) {
+                updateActiveTrackIdMetadata(clip, expectedGen)
+                startMixPoller(clip, expectedGen)
+            } else {
+                publishSingleClipMetadata(clip, expectedGen)
+            }
+            scheduleDjOverlays(step, expectedGen)
+        } else {
+            setStationOnlyMetadata()
+        }
+    }
+
+    private fun advanceToNextStep(expectedGen: Int) {
+        if (!playing || playGeneration.get() != expectedGen || player.isTracklistMode) return
+        val next = director.nextStep(isInitialTuneIn = false) ?: return
+        playStepOnMain(next, expectedGen)
+    }
+
+    /**
+     * Schedules dual-channel `0xBD` DJ voice overlays (`intro_start`/`intro_end` and `outro_start`/`outro_end`)
+     * using equal-power ducking on the music player. Strictly disabled in Tracklist Mode.
+     */
+    private fun scheduleDjOverlays(step: Rpf9BroadcastStep, expectedGen: Int) {
+        if (player.isTracklistMode) return
+        val introDj = step.introOverlayClip
+        val outroDj = step.outroOverlayClip
+        if (introDj == null && outroDj == null) return
+
+        val djWin = step.clip.djWindow
+        activeOverlayJob?.cancel()
+        activeOverlayJob = stationScope.launch(Dispatchers.Main.immediate) {
+            // 1. Intro DJ overlay over 0xBD intro_start..intro_end
+            if (introDj != null && djWin.hasIntroWindow && step.startOffsetMs <= djWin.effectiveIntroStartMs + 500L) {
+                val targetStart = djWin.effectiveIntroStartMs
+                // Wait until playback reaches intro_start
+                while (isActive && playing && playGeneration.get() == expectedGen && !player.isTracklistMode) {
+                    val posMs = activeStreamStartOffsetMs + player.exoPlayer.currentPosition.coerceAtLeast(0L)
+                    if (posMs >= targetStart || posMs >= djWin.introEndMs) break
+                    delay(minOf(120L, (targetStart - posMs).coerceAtLeast(30L)))
+                }
+                if (isActive && playing && playGeneration.get() == expectedGen && !player.isTracklistMode) {
+                    triggerDjOverlay(introDj, expectedGen)
+                }
+            }
+
+            // 2. Outro DJ overlay over 0xBD outro_start
+            if (outroDj != null && djWin.hasOutroWindow) {
+                val targetOutro = djWin.outroStartMs
+                while (isActive && playing && playGeneration.get() == expectedGen && !player.isTracklistMode) {
+                    val posMs = activeStreamStartOffsetMs + player.exoPlayer.currentPosition.coerceAtLeast(0L)
+                    if (posMs >= targetOutro) break
+                    delay(minOf(250L, (targetOutro - posMs).coerceAtLeast(50L)))
+                }
+                if (isActive && playing && playGeneration.get() == expectedGen && !player.isTracklistMode) {
+                    triggerDjOverlay(outroDj, expectedGen)
+                }
+            }
+        }
+    }
+
+    private fun triggerDjOverlay(djClip: Rpf9ClipEntry, expectedGen: Int) {
+        val overlayPlayer = player.djVoiceOverlayPlayer ?: return
+        if (!playing || playGeneration.get() != expectedGen || player.isTracklistMode) return
+
+        val djUri = Rpf9StreamRegistry.buildStreamUri(
+            archiveId = seriesIndex.archiveId,
+            adatOffset = djClip.adatOffset,
+            seekMs = 0L,
+            seekable = false
+        )
+        val token = overlayTokenGen.incrementAndGet()
+        player.setMusicDuckGain(
+            targetGain = DJ_DUCK_GAIN,
+            rampMs = DJ_DUCK_RAMP_MS,
+            scope = stationScope,
+            equalPower = true
+        )
+        overlayPlayer.playOverlay(
+            uri = djUri,
+            token = token,
+            isMuted = player.isMutedForTuningStatic,
+            onFinished = {
+                if (playing && playGeneration.get() == expectedGen) {
+                    player.setMusicDuckGain(
+                        targetGain = 1.0f,
+                        rampMs = DJ_DUCK_RAMP_MS,
+                        scope = stationScope,
+                        equalPower = true
+                    )
+                }
+            }
+        )
+    }
+
+    private fun cancelDjOverlay() {
+        activeOverlayJob?.cancel()
+        activeOverlayJob = null
+        player.djVoiceOverlayPlayer?.stopOverlay()
+        player.resetMusicDuckGain()
+    }
+
+    private fun startMixPoller(clip: Rpf9ClipEntry, expectedGen: Int) {
+        stopMixPoller()
+        val runnable = object : Runnable {
+            override fun run() {
+                if (!playing || playGeneration.get() != expectedGen || activeStep?.clip != clip) return
+                updateActiveTrackIdMetadata(clip, expectedGen)
+                mainHandler.postDelayed(this, MIX_POLL_INTERVAL_MS)
+            }
+        }
+        mixPollerRunnable = runnable
+        mainHandler.postDelayed(runnable, MIX_POLL_INTERVAL_MS)
+    }
+
+    private fun stopMixPoller() {
+        mixPollerRunnable?.let { mainHandler.removeCallbacks(it) }
+        mixPollerRunnable = null
+    }
+
+    private fun updateActiveTrackIdMetadata(clip: Rpf9ClipEntry, expectedGen: Int) {
+        if (!isMetadataEnabled()) {
+            setStationOnlyMetadata()
+            return
+        }
+        val livePosMs = activeStreamStartOffsetMs + player.exoPlayer.currentPosition.coerceAtLeast(0L)
+        var activeTid = -1
+        for (m in clip.trackMarkers) {
+            if (m.timeMs <= livePosMs + 250L) {
+                activeTid = m.trackId
+            } else {
+                break
+            }
+        }
+        if (activeTid == lastDisplayedTrackId) return
+        lastDisplayedTrackId = activeTid
+
+        if (activeTid <= 1 || activeTid == SENTINEL_EMPTY_TRACKID) {
+            setStationOnlyMetadata()
+            return
+        }
+        val meta = Rpf9MetadataRepository.resolveTrackMeta(
+            index = seriesIndex,
+            trackId = activeTid,
+            fallbackAsciiHint = clip.asciiHint,
+            fallbackArtistHint = clip.artistHint,
+            stationFallback = stationTitle
+        )
+        publishResolvedTrackMetadata(meta, expectedGen, allowAlbumArt = !stationEntry.isTalkStation)
+    }
+
+    private fun publishSingleClipMetadata(clip: Rpf9ClipEntry, expectedGen: Int) {
+        if (!isMetadataEnabled()) {
+            setStationOnlyMetadata()
+            return
+        }
+        val meta = Rpf9MetadataRepository.resolveClipMeta(seriesIndex, clip, stationTitle)
+        if (meta.title.isBlank() || (meta.title == stationTitle && meta.artist == stationTitle)) {
+            setStationOnlyMetadata()
+            return
+        }
+        publishResolvedTrackMetadata(meta, expectedGen, allowAlbumArt = !stationEntry.isTalkStation)
+    }
+
+    private fun publishResolvedTrackMetadata(
+        meta: Rpf9TrackDisplayMeta,
+        expectedGen: Int,
+        allowAlbumArt: Boolean
+    ) {
+        val wantArt = allowAlbumArt && isAlbumArtEnabled()
+        activeMetadataJob?.cancel()
+        activeMetadataJob = stationScope.launch(StationDispatchers.ioDispatcher) {
+            if (!playing || playGeneration.get() != expectedGen) return@launch
+            val logo = ensureStationLogoLoadedOnIo()
+
+            if (!wantArt || meta.artist.isBlank() || meta.artist == stationTitle) {
+                val subtitle = if (meta.artist.isNotBlank() && meta.artist != stationTitle) {
+                    "${meta.artist} • $stationTitle"
+                } else {
+                    stationTitle
+                }
+                val built = buildStationMetadata(
+                    trackTitle = meta.title,
+                    trackSubtitle = subtitle,
+                    art = logo,
+                    isSongOrShow = true,
+                    cleanArtist = meta.artist,
+                    cleanAlbum = ""
+                )
+                withContext(Dispatchers.Main.immediate) {
+                    if (playing && playGeneration.get() == expectedGen) notifyMetadata(built)
+                }
+                return@launch
+            }
+
+            val cachedArt = Rpf9MetadataRepository.getCachedAlbumArt(context, meta.artist, meta.title)
+            val cachedAlbum = Rpf9MetadataRepository.getCachedAlbumName(context, meta.artist, meta.title) ?: ""
+            val subtitle = if (cachedAlbum.isNotBlank()) "${meta.artist} • $cachedAlbum" else "${meta.artist} • $stationTitle"
+            val built = buildStationMetadata(
+                trackTitle = meta.title,
+                trackSubtitle = subtitle,
+                art = cachedArt ?: logo,
+                isSongOrShow = true,
+                cleanArtist = meta.artist,
+                cleanAlbum = cachedAlbum
+            )
+            withContext(Dispatchers.Main.immediate) {
+                if (playing && playGeneration.get() == expectedGen) notifyMetadata(built)
+            }
+
+            if (cachedArt == null && playing && playGeneration.get() == expectedGen) {
+                Rpf9MetadataRepository.fetchAlbumArtAsync(context, meta.artist, meta.title) {
+                    val freshArt = Rpf9MetadataRepository.getCachedAlbumArt(context, meta.artist, meta.title) ?: logo
+                    val freshAlb = Rpf9MetadataRepository.getCachedAlbumName(context, meta.artist, meta.title) ?: ""
+                    val freshSub = if (freshAlb.isNotBlank()) "${meta.artist} • $freshAlb" else "${meta.artist} • $stationTitle"
+                    val updated = buildStationMetadata(
+                        trackTitle = meta.title,
+                        trackSubtitle = freshSub,
+                        art = freshArt,
+                        isSongOrShow = true,
+                        cleanArtist = meta.artist,
+                        cleanAlbum = freshAlb
+                    )
+                    mainHandler.post {
+                        if (playing && playGeneration.get() == expectedGen) {
+                            notifyMetadata(updated)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun removeExoListener() {
+        activeListener?.let {
+            player.exoPlayer.removeListener(it)
+            activeListener = null
+        }
+    }
+
+    private fun clearPlaybackJobs() {
+        stopMixPoller()
+        cancelDjOverlay()
+        activeMetadataJob?.cancel()
+        activeMetadataJob = null
+        removeExoListener()
+    }
+
+    override fun stop() {
+        playing = false
+        playGeneration.incrementAndGet()
+        pendingSeamlessStep = null
+        activeStep = null
+        lastDisplayedTrackId = -1
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            clearPlaybackJobs()
+            player.resetStationTrimGain()
+        } else {
+            mainHandler.post {
+                clearPlaybackJobs()
+                player.resetStationTrimGain()
+            }
+        }
+    }
+
+    override fun release() {
+        stop()
+        stationScope.cancel()
+    }
+
+    // ── TracklistCapableStation (Clean Music Playback, 100% Zero DJ Overlays) ──
+
+    override fun supportsTracklist(): Boolean = cleanTracklistItems.isNotEmpty()
+
+    override fun getCleanTracks(): List<TracklistTrack> = cleanTracklistItems
+
+    override fun playCleanTrack(
+        trackId: String,
+        player: GTRadioPlayer,
+        onTrackFinished: () -> Unit,
+        onMetadataReady: (title: String, artist: String, album: String, maxYear: Int) -> Unit
+    ) {
+        stop()
+        val clip = cleanClipById[trackId.lowercase(Locale.ROOT)] ?: cleanMusicClips.firstOrNull() ?: return
+        val meta = Rpf9MetadataRepository.resolveClipMeta(seriesIndex, clip, stationTitle)
+        val uri = Rpf9StreamRegistry.buildStreamUri(
+            archiveId = seriesIndex.archiveId,
+            adatOffset = clip.adatOffset,
+            seekMs = 0L,
+            seekable = true
+        )
+        onMetadataReady(meta.title, meta.artist, "", Rpf9MetadataRepository.ERA_MAX_YEAR)
+        mainHandler.post {
+            player.djVoiceOverlayPlayer?.stopOverlay()
+            player.resetMusicDuckGain()
+            player.resetStationTrimGain()
+            RadioTelemetryBridge.updateAudioFormat(clip.channels, clip.sampleRate)
+            player.playCleanQueue(
+                uris = listOf(uri),
+                segmentDurationsMs = listOf(clip.durationMs),
+                onEnded = onTrackFinished
+            )
+        }
+    }
+
+    override fun stopCleanTrackPlayback() {
+        stop()
+        Rpf9StreamingDataSource.clearSeekableCache()
+    }
+
+    companion object {
+        private const val DJ_DUCK_GAIN = 0.45f
+        private const val DJ_DUCK_RAMP_MS = 220L
+        private const val MIX_POLL_INTERVAL_MS = 500L
+        private const val SENTINEL_EMPTY_TRACKID = 6666
+    }
+}

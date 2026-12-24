@@ -22,7 +22,7 @@ import java.io.File
 object LibraryIndexCache {
 
     private const val CACHE_FILE_NAME = "library_index_cache.json"
-    const val CACHE_VERSION = 3
+    const val CACHE_VERSION = 4
 
     // ── Data classes ────────────────────────────────────────────────────
 

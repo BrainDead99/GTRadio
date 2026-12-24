@@ -45,6 +45,7 @@ import com.sc.gtradio.media.gen1.*
 import com.sc.gtradio.media.gen2.*
 import com.sc.gtradio.media.rpf3.*
 import com.sc.gtradio.media.rpf7.*
+import com.sc.gtradio.media.rpf9.*
 import com.sc.gtradio.media.artwork.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
@@ -316,6 +317,7 @@ open class GTRadioMusicService : MediaLibraryService() {
                     "loudness_normalization_enabled", "car_stereo_eq_enabled" -> {
                         radioAudioProcessor.updateSettings(prefs)
                         (this@GTRadioMusicService.activeStation as? Rpf3RadioStation)?.refreshVolumeTrim()
+                        (this@GTRadioMusicService.activeStation as? Rpf9RadioStation)?.refreshVolumeTrim()
                     }
                     resources.getString(R.string.news_reports_preference_key) -> {
                         if (this@GTRadioMusicService.activeStation != null) {
@@ -494,6 +496,8 @@ open class GTRadioMusicService : MediaLibraryService() {
         DynamicThemeManager.invalidateCache()
         LibraryIndexCache.invalidate(applicationContext)
         Gen3StreamBlockCache.clear()
+        Rpf9ArchiveScanner.invalidateMemoryCache()
+        Rpf9StreamingDataSource.clearSeekableCache()
         cacheHydrated = false
         serviceScope.launch(Dispatchers.IO) {
             val sharedPref = PreferenceManager.getDefaultSharedPreferences(applicationContext)
@@ -643,7 +647,7 @@ open class GTRadioMusicService : MediaLibraryService() {
                     prewarmJob?.cancel()
                     prewarmJob = null
                     val targetGroup = groupId?.let { getStationGroup(it) }
-                    if (targetGroup != null && (targetGroup.isRpf7Group || targetGroup.isRpf3Group)) {
+                    if (targetGroup != null && (targetGroup.isRpf7Group || targetGroup.isRpf3Group || targetGroup.isRpf9Group)) {
                         prewarmJob = serviceScope.launch {
                             targetGroup.prewarmGen3Archives(applicationContext)
                         }
@@ -1146,6 +1150,7 @@ open class GTRadioMusicService : MediaLibraryService() {
             cancelPendingSeamlessSwitch(restoreFadeGain = true)
             cancelNeighborPrewarm(discardSnapshots = true)
             Gen3StreamBlockCache.clear()
+            Rpf9StreamingDataSource.clearSeekableCache()
             radioPlayer.setTransitionLoading(false)
             radioPlayer.hasActiveQueueOrStation = false
             radioPlayer.notifyAvailableCommandsChanged()
@@ -2274,6 +2279,19 @@ open class GTRadioMusicService : MediaLibraryService() {
         )
 
         val stationMedia = group.stationList.find { x -> x.mediaId == mediaId } ?: return null
+        if (group.isRpf9Group) {
+            GTRadioLogger.log("GTRadioMusicService: Creating RPF9 station for ${stationMedia.mediaMetadata.title}")
+            return group.createRpf9Station(
+                group.mediaItem.mediaId,
+                stationMedia.mediaId,
+                stationMedia,
+                radioPlayer,
+                applicationContext,
+                adsEnabled,
+                weatherChatterEnabled,
+                newsReportsEnabled
+            )
+        }
         if (group.isGen1RawGroup) {
             GTRadioLogger.log("GTRadioMusicService: Creating Gen1 Raw station for ${stationMedia.mediaMetadata.title}")
             return group.createGen1RawStation(

@@ -914,6 +914,7 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
                 com.sc.gtradio.media.SeriesEra.GEN2 -> "WEATHER IN SAN ANDREAS"
                 com.sc.gtradio.media.SeriesEra.GEN3_RPF3 -> "WEATHER IN LIBERTY CITY"
                 com.sc.gtradio.media.SeriesEra.GEN3_RPF7 -> "WEATHER IN LOS SANTOS"
+                com.sc.gtradio.media.SeriesEra.GEN4_RPF9 -> "LOCAL WEATHER"
             }
             setMarqueeTextIfChanged(deck.skinWeatherHeader, cityHeader)
 
