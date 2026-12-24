@@ -155,7 +155,7 @@ class Rpf9RadioStation(
         }
     }
 
-    private val dynamicTalkShows: List<TalkShowInfo> by lazy {
+    private val resolvedTalkShows: List<TalkShowInfo> by lazy {
         if (!stationEntry.isTalkStation || stationEntry.talkShows.isEmpty()) {
             emptyList()
         } else {
@@ -789,7 +789,7 @@ class Rpf9RadioStation(
     // ── TalkTracklistCapableStation (Ordered Multi-Part Gen4 Talk Episodes) ──
 
     override fun supportsTalkTracklist(): Boolean =
-        stationEntry.isTalkStation && dynamicTalkShows.isNotEmpty()
+        stationEntry.isTalkStation && resolvedTalkShows.isNotEmpty()
 
     override fun getTalkSeriesKeys(): List<String> = listOf(TALK_SERIES_KEY)
 
@@ -797,7 +797,7 @@ class Rpf9RadioStation(
         String.format(Locale.ROOT, "%08x", stationEntry.stationHash)
 
     override fun getDynamicTalkShows(): List<TalkShowInfo>? =
-        if (stationEntry.isTalkStation) dynamicTalkShows else null
+        if (stationEntry.isTalkStation) resolvedTalkShows else null
 
     override fun getAvailableTalkEpisodeKeys(): Set<String> = talkEpisodesByKey.keys
 
