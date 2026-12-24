@@ -379,18 +379,18 @@ class Rpf9RadioDirector(
         val playNews = canNews && (!canAd || rng.nextInt(100) < 28)
         if (playNews) {
             pendingBreakSteps.addLast(
-                Rpf9BroadcastStep(newsPicker.next(), RadioSegmentType.News, cueLabel = "NEWS")
+                Rpf9BroadcastStep(newsPicker.next(), RadioSegmentType.NewsReport, cueLabel = "NEWS")
             )
             if (canAd && rng.nextInt(100) < 40) {
                 pendingBreakSteps.addLast(
-                    Rpf9BroadcastStep(advertPicker.next(), RadioSegmentType.Advert, cueLabel = "ADVERT")
+                    Rpf9BroadcastStep(advertPicker.next(), RadioSegmentType.Commercial, cueLabel = "ADVERT")
                 )
             }
         } else if (canAd) {
             val adCount = if (rng.nextInt(100) < 55) 2 else 1
             repeat(adCount) {
                 pendingBreakSteps.addLast(
-                    Rpf9BroadcastStep(advertPicker.next(), RadioSegmentType.Advert, cueLabel = "ADVERT")
+                    Rpf9BroadcastStep(advertPicker.next(), RadioSegmentType.Commercial, cueLabel = "ADVERT")
                 )
             }
         }
