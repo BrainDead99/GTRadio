@@ -423,7 +423,7 @@ class Rpf9ParserUnitTest {
             while (pos < oggBytes.size) {
                 assertEquals("OggS", String(oggBytes, pos, 4, StandardCharsets.US_ASCII))
                 val headerType = oggBytes[pos + 5].toInt() and 0xFF
-                val bb = ByteBuffer.wrap(oggBytes, pos, 27).order(ByteOrder.LITTLE_ENDIAN)
+                val bb = ByteBuffer.wrap(oggBytes, pos, 27).slice().order(ByteOrder.LITTLE_ENDIAN)
                 val granule = bb.getLong(6)
                 val numSegs = oggBytes[pos + 26].toInt() and 0xFF
                 var bodyLen = 0
