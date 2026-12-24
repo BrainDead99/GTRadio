@@ -221,6 +221,33 @@ object Rpf9TextTableParser {
         }
         return Pair(titles, artists)
     }
+
+    /**
+     * Fills any missing `<id>S` (title) and `<id>A` (artist) TrackID entries from a secondary
+     * localized `0DRP` string table without overwriting entries already present in the primary
+     * TrackID string pool.
+     */
+    fun mergeMissingTrackIdEntries(
+        primaryTitles: Map<Int, String>,
+        primaryArtists: Map<Int, String>,
+        fallbackTable: Map<Int, String>,
+        candidateIds: Iterable<Int> = 1..20_000
+    ): Pair<HashMap<Int, String>, HashMap<Int, String>> {
+        val mergedTitles = HashMap<Int, String>(primaryTitles.size + 16).apply { putAll(primaryTitles) }
+        val mergedArtists = HashMap<Int, String>(primaryArtists.size + 16).apply { putAll(primaryArtists) }
+        if (fallbackTable.isEmpty()) return Pair(mergedTitles, mergedArtists)
+
+        for (id in candidateIds) {
+            if (id <= 0) continue
+            if (!mergedTitles.containsKey(id)) {
+                fallbackTable[joaat("${id}s")]?.takeIf { it.isNotEmpty() }?.let { mergedTitles[id] = it }
+            }
+            if (!mergedArtists.containsKey(id)) {
+                fallbackTable[joaat("${id}a")]?.takeIf { it.isNotEmpty() }?.let { mergedArtists[id] = it }
+            }
+        }
+        return Pair(mergedTitles, mergedArtists)
+    }
 }
 
 /**

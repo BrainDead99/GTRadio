@@ -195,4 +195,77 @@ object Rpf9MetadataRepository {
             onDone = { onReady() }
         )
     }
+
+    /**
+     * Returns deduplicated `(artist, title)` pairs across all cached/loaded RPF9 music stations
+     * (including discrete day/night pools and every distinct `0xBD` track marker on continuous mixes).
+     * Returns an empty list if no RPF9 index is cached or loaded on this device.
+     */
+    fun getAllCachedMusicSongs(context: Context): List<Pair<String, String>> {
+        val indices = Rpf9ArchiveScanner.getCachedIndicesForBulkScan(context)
+        if (indices.isEmpty()) return emptyList()
+        val out = ArrayList<Pair<String, String>>()
+        val seen = HashSet<String>()
+        for (index in indices) {
+            for (pair in collectMusicSongs(index.stations, index.trackTitlesById, index.trackArtistsById)) {
+                val key = "${pair.first}\u0000${pair.second}"
+                if (seen.add(key)) out.add(pair)
+            }
+        }
+        return out
+    }
+
+    internal fun collectMusicSongs(
+        stations: List<Rpf9StationEntry>,
+        trackTitlesById: Map<Int, String>,
+        trackArtistsById: Map<Int, String>
+    ): List<Pair<String, String>> {
+        val out = ArrayList<Pair<String, String>>()
+        val seen = HashSet<String>()
+        for (st in stations) {
+            if (st.isTalkStation) continue
+            for (tl in st.trackLists) {
+                if (tl.category != Rpf9RelParser.TrackCategory.MUSIC &&
+                    tl.category != Rpf9RelParser.TrackCategory.MUSIC_NIGHT
+                ) {
+                    continue
+                }
+                for (clip in tl.clips) {
+                    val distinctTids = ArrayList<Int>(4)
+                    for (m in clip.trackMarkers) {
+                        val tid = m.trackId
+                        if (tid > 1 && tid != Rpf9ClipEntry.SENTINEL_EMPTY_TRACKID && !distinctTids.contains(tid)) {
+                            distinctTids.add(tid)
+                        }
+                    }
+                    if (distinctTids.isEmpty()) {
+                        val artist = formatAsciiHint(clip.artistHint)
+                        val title = formatAsciiHint(clip.asciiHint)
+                        if (artist.isNotBlank() && title.isNotBlank() && artist != st.displayName) {
+                            val key = "$artist\u0000$title"
+                            if (seen.add(key)) out.add(artist to title)
+                        }
+                    } else {
+                        for (tid in distinctTids) {
+                            val rawTitle = trackTitlesById[tid]?.trim().orEmpty()
+                            val rawArtist = trackArtistsById[tid]?.trim().orEmpty()
+                            val title = rawTitle.ifBlank {
+                                if (distinctTids.size == 1) formatAsciiHint(clip.asciiHint) else ""
+                            }
+                            val artist = rawArtist.ifBlank {
+                                if (distinctTids.size == 1) formatAsciiHint(clip.artistHint) else ""
+                            }
+                            if (artist.isNotBlank() && title.isNotBlank() &&
+                                artist != st.displayName && title != st.displayName
+                            ) {
+                                val key = "$artist\u0000$title"
+                                if (seen.add(key)) out.add(artist to title)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
 }

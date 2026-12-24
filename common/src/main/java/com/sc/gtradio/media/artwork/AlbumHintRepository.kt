@@ -45,7 +45,8 @@ object AlbumHintRepository {
         "album_hints_gen1.tsv",
         "album_hints_gen2.tsv",
         "album_hints_rpf3.tsv",
-        "album_hints_rpf7.tsv"
+        "album_hints_rpf7.tsv",
+        "album_hints_rpf9.tsv"
     )
     private const val MAX_LOOKUP_CACHE_SIZE = 2048
     private const val MAX_NORM_CACHE_SIZE = 4096
@@ -384,13 +385,14 @@ object AlbumHintRepository {
         }
     }
 
-    private fun parsePipeLine(line: String): AlbumHint? {
+    internal fun parsePipeLine(line: String): AlbumHint? {
         val len = line.length
         var start = 0
         while (start < len && line[start] <= ' ') start++
         var end = len
         while (end > start && line[end - 1] <= ' ') end--
         if (start >= end) return null
+        if (line[start] == '#') return null
         if (line.regionMatches(start, "station|", 0, 8)) return null
 
         val p0 = line.indexOf('|', start)

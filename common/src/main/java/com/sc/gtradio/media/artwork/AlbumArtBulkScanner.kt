@@ -5,6 +5,7 @@ import com.sc.gtradio.common.GTRadioLogger
 import com.sc.gtradio.media.gen2.Gen2MetadataRepository
 import com.sc.gtradio.media.rpf3.Rpf3MetadataRepository
 import com.sc.gtradio.media.rpf7.Rpf7MetadataRepository
+import com.sc.gtradio.media.rpf9.Rpf9MetadataRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -93,9 +94,29 @@ object AlbumArtBulkScanner {
                             allSongs.add(BulkScanTrackItem(artist, title, 2013, 2021))
                         }
                     }
+                    var rpf9SongCount = 0
+                    if (isActive && !AlbumArtDownloader.isBulkScanCancelled()) {
+                        val rpf9Songs = Rpf9MetadataRepository.getAllCachedMusicSongs(appCtx)
+                        rpf9SongCount = rpf9Songs.size
+                        for ((artist, title) in rpf9Songs) {
+                            allSongs.add(
+                                BulkScanTrackItem(
+                                    artist = artist,
+                                    title = title,
+                                    preferredYear = Rpf9MetadataRepository.ERA_MAX_YEAR,
+                                    maxYear = Rpf9MetadataRepository.ERA_MAX_YEAR
+                                )
+                            )
+                        }
+                    }
 
                     total = allSongs.size
-                    GTRadioLogger.log("AlbumArtScan: Starting bulk scan for $total tracks across Gen2, RPF3, and RPF7...")
+                    val eraSummary = if (rpf9SongCount > 0) {
+                        "Gen2, RPF3, RPF7, and RPF9 ($rpf9SongCount RPF9 tracks)"
+                    } else {
+                        "Gen2, RPF3, and RPF7"
+                    }
+                    GTRadioLogger.log("AlbumArtScan: Starting bulk scan for $total tracks across $eraSummary...")
 
                     var cancelled = false
                     for (item in allSongs) {

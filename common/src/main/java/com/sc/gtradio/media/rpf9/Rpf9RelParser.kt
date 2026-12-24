@@ -50,6 +50,8 @@ object Rpf9RelParser {
     // Track category hashes (music_common cid=28)
     val CAT_MUSIC = Rpf9TextTableParser.joaat("radio_track_category_music")
     val CAT_MUSIC_NIGHT = Rpf9TextTableParser.joaat("radio_track_category_music_night")
+    // Secondary mode-2 music pool category hash (11 tracks in jazz station pool)
+    const val CAT_MUSIC_SECONDARY = 0x59AFA5B6
     val CAT_DJ_BANTER = Rpf9TextTableParser.joaat("radio_track_category_dj_banter")
     val CAT_IDENT = Rpf9TextTableParser.joaat("radio_track_category_ident")
     val CAT_ADVERT = Rpf9TextTableParser.joaat("radio_track_category_advert")
@@ -73,7 +75,7 @@ object Rpf9RelParser {
     }
 
     fun classifyCategory(categoryHash: Int): TrackCategory = when (categoryHash) {
-        CAT_MUSIC -> TrackCategory.MUSIC
+        CAT_MUSIC, CAT_MUSIC_SECONDARY -> TrackCategory.MUSIC
         CAT_MUSIC_NIGHT -> TrackCategory.MUSIC_NIGHT
         CAT_DJ_BANTER, CAT_DJ_ALT -> TrackCategory.DJ_BANTER
         CAT_IDENT -> TrackCategory.IDENT

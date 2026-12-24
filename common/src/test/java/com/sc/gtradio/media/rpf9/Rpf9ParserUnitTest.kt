@@ -566,4 +566,118 @@ class Rpf9ParserUnitTest {
             )
         )
     }
+
+    @Test
+    fun mergeMissingTrackIdEntriesFillsGapsWithoutOverridingPrimaryPool() {
+        val primaryTitles = mapOf(
+            1001 to "Primary Song",
+            12003 to "Primary Episode Title"
+        )
+        val primaryArtists = mapOf(
+            1001 to "Primary Artist",
+            1128 to "Primary Only Artist"
+        )
+        val fallbackTable = mapOf(
+            Rpf9TextTableParser.joaat("1001s") to "Should Not Override Title",
+            Rpf9TextTableParser.joaat("1001a") to "Should Not Override Artist",
+            Rpf9TextTableParser.joaat("1128s") to "Recovered Title",
+            Rpf9TextTableParser.joaat("2041a") to "Recovered Full Artist",
+            Rpf9TextTableParser.joaat("2041s") to "Recovered Full Title",
+            Rpf9TextTableParser.joaat("12003a") to "Recovered Show Host"
+        )
+
+        val (mergedTitles, mergedArtists) = Rpf9TextTableParser.mergeMissingTrackIdEntries(
+            primaryTitles = primaryTitles,
+            primaryArtists = primaryArtists,
+            fallbackTable = fallbackTable
+        )
+
+        // Existing primary entries must never be overwritten
+        assertEquals("Primary Song", mergedTitles[1001])
+        assertEquals("Primary Artist", mergedArtists[1001])
+
+        // Missing-title-only, missing-artist-only, and missing-both IDs are dynamically recovered
+        assertEquals("Primary Only Artist", mergedArtists[1128])
+        assertEquals("Recovered Title", mergedTitles[1128])
+        assertEquals("Recovered Full Artist", mergedArtists[2041])
+        assertEquals("Recovered Full Title", mergedTitles[2041])
+        assertEquals("Recovered Show Host", mergedArtists[12003])
+        assertEquals("Primary Episode Title", mergedTitles[12003])
+    }
+
+    @Test
+    fun classifyCategoryMapsSecondaryMode2PoolToMusic() {
+        assertEquals(Rpf9RelParser.TrackCategory.MUSIC, Rpf9RelParser.classifyCategory(Rpf9RelParser.CAT_MUSIC))
+        assertEquals(Rpf9RelParser.TrackCategory.MUSIC_NIGHT, Rpf9RelParser.classifyCategory(Rpf9RelParser.CAT_MUSIC_NIGHT))
+        assertEquals(Rpf9RelParser.TrackCategory.MUSIC, Rpf9RelParser.classifyCategory(0x59AFA5B6))
+        assertEquals(Rpf9RelParser.TrackCategory.MUSIC, Rpf9RelParser.classifyCategory(Rpf9RelParser.CAT_MUSIC_SECONDARY))
+    }
+
+    @Test
+    fun collectMusicSongsIncludesDayNightAndContinuousMixMarkersAndSkipsTalk() {
+        val discreteDay = testClip(0x1000L, 210_000L, trackId = 1001)
+        val discreteNight = testClip(0x2000L, 220_000L, trackId = 1002)
+        val mixClip = testClip(0x3000L, 3_600_000L, trackId = -1).copy(
+            trackMarkers = listOf(
+                Rpf9AdatParser.TrackIdMarker(trackId = 6666, frameOffset = 0L, timeMs = 0L),
+                Rpf9AdatParser.TrackIdMarker(trackId = 1003, frameOffset = 48_000L, timeMs = 1_000L),
+                Rpf9AdatParser.TrackIdMarker(trackId = 1001, frameOffset = 4_800_000L, timeMs = 100_000L), // shared duplicate
+                Rpf9AdatParser.TrackIdMarker(trackId = 1004, frameOffset = 9_600_000L, timeMs = 200_000L)
+            )
+        )
+        val talkClip = testClip(0x4000L, 300_000L, trackId = 3101)
+
+        val stations = listOf(
+            Rpf9StationEntry(
+                stationHash = 1,
+                displayNameHash = 1,
+                displayName = "Music Station",
+                wheelPosition = 1000,
+                volumeOffsetDb = 0f,
+                isTalkStation = false,
+                isContinuousMix = false,
+                trackLists = listOf(
+                    Rpf9TrackListEntry(10, Rpf9RelParser.TrackCategory.MUSIC, listOf(discreteDay)),
+                    Rpf9TrackListEntry(11, Rpf9RelParser.TrackCategory.MUSIC_NIGHT, listOf(discreteNight))
+                )
+            ),
+            Rpf9StationEntry(
+                stationHash = 2,
+                displayNameHash = 2,
+                displayName = "Mix Station",
+                wheelPosition = 2000,
+                volumeOffsetDb = 0f,
+                isTalkStation = false,
+                isContinuousMix = true,
+                trackLists = listOf(
+                    Rpf9TrackListEntry(20, Rpf9RelParser.TrackCategory.MUSIC, listOf(mixClip))
+                )
+            ),
+            Rpf9StationEntry(
+                stationHash = 3,
+                displayNameHash = 3,
+                displayName = "Talk Station",
+                wheelPosition = 3000,
+                volumeOffsetDb = 0f,
+                isTalkStation = true,
+                isContinuousMix = false,
+                trackLists = listOf(
+                    Rpf9TrackListEntry(30, Rpf9RelParser.TrackCategory.MUSIC, listOf(talkClip))
+                )
+            )
+        )
+        val titles = mapOf(1001 to "Song One", 1002 to "Song Two", 1003 to "Mix Alpha", 1004 to "Mix Beta", 3101 to "Talk Show")
+        val artists = mapOf(1001 to "Artist One", 1002 to "Artist Two", 1003 to "Artist Three", 1004 to "Artist Four", 3101 to "Host")
+
+        val songs = Rpf9MetadataRepository.collectMusicSongs(stations, titles, artists)
+        assertEquals(
+            listOf(
+                "Artist One" to "Song One",
+                "Artist Two" to "Song Two",
+                "Artist Three" to "Mix Alpha",
+                "Artist Four" to "Mix Beta"
+            ),
+            songs
+        )
+    }
 }

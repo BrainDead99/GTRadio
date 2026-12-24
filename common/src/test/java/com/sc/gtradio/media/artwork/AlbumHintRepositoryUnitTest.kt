@@ -6,6 +6,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.text.Normalizer
 import java.util.Locale
 
@@ -191,5 +192,65 @@ class AlbumHintRepositoryUnitTest {
         }
         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
         assertTrue("Expected 1,000 cached lookups in <50ms, took ${elapsedMs}ms", elapsedMs < 50L)
+    }
+
+    @Test
+    fun rpf9AlbumHintsAssetParsesCleanlyAndResolvesAllStatuses() {
+        val tsvFile = listOf(
+            File("src/main/assets/album_hints_rpf9.tsv"),
+            File("common/src/main/assets/album_hints_rpf9.tsv")
+        ).firstOrNull { it.isFile }
+        assertNotNull("Expected album_hints_rpf9.tsv asset on disk", tsvFile)
+
+        val validStatuses = setOf("STUDIO_LP", "SINGLE_EP", "CANONICAL_OST_COMP", "NO_ART")
+        val parsedHints = ArrayList<AlbumHint>(850)
+        var malformedLines = 0
+        tsvFile!!.useLines(Charsets.UTF_8) { seq ->
+            seq.forEachIndexed { idx, rawLine ->
+                val trimmed = rawLine.trim()
+                if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("station|")) {
+                    return@forEachIndexed
+                }
+                val cols = rawLine.split('|')
+                if (cols.size != 8) {
+                    malformedLines++
+                    return@forEachIndexed
+                }
+                val hint = AlbumHintRepository.parsePipeLine(rawLine)
+                if (hint == null || hint.status !in validStatuses || hint.year !in 1900..2026) {
+                    malformedLines++
+                } else {
+                    parsedHints.add(hint)
+                }
+            }
+        }
+
+        assertEquals("Expected zero malformed lines in album_hints_rpf9.tsv", 0, malformedLines)
+        assertEquals("Expected all 820 verified RPF9 station-track rows", 820, parsedHints.size)
+
+        AlbumHintRepository.loadHintsForTest(parsedHints)
+
+        val studioHit = AlbumHintRepository.findHintIfLoaded("METALLICA", "Master Of Puppets")
+        assertNotNull(studioHit)
+        assertEquals("Master of Puppets", studioHit?.effectiveAlbum)
+        assertEquals(1986, studioHit?.year)
+        assertEquals("STUDIO_LP", studioHit?.status)
+
+        val singleHit = AlbumHintRepository.findHintIfLoaded("DJ KOZE", "XTC")
+        assertNotNull(singleHit)
+        assertEquals("XTC", singleHit?.effectiveAlbum)
+        assertEquals(2015, singleHit?.year)
+        assertEquals("SINGLE_EP", singleHit?.status)
+
+        val compHit = AlbumHintRepository.findHintIfLoaded("NEW ORDER", "Thieves Like Us")
+        assertNotNull(compHit)
+        assertEquals("Substance", compHit?.effectiveAlbum)
+        assertEquals(1987, compHit?.year)
+        assertEquals("CANONICAL_OST_COMP", compHit?.status)
+
+        val noArtHit = AlbumHintRepository.findHintIfLoaded("LARRY LATENIGHT", "Addicted")
+        assertNotNull(noArtHit)
+        assertEquals(2026, noArtHit?.year)
+        assertEquals("NO_ART", noArtHit?.status)
     }
 }

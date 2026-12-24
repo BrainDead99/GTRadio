@@ -239,7 +239,7 @@ object Rpf9StreamRegistry {
 object Rpf9ArchiveScanner {
 
     private const val CACHE_MAGIC = 0x58493952 // "R9IX" LE
-    private const val CACHE_FORMAT_VERSION = 2
+    private const val CACHE_FORMAT_VERSION = 3
 
     const val MIN_TALK_EPISODE_PART_MS = 60_000L
 
@@ -275,6 +275,32 @@ object Rpf9ArchiveScanner {
 
     fun invalidateMemoryCache() {
         memoryCache.clear()
+    }
+
+    /**
+     * Returns all currently memory-cached or persistently cached RPF9 series indices for
+     * offline bulk album art scanning. Returns an empty list on devices without RPF9 installed.
+     */
+    fun getCachedIndicesForBulkScan(context: Context): List<Rpf9SeriesIndex> {
+        val inMemory = memoryCache.values.toList()
+        if (inMemory.isNotEmpty()) return inMemory
+        val dir = context.applicationContext.filesDir ?: return emptyList()
+        val cacheFiles = dir.listFiles { f ->
+            f.isFile && f.name.startsWith("rpf9_index_cache_") && f.name.endsWith(".bin")
+        } ?: return emptyList()
+        if (cacheFiles.isEmpty()) return emptyList()
+        val loaded = ArrayList<Rpf9SeriesIndex>(cacheFiles.size)
+        for (file in cacheFiles) {
+            val archiveId = file.name.removePrefix("rpf9_index_cache_").removeSuffix(".bin")
+            readBinaryCacheFromFile(
+                file = file,
+                archiveId = archiveId,
+                audioRpfUri = Uri.EMPTY,
+                dataRpfUri = null,
+                expectedCacheKey = null
+            )?.let { loaded.add(it) }
+        }
+        return loaded
     }
 
     /**
@@ -718,11 +744,16 @@ object Rpf9ArchiveScanner {
                     }
                 }
 
+                val (mergedTitles, mergedArtists) = Rpf9TextTableParser.mergeMissingTrackIdEntries(
+                    primaryTitles = trackTitles.orEmpty(),
+                    primaryArtists = trackArtists.orEmpty(),
+                    fallbackTable = displayNames.orEmpty()
+                )
                 Rpf9TextBundle(
                     channelRosterIds = channelRosterIds.orEmpty(),
                     displayNamesByHash = displayNames.orEmpty(),
-                    trackTitlesById = trackTitles.orEmpty(),
-                    trackArtistsById = trackArtists.orEmpty()
+                    trackTitlesById = mergedTitles,
+                    trackArtistsById = mergedArtists
                 )
             }
         }
@@ -1281,7 +1312,22 @@ object Rpf9ArchiveScanner {
         dataRpfUri: Uri?,
         expectedCacheKey: String
     ): Rpf9SeriesIndex? {
-        val file = cacheFile(context, archiveId)
+        return readBinaryCacheFromFile(
+            file = cacheFile(context, archiveId),
+            archiveId = archiveId,
+            audioRpfUri = audioRpfUri,
+            dataRpfUri = dataRpfUri,
+            expectedCacheKey = expectedCacheKey
+        )
+    }
+
+    private fun readBinaryCacheFromFile(
+        file: File,
+        archiveId: String,
+        audioRpfUri: Uri,
+        dataRpfUri: Uri?,
+        expectedCacheKey: String?
+    ): Rpf9SeriesIndex? {
         if (!file.exists()) return null
         val t0 = SystemClock.uptimeMillis()
         return try {
@@ -1289,7 +1335,8 @@ object Rpf9ArchiveScanner {
             DataInputStream(BufferedInputStream(FileInputStream(file), 65_536)).use { dis ->
                 if (dis.readInt() != CACHE_MAGIC) return null
                 if (dis.readInt() != CACHE_FORMAT_VERSION) return null
-                if (dis.readUTF() != expectedCacheKey) return null
+                val storedKey = dis.readUTF()
+                if (expectedCacheKey != null && storedKey != expectedCacheKey) return null
 
                 val stCnt = dis.readInt()
                 val stations = ArrayList<Rpf9StationEntry>(stCnt)
