@@ -913,4 +913,633 @@ class Rpf9ParserUnitTest {
             tempDir.deleteRecursively()
         }
     }
+
+    // ── Stage 4B (Dual-Mode, Cache v5, Speech Banks, cid=7, Unmixed Resolution) Tests ──
+
+    @Test
+    fun speech2CommonV18VoiceParsingAndWaveClassification() {
+        // Verify joaatPartial + joaatFinalize equivalence with full joaat
+        val pIntro = Rpf9SpeechParser.PARTIAL_DJ_INTRO
+        assertEquals(0x166B08EF, pIntro)
+        assertEquals(
+            Rpf9TextTableParser.joaat("dj_intro_01") and 0x1FFFFFFF,
+            Rpf9SpeechParser.expandContextWaveHashes29(pIntro, 1)[0]
+        )
+        assertEquals(
+            Rpf9TextTableParser.joaat("dj_to_news_02") and 0x1FFFFFFF,
+            Rpf9SpeechParser.expandContextWaveHashes29(Rpf9SpeechParser.PARTIAL_DJ_TO_NEWS, 2)[1]
+        )
+
+        // Build synthetic speech2_common v18 binary REL container (terminates after object table)
+        val voiceHash = 0x1234ABCD
+        val pTrackIntro = Rpf9TextTableParser.joaatPartial("dj_intro_SAMPLE_TRACK")
+        val contexts = listOf(
+            Triple(Rpf9SpeechParser.PARTIAL_DJ_INTRO, 4, 2),
+            Triple(Rpf9SpeechParser.PARTIAL_DJ_TO_NEWS, 4, 1),
+            Triple(Rpf9SpeechParser.PARTIAL_DJ_TOD_MORNING, 4, 1),
+            Triple(Rpf9SpeechParser.PARTIAL_DJ_WEATHER_BAD, 4, 1),
+            Triple(pTrackIntro, 4, 1)
+        )
+        val objSize = 4 + contexts.size * 8
+        val dataSize = 4 + objSize // 4-byte changelist + 1 voice object
+        val relBytes = ByteArray(8 + dataSize + 4 + 4 + 4 + 8)
+        val bb = ByteBuffer.wrap(relBytes).order(ByteOrder.LITTLE_ENDIAN)
+        bb.putInt(0, Rpf9SpeechParser.REL_VERSION_SPEECH2)
+        bb.putInt(4, dataSize)
+        bb.putInt(8, 0x045A88EA) // changelist
+        val objAbs = 12
+        bb.putInt(objAbs, contexts.size)
+        for ((idx, triple) in contexts.withIndex()) {
+            val eOff = objAbs + 4 + idx * 8
+            bb.putInt(eOff, triple.first)
+            bb.putShort(eOff + 4, triple.second.toShort())
+            bb.putShort(eOff + 6, triple.third.toShort())
+        }
+        var p = 8 + dataSize
+        bb.putInt(p, 0); p += 4 // sec1Len
+        bb.putInt(p, 0); p += 4 // sec2Len
+        bb.putInt(p, 1); p += 4 // numObjs
+        bb.putInt(p, voiceHash)
+        bb.putInt(p + 4, 4) // relOffset inside data section (after changelist)
+
+        val parsed = Rpf9SpeechParser.parseSpeech2Rel(relBytes, radioBanksOnly = true)
+        assertEquals(1, parsed.size)
+        val voice = parsed[voiceHash]
+        assertNotNull(voice)
+        assertEquals(4, voice!!.bankIndex)
+        assertEquals(5, voice.contexts.size)
+
+        // Also include an unregistered track outro wave (verifying direct cid=12 hash recovery)
+        val unregisteredOutroH29 = Rpf9TextTableParser.joaat("dj_outro_SAMPLE_TRACK_01") and 0x1FFFFFFF
+        val bankWaves = listOf(
+            Rpf9AdatParser.BankWaveHeader(0, Rpf9TextTableParser.joaat("dj_intro_01") and 0x1FFFFFFF, 0x200, 1024, 48_000L, 48_000, 1, 0x0B),
+            Rpf9AdatParser.BankWaveHeader(1, Rpf9TextTableParser.joaat("dj_to_news_01") and 0x1FFFFFFF, 0x600, 1024, 48_000L, 48_000, 1, 0x0B),
+            Rpf9AdatParser.BankWaveHeader(2, Rpf9TextTableParser.joaat("dj_tod_morning_01") and 0x1FFFFFFF, 0xA00, 1024, 48_000L, 48_000, 1, 0x0B),
+            Rpf9AdatParser.BankWaveHeader(3, Rpf9TextTableParser.joaat("dj_weather_bad_01") and 0x1FFFFFFF, 0xE00, 1024, 48_000L, 48_000, 1, 0x0B),
+            Rpf9AdatParser.BankWaveHeader(4, Rpf9TextTableParser.joaat("dj_intro_SAMPLE_TRACK_01") and 0x1FFFFFFF, 0x1200, 1024, 48_000L, 48_000, 1, 0x0B),
+            Rpf9AdatParser.BankWaveHeader(5, unregisteredOutroH29, 0x1600, 1024, 48_000L, 48_000, 2, 0x0B)
+        )
+        val sampleTrack = testClip(0x5000L, 180_000L, trackId = 7001).copy(asciiHint = "SAMPLE_TRACK")
+        val classified = Rpf9SpeechParser.classifyBankWaves(
+            fileIndex = 2,
+            adatOffset = 0x4000L,
+            bankWaves = bankWaves,
+            voiceTable = voice,
+            stationMusicClips = listOf(sampleTrack),
+            trackTitlesById = mapOf(7001 to "Sample Track")
+        )
+        assertEquals(6, classified.size)
+        assertEquals(Rpf9SpeechCategory.GENERIC_INTRO, classified[0].category)
+        assertEquals(Rpf9SpeechCategory.TO_NEWS, classified[1].category)
+        assertEquals(Rpf9SpeechCategory.TOD_MORNING, classified[2].category)
+        assertEquals(Rpf9SpeechCategory.WEATHER_BAD, classified[3].category)
+        assertEquals(Rpf9SpeechCategory.TRACK_INTRO, classified[4].category)
+        assertEquals(Rpf9SpeechParser.speechTrackKey(sampleTrack), classified[4].targetTrackKey)
+        assertEquals(Rpf9SpeechCategory.TRACK_OUTRO, classified[5].category)
+        assertEquals(Rpf9SpeechParser.speechTrackKey(sampleTrack), classified[5].targetTrackKey)
+        assertEquals(2, classified[5].channels)
+        assertEquals(2, classified[5].fileIndex)
+    }
+
+    @Test
+    fun nonStreamed0x76BankParsingAndMonoStereoOggOpusFraming() {
+        // Build synthetic non-streamed 0x76 wave-bank ADAT with 2 waves:
+        // - Wave 0: 1ch mono (TOC 0xF8), 3 packets, partial block (< 2048 B)
+        // - Wave 1: 2ch stereo (TOC 0xFC), 4 packets, 2048 B block
+        val w0Payload = ByteArray(100)
+        var bp = 0
+        repeat(3) {
+            w0Payload[bp] = 16; w0Payload[bp + 1] = 0
+            w0Payload[bp + 2] = 0xF8.toByte() // 20ms mono CELT FB (960 frames)
+            bp += 18
+        }
+        w0Payload[bp] = 0xFF.toByte(); w0Payload[bp + 1] = 0xFF.toByte()
+
+        val w1Payload = ByteArray(2048)
+        bp = 0
+        repeat(4) {
+            w1Payload[bp] = 20; w1Payload[bp + 1] = 0
+            w1Payload[bp + 2] = 0xFC.toByte() // 20ms stereo CELT FB (960 frames)
+            bp += 22
+        }
+        w1Payload[bp] = 0xFF.toByte(); w1Payload[bp + 1] = 0xFF.toByte()
+
+        val hdrSize = 16 + 8 + 4 * 8 // magic/flags/count/hdrSize + 2*si + 4*chunkDesc (2 chunks per wave: 0x76 + 0x55)
+        val w0FmtOff = hdrSize
+        val w1FmtOff = w0FmtOff + 32
+        val w0DataOff = w1FmtOff + 32
+        val w1DataOff = w0DataOff + w0Payload.size
+        val totalSize = w1DataOff + w1Payload.size
+        val adat = ByteArray(totalSize)
+        val bb = ByteBuffer.wrap(adat).order(ByteOrder.LITTLE_ENDIAN)
+
+        bb.putInt(0, Rpf9AdatParser.MAGIC_ADAT)
+        bb.putInt(4, 0x00000001) // non-streamed (FLAG_IS_STREAMED unset)
+        bb.putInt(8, 2) // 2 waves
+        bb.putInt(12, hdrSize)
+
+        val h0 = 0x01234567
+        val h1 = 0x07654321
+        bb.putInt(16, (2 shl 29) or h0)
+        bb.putInt(20, (2 shl 29) or h1)
+
+        fun packDesc(tag: Int, off: Int, sz: Int): Long =
+            (off.toLong() and 0x0FFFFFFFL) or ((sz.toLong() and 0x0FFFFFFFL) shl 28) or ((tag.toLong() and 0xFFL) shl 56)
+
+        bb.putLong(24, packDesc(Rpf9AdatParser.CHUNK_TAG_WAVE_FORMAT, w0FmtOff, 32))
+        bb.putLong(32, packDesc(Rpf9AdatParser.CHUNK_TAG_AUDIO_DATA, w0DataOff, w0Payload.size))
+        bb.putLong(40, packDesc(Rpf9AdatParser.CHUNK_TAG_WAVE_FORMAT, w1FmtOff, 32))
+        bb.putLong(48, packDesc(Rpf9AdatParser.CHUNK_TAG_AUDIO_DATA, w1DataOff, w1Payload.size))
+
+        // 0x76 format chunk 0 (mono, 2880 interleaved samples = 2880 frames)
+        bb.putInt(w0FmtOff, 2880)
+        bb.putShort(w0FmtOff + 8, 48_000.toShort())
+        adat[w0FmtOff + 0x1C] = Rpf9AdatParser.CODEC_OPUS.toByte()
+        adat[w0FmtOff + 0x1D] = 1
+
+        // 0x76 format chunk 1 (stereo, 7680 interleaved samples = 3840 frames)
+        bb.putInt(w1FmtOff, 7680)
+        bb.putShort(w1FmtOff + 8, 48_000.toShort())
+        adat[w1FmtOff + 0x1C] = Rpf9AdatParser.CODEC_OPUS.toByte()
+        adat[w1FmtOff + 0x1D] = 2
+
+        System.arraycopy(w0Payload, 0, adat, w0DataOff, w0Payload.size)
+        System.arraycopy(w1Payload, 0, adat, w1DataOff, w1Payload.size)
+
+        val tmp = File.createTempFile("rpf9_bank_test", ".adat")
+        try {
+            tmp.writeBytes(adat)
+            RandomAccessFile(tmp, "r").use { raf ->
+                val summary = Rpf9AdatParser.parseHeaderForScan(
+                    channel = raf.channel,
+                    adatOffset = 0L,
+                    initialPage = adat.copyOf(minOf(4096, adat.size)),
+                    rpfIndex = 5,
+                    rpfOffset = 0L,
+                    fileIndex = 3,
+                    parseBankWaves = true
+                )
+                assertNotNull(summary)
+                assertFalse(summary!!.isStreamed)
+                assertEquals(3, summary.fileIndex)
+                assertEquals(2, summary.bankWaves.size)
+
+                val bw0 = summary.bankWaves[0]
+                assertEquals(h0, bw0.hash29)
+                assertEquals(1, bw0.channels)
+                assertEquals(48_000, bw0.sampleRate)
+                assertEquals(2880L, bw0.totalFrames)
+                assertEquals(w0DataOff, bw0.dataRelOffset)
+                assertEquals(w0Payload.size, bw0.dataSize)
+
+                val bw1 = summary.bankWaves[1]
+                assertEquals(h1, bw1.hash29)
+                assertEquals(2, bw1.channels)
+                assertEquals(48_000, bw1.sampleRate)
+                assertEquals(3840L, bw1.totalFrames)
+
+                // Verify Ogg Opus synthesis for both mono (ch=1) and stereo (ch=2)
+                for ((wave, payload, expectedCh) in listOf(
+                    Triple(bw0, w0Payload, 1),
+                    Triple(bw1, w1Payload, 2)
+                )) {
+                    val ogg = Rpf9StreamingDataSource.synthesizeBankWaveOggOpus(
+                        c55Bytes = payload,
+                        channels = wave.channels,
+                        sampleRate = wave.sampleRate,
+                        totalFrames = wave.totalFrames,
+                        serial = 0x11223344 + expectedCh
+                    )
+                    assertEquals("OggS", String(ogg, 0, 4, StandardCharsets.US_ASCII))
+                    // OpusHead starts right after 28-byte BOS Ogg header (27 + 1 segment byte)
+                    assertEquals("OpusHead", String(ogg, 28, 8, StandardCharsets.US_ASCII))
+                    assertEquals(expectedCh, ogg[28 + 9].toInt() and 0xFF)
+
+                    var pos = 0
+                    var lastFlags = 0
+                    while (pos < ogg.size) {
+                        assertEquals("OggS", String(ogg, pos, 4, StandardCharsets.US_ASCII))
+                        lastFlags = ogg[pos + 5].toInt() and 0xFF
+                        val segs = ogg[pos + 26].toInt() and 0xFF
+                        var body = 0
+                        for (s in 0 until segs) body += ogg[pos + 27 + s].toInt() and 0xFF
+                        val len = 27 + segs + body
+                        val copy = ogg.copyOfRange(pos, pos + len)
+                        val crc = ByteBuffer.wrap(copy, 22, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                        copy[22] = 0; copy[23] = 0; copy[24] = 0; copy[25] = 0
+                        assertEquals(crc, Rpf9StreamingDataSource.computeOggCrc32(copy))
+                        pos += len
+                    }
+                    assertEquals(ogg.size, pos)
+                    assertTrue("Expected EOS flag on bank wave ch=$expectedCh", (lastFlags and 0x04) != 0)
+                }
+            }
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    @Test
+    fun musicCommonCid7ParsesArtistAtOffset0x04AndDualDjVoicesFromCid31() {
+        fun buildRel(
+            version: Int,
+            objects: List<Pair<Int, ByteArray>>,
+            exts: List<Pair<Int, Int>>,
+            patches: List<Int>
+        ): ByteArray {
+            val dataOut = ByteArrayOutputStream()
+            val clBuf = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(0x045A88EA).array()
+            dataOut.write(clBuf)
+            val objEntries = ArrayList<Pair<Int, Int>>(objects.size)
+            for ((nh, body) in objects) {
+                objEntries.add(nh to dataOut.size())
+                dataOut.write(body)
+            }
+            val dataBytes = dataOut.toByteArray()
+            val out = ByteArrayOutputStream()
+            fun putI(v: Int) {
+                val b = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(v).array()
+                out.write(b)
+            }
+            putI(version)
+            putI(dataBytes.size)
+            out.write(dataBytes)
+            putI(0) // sec1
+            putI(0) // sec2
+            putI(objEntries.size)
+            for ((nh, relOff) in objEntries) {
+                putI(nh); putI(relOff)
+            }
+            putI(0); putI(0); putI(0) // T0, T1, T2
+            putI(exts.size)
+            for ((eh, ef) in exts) {
+                putI(eh); putI(ef)
+            }
+            putI(patches.size)
+            for (pOff in patches) putI(pOff)
+            return out.toByteArray()
+        }
+
+        // Sounds REL: 1 StreamingSound (cid=8) -> 1 StreamContainer (cid=12)
+        val soundHash = 0x10000001
+        val streamContHash = 0x10000002
+        val sndObj = ByteArray(25).apply {
+            this[0] = 8
+            ByteBuffer.wrap(this).order(ByteOrder.LITTLE_ENDIAN).apply {
+                putInt(0x0F, 180_000)
+                put(0x14, 1)
+                putInt(0x15, 0) // ext[0] -> streamContHash
+            }
+        }
+        val contObj = ByteArray(16).apply {
+            this[0] = 12
+            this[1] = 0x00
+            ByteBuffer.wrap(this).order(ByteOrder.LITTLE_ENDIAN).apply {
+                putInt(2, 0x22222222)
+                putInt(6, 0x03334444)
+                put(12, 2)
+            }
+        }
+        val soundsRelBytes = buildRel(
+            version = Rpf9RelParser.REL_VERSION_SOUNDS,
+            objects = listOf(soundHash to sndObj, streamContHash to contObj),
+            exts = listOf(streamContHash to Rpf9RelParser.EXT_FLAG_SOUNDS),
+            patches = listOf(8 + 4 + 0x15) // absOffset of ext ref inside sndObj
+        )
+
+        // Music REL: cid=7 Artist (ASCII at +0x04!), cid=12 TrackMeta, cid=15 TrackSettings,
+        // cid=17 TrackList, 2x cid=56 Voices, cid=31 Dual-DJ Selector, cid=16 StationSettings
+        val hArtist = 0x20000001
+        val hMeta = 0x20000002
+        val hTrack = 0x20000003
+        val hTl = 0x20000004
+        val hVoice1Obj = 0x20000005
+        val hVoice2Obj = 0x20000006
+        val hSelector = 0x20000007
+        val hStation = 0x20000008
+        val gameVoice1 = 0x77770001
+        val gameVoice2 = 0x77770002
+
+        val artistBytes = ByteArray(0x4C).apply {
+            this[0] = 7; this[1] = 0xAA.toByte(); this[2] = 0xAA.toByte(); this[3] = 0xAA.toByte()
+            "SYNTHETIC_ARTIST".toByteArray(StandardCharsets.US_ASCII).copyInto(this, 0x04)
+        }
+        val metaBytes = ByteArray(0x78).apply {
+            this[0] = 12
+            "SYNTHETIC_TITLE".toByteArray(StandardCharsets.US_ASCII).copyInto(this, 0x0C)
+            ByteBuffer.wrap(this).order(ByteOrder.LITTLE_ENDIAN).putInt(0x64, 0) // ext[0] -> hArtist
+        }
+        val trackBytes = ByteArray(20).apply {
+            this[0] = 15
+            ByteBuffer.wrap(this).order(ByteOrder.LITTLE_ENDIAN).apply {
+                putInt(0x0C, 1) // ext[1] -> soundHash
+                putInt(0x10, 2) // ext[2] -> hMeta
+            }
+        }
+        val tlBytes = ByteArray(0x50).apply {
+            this[0] = 17
+            ByteBuffer.wrap(this).order(ByteOrder.LITTLE_ENDIAN).apply {
+                putInt(0x08, 3) // ext[3] -> CAT_MUSIC
+                putInt(0x48, 1) // inlineCnt = 1
+                putInt(0x4C, 4) // ext[4] -> hTrack
+            }
+        }
+        val v1Bytes = ByteArray(16).apply {
+            this[0] = 56
+            ByteBuffer.wrap(this).order(ByteOrder.LITTLE_ENDIAN).putInt(0x08, 5) // ext[5] -> gameVoice1
+        }
+        val v2Bytes = ByteArray(16).apply {
+            this[0] = 56
+            ByteBuffer.wrap(this).order(ByteOrder.LITTLE_ENDIAN).putInt(0x08, 6) // ext[6] -> gameVoice2
+        }
+        val selBytes = ByteArray(24).apply {
+            this[0] = 31
+            ByteBuffer.wrap(this).order(ByteOrder.LITTLE_ENDIAN).apply {
+                putInt(0x08, 7) // ext[7] -> hVoice1Obj
+                putInt(0x14, 8) // ext[8] -> hVoice2Obj
+            }
+        }
+        val stBytes = ByteArray(0x4C).apply {
+            this[0] = 16
+            this[1] = 0x00 // visible
+            ByteBuffer.wrap(this).order(ByteOrder.LITTLE_ENDIAN).apply {
+                putInt(0x08, Rpf9TextTableParser.joaat("radio_synth_test"))
+                putInt(0x0C, 1000) // wheelPosition
+                putFloat(0x10, -2.0f)
+                putInt(0x1C, 9) // ext[9] -> hSelector
+                putInt(0x3C, 1) // numTrackLists = 1
+                putInt(0x40, 10) // ext[10] -> hTl
+            }
+        }
+
+        val objs = listOf(
+            hArtist to artistBytes,
+            hMeta to metaBytes,
+            hTrack to trackBytes,
+            hTl to tlBytes,
+            hVoice1Obj to v1Bytes,
+            hVoice2Obj to v2Bytes,
+            hSelector to selBytes,
+            hStation to stBytes
+        )
+        // Compute absOffsets (8 + 4 + cumulative size)
+        val absOffs = HashMap<Int, Int>()
+        var cur = 12
+        for ((nh, b) in objs) {
+            absOffs[nh] = cur
+            cur += b.size
+        }
+        val exts = listOf(
+            hArtist to Rpf9RelParser.EXT_FLAG_MUSIC,
+            soundHash to Rpf9RelParser.EXT_FLAG_SOUNDS,
+            hMeta to Rpf9RelParser.EXT_FLAG_MUSIC,
+            Rpf9RelParser.CAT_MUSIC to Rpf9RelParser.EXT_FLAG_MUSIC,
+            hTrack to Rpf9RelParser.EXT_FLAG_MUSIC,
+            gameVoice1 to Rpf9RelParser.EXT_FLAG_GAME,
+            gameVoice2 to Rpf9RelParser.EXT_FLAG_GAME,
+            hVoice1Obj to Rpf9RelParser.EXT_FLAG_MUSIC,
+            hVoice2Obj to Rpf9RelParser.EXT_FLAG_MUSIC,
+            hSelector to Rpf9RelParser.EXT_FLAG_MUSIC,
+            hTl to Rpf9RelParser.EXT_FLAG_MUSIC
+        )
+        val patches = listOf(
+            absOffs[hMeta]!! + 0x64,
+            absOffs[hTrack]!! + 0x0C,
+            absOffs[hTrack]!! + 0x10,
+            absOffs[hTl]!! + 0x08,
+            absOffs[hTl]!! + 0x4C,
+            absOffs[hVoice1Obj]!! + 0x08,
+            absOffs[hVoice2Obj]!! + 0x08,
+            absOffs[hSelector]!! + 0x08,
+            absOffs[hSelector]!! + 0x14,
+            absOffs[hStation]!! + 0x1C,
+            absOffs[hStation]!! + 0x40
+        )
+        val musicRelBytes = buildRel(Rpf9RelParser.REL_VERSION_MUSIC, objs, exts, patches)
+
+        val musicRel = Rpf9RelParser.parseRelContainer(musicRelBytes)
+        val soundsRel = Rpf9RelParser.parseRelContainer(soundsRelBytes)
+        assertNotNull(musicRel)
+        assertNotNull(soundsRel)
+
+        val graph = Rpf9RelParser.buildMusicGraph(musicRel!!, soundsRel!!, Rpf9TextBundle())
+        assertEquals(1, graph.broadcastStations.size)
+        val st = graph.broadcastStations[0]
+        assertEquals(listOf(gameVoice1, gameVoice2), st.djVoiceHashes)
+        val parsedTrack = st.trackLists[0].tracks[0]
+        assertEquals("SYNTHETIC_TITLE", parsedTrack.asciiHint)
+        // Verifies fix at Rpf9RelParser.kt: reads cid=7 from +0x04 without truncating first 8 chars
+        assertEquals("SYNTHETIC_ARTIST", parsedTrack.artistHint)
+        assertEquals(1, graph.allMusicTrackSettings.size)
+    }
+
+    @Test
+    fun offsetZeroConfigBootstrapAndCacheV5MultiFileRoundTrip() {
+        fun zlibCompressChunks(payload: ByteArray): ByteArray {
+            val out = ByteArrayOutputStream()
+            var pos = 0
+            while (pos < payload.size) {
+                val end = minOf(pos + 65_536, payload.size)
+                val def = java.util.zip.Deflater()
+                def.setInput(payload, pos, end - pos)
+                def.finish()
+                val tmp = ByteArray(8192)
+                while (!def.finished()) {
+                    val n = def.deflate(tmp)
+                    if (n > 0) out.write(tmp, 0, n)
+                }
+                def.end()
+                while (out.size() % 16 != 0) out.write(0)
+                pos = end
+            }
+            while (out.size() % 2048 != 0) out.write(0)
+            return out.toByteArray()
+        }
+
+        // Build synthetic standalone audio_config.rpf starting directly at offset 0 (Mode 2)
+        val musicStub = ByteArray(128).apply {
+            ByteBuffer.wrap(this).order(ByteOrder.LITTLE_ENDIAN).apply {
+                putInt(0, Rpf9RelParser.REL_VERSION_MUSIC)
+                putInt(4, 64)
+                putInt(8, 0x045A88EA)
+            }
+        }
+        val soundsStub = ByteArray(128).apply {
+            ByteBuffer.wrap(this).order(ByteOrder.LITTLE_ENDIAN).apply {
+                putInt(0, Rpf9RelParser.REL_VERSION_SOUNDS)
+                putInt(4, 64)
+                putInt(8, 0x045A88EA)
+            }
+        }
+        val speech2Stub = ByteArray(1_100_000).apply {
+            ByteBuffer.wrap(this).order(ByteOrder.LITTLE_ENDIAN).apply {
+                putInt(0, Rpf9SpeechParser.REL_VERSION_SPEECH2)
+                putInt(4, 1_000_000)
+                putInt(8, 0x045A88EA)
+            }
+        }
+        val packlistBytes = ("Core.RadioStation.station_a\nCore.RadioStation.station_b\n" +
+            "Core.RadioStation.shared\n".repeat(16)).toByteArray(StandardCharsets.US_ASCII)
+
+        val rpfHdr = ByteArray(0x3000).apply {
+            ByteBuffer.wrap(this).order(ByteOrder.LITTLE_ENDIAN).apply {
+                putInt(0, Rpf9AdatParser.MAGIC_RPF9)
+                putInt(4, 0x2090) // tocEnd -> dataStart = 0x3000
+                putInt(32, 0x10002)
+                putInt(36, 18) // 18-entry config archive
+            }
+        }
+        val configFileBytes = ByteArrayOutputStream().apply {
+            write(rpfHdr)
+            write(zlibCompressChunks(musicStub))
+            write(zlibCompressChunks(soundsStub))
+            write(zlibCompressChunks(speech2Stub))
+            write(zlibCompressChunks(packlistBytes))
+        }.toByteArray()
+
+        val cfgTmp = File.createTempFile("rpf9_audio_config_mode2", ".rpf")
+        val cacheTmp = File.createTempFile("rpf9_cache_v5_test", ".bin")
+        try {
+            cfgTmp.writeBytes(configFileBytes)
+            RandomAccessFile(cfgTmp, "r").use { raf ->
+                val stepA = Rpf9ArchiveScanner.runStepAConfigBootstrap(raf.channel, raf.length())
+                assertNotNull("Expected offset-0 audio_config.rpf bootstrap to succeed", stepA)
+                assertEquals(0L, stepA!!.configRpfOffset)
+                assertEquals(musicStub.size, stepA.musicRelBytes.size)
+                assertEquals(soundsStub.size, stepA.soundsRelBytes.size)
+                assertNotNull(stepA.speech2RelBytes)
+                assertEquals(speech2Stub.size, stepA.speech2RelBytes!!.size)
+                assertTrue(stepA.packList.contains("Core.RadioStation.station_a"))
+            }
+
+            // Cache v5 round-trip with multiple sourceFiles, fileIndex, speechWaves, unmixedClips, ambientCollections
+            val waveMono = Rpf9SpeechWaveEntry(
+                fileIndex = 1, adatOffset = 0x3000L, waveIndex = 0, hash29 = 0x111111,
+                dataRelOffset = 0x400, dataSize = 4096, totalFrames = 96_000L, sampleRate = 48_000,
+                channels = 1, category = Rpf9SpeechCategory.TRACK_INTRO, targetTrackKey = 999
+            )
+            val waveStereo = Rpf9SpeechWaveEntry(
+                fileIndex = 2, adatOffset = 0x3000L, waveIndex = 3, hash29 = 0x222222,
+                dataRelOffset = 0x800, dataSize = 8192, totalFrames = 48_000L, sampleRate = 48_000,
+                channels = 2, category = Rpf9SpeechCategory.GENERIC_OUTRO, targetTrackKey = 0
+            )
+            val clipF1 = testClip(0x3000L, 180_000L, trackId = 5001).copy(fileIndex = 1)
+            val clipF2 = testClip(0x3000L, 210_000L, trackId = 5002).copy(fileIndex = 2)
+            assertNotEquals("Same adatOffset in different files must have distinct track IDs", clipF1.clipTrackId(), clipF2.clipTrackId())
+
+            val original = Rpf9SeriesIndex(
+                archiveId = "deadbeef",
+                audioRpfUri = null,
+                dataRpfUri = null,
+                stations = listOf(
+                    Rpf9StationEntry(
+                        stationHash = 0x11223344,
+                        displayNameHash = 0x55667788,
+                        displayName = "Station Alpha",
+                        wheelPosition = 1000,
+                        volumeOffsetDb = -1.5f,
+                        isTalkStation = false,
+                        isContinuousMix = true,
+                        trackLists = listOf(Rpf9TrackListEntry(0x99, Rpf9RelParser.TrackCategory.MUSIC, listOf(clipF1))),
+                        speechWaves = listOf(waveMono, waveStereo),
+                        unmixedTracklistClips = listOf(clipF2)
+                    )
+                ),
+                sharedAdverts = listOf(clipF1),
+                sharedNews = listOf(clipF2),
+                podcasts = listOf(Rpf9PodcastShowEntry("audio_podcast_demo", "Demo Podcast", listOf(clipF2))),
+                mixes = listOf(Rpf9MixEntry("audio_mix_demo", "Demo Mix", listOf(clipF1), listOf(clipF2))),
+                trackTitlesById = mapOf(5001 to "Track One", 5002 to "Track Two"),
+                trackArtistsById = mapOf(5001 to "Artist One", 5002 to "Artist Two"),
+                channelRosterIds = listOf("radio_alpha", "audio_mix_demo"),
+                sourceFiles = listOf("content://doc/pack0", "content://doc/pack1", "content://doc/pack2"),
+                ambientCollections = listOf(Rpf9AmbientCollectionEntry("core.radiostation.ambient_demo", "Ambient Demo", listOf(clipF2)))
+            )
+
+            Rpf9ArchiveScanner.writeBinaryCacheToFile(cacheTmp, "key_v5_test", original)
+            val hydrated = Rpf9ArchiveScanner.readBinaryCacheFromFile(
+                file = cacheTmp,
+                archiveId = "deadbeef",
+                audioRpfUri = null,
+                dataRpfUri = null,
+                expectedCacheKey = "key_v5_test"
+            )
+            assertNotNull(hydrated)
+            assertEquals(original.sourceFiles, hydrated!!.sourceFiles)
+            assertEquals(1, hydrated.stations.size)
+            assertEquals(1, hydrated.stations[0].trackLists[0].clips[0].fileIndex)
+            assertEquals(listOf(waveMono, waveStereo), hydrated.stations[0].speechWaves)
+            assertEquals(1, hydrated.stations[0].unmixedTracklistClips.size)
+            assertEquals(2, hydrated.stations[0].unmixedTracklistClips[0].fileIndex)
+            assertEquals(1, hydrated.mixes[0].unmixedClips.size)
+            assertEquals(2, hydrated.mixes[0].unmixedClips[0].fileIndex)
+            assertEquals(1, hydrated.ambientCollections.size)
+            assertEquals("Ambient Demo", hydrated.ambientCollections[0].displayName)
+            assertEquals(2, hydrated.ambientCollections[0].clips[0].fileIndex)
+
+            // Cache key mismatch invalidates cleanly
+            val mismatch = Rpf9ArchiveScanner.readBinaryCacheFromFile(
+                file = cacheTmp,
+                archiveId = "deadbeef",
+                audioRpfUri = null,
+                dataRpfUri = null,
+                expectedCacheKey = "different_key"
+            )
+            assertNull(mismatch)
+        } finally {
+            cfgTmp.delete()
+            cacheTmp.delete()
+        }
+    }
+
+    @Test
+    fun unmixedHiddenTrackEnrichmentResolvesMissing0xBdAndFallbackTitles() {
+        val continuousMix = testClip(0x10000L, 3_600_000L, trackId = -1).copy(
+            trackMarkers = listOf(
+                Rpf9AdatParser.TrackIdMarker(2001, 48_000L, 1_000L),
+                Rpf9AdatParser.TrackIdMarker(2002, 4_800_000L, 100_000L),
+                Rpf9AdatParser.TrackIdMarker(2003, 9_600_000L, 200_000L)
+            )
+        )
+        val rawUnmixed = listOf(
+            // Track 1: already has 0xBD TrackID
+            testClip(0x1000L, 180_000L, trackId = 2001).copy(fileIndex = 1, asciiHint = "FIRST_SONG"),
+            // Track 2: missing 0xBD, has cid=12 ASCII hint matching mix TrackID 2002
+            testClip(0x2000L, 190_000L, trackId = -1).copy(fileIndex = 1, asciiHint = "SECOND_SONG", artistHint = "ARTIST_TWO"),
+            // Track 3: missing both 0xBD and cid=12 hint; unique remaining mix TrackID 2003
+            testClip(0x3000L, 150_000L, trackId = -1).copy(fileIndex = 1, asciiHint = "", artistHint = "")
+        )
+        val titles = mapOf(2001 to "First Song", 2002 to "Second Song", 2003 to "Third Song")
+        val artists = mapOf(2001 to "Artist One", 2002 to "Artist Two", 2003 to "Artist Three")
+
+        val enriched = Rpf9ArchiveScanner.enrichUnmixedClipsFromMix(
+            unmixedClips = rawUnmixed,
+            continuousMixClips = listOf(continuousMix),
+            trackTitlesById = titles,
+            trackArtistsById = artists
+        )
+        assertEquals(3, enriched.size)
+        assertEquals(2001, enriched[0].primaryTrackId)
+        assertEquals(2002, enriched[1].primaryTrackId)
+        assertEquals(2003, enriched[2].primaryTrackId)
+
+        // Verify Title-Case fallback when TrackID has no localized string (e.g. skipped unlockable tracks)
+        val idx = Rpf9SeriesIndex(
+            archiveId = "test",
+            audioRpfUri = null,
+            dataRpfUri = null,
+            stations = emptyList(),
+            sharedAdverts = emptyList(),
+            sharedNews = emptyList(),
+            podcasts = emptyList(),
+            mixes = emptyList(),
+            trackTitlesById = titles,
+            trackArtistsById = artists
+        )
+        val missingLocClip = testClip(0x4000L, 120_000L, trackId = 9999)
+            .copy(asciiHint = "BONUS_TRACK_NAME", artistHint = "BONUS_ARTIST")
+        val meta = Rpf9MetadataRepository.resolveClipMeta(idx, missingLocClip, "Station Fallback")
+        assertEquals("Bonus Track Name", meta.title)
+        assertEquals("Bonus Artist", meta.artist)
+    }
 }

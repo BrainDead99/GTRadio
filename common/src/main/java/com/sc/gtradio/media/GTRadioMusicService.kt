@@ -1196,7 +1196,7 @@ open class GTRadioMusicService : MediaLibraryService() {
                 )
                 TalkEpisodeItem(
                     showId = show.channelId,
-                    episodeKey = clip.adatOffset.toString(16),
+                    episodeKey = clip.clipTrackId(),
                     showTitle = show.displayName,
                     episodeTitle = resolved.title,
                     host = showHost.ifBlank { resolved.artist },
@@ -2023,7 +2023,8 @@ open class GTRadioMusicService : MediaLibraryService() {
                 archiveId = seriesIndex.archiveId,
                 adatOffset = clip.adatOffset,
                 seekMs = 0L,
-                seekable = true
+                seekable = true,
+                fileIndex = clip.fileIndex
             )
             radioPlayer.djVoiceOverlayPlayer?.stopOverlay()
             radioPlayer.resetMusicDuckGain()
@@ -2299,11 +2300,7 @@ open class GTRadioMusicService : MediaLibraryService() {
 
     private fun ensureRpf9IndexOnIo(group: StationGroup): Rpf9SeriesIndex? {
         if (!group.isRpf9Group) return null
-        group.rpf9SeriesIndex?.let { return it }
-        val audioUri = group.rpf9AudioUri ?: return null
-        return Rpf9ArchiveScanner.loadOrScan(applicationContext, audioUri, group.rpf9DataUri)?.also {
-            group.rpf9SeriesIndex = it
-        }
+        return group.ensureRpf9SeriesIndex(applicationContext)
     }
 
     private fun enrichDynamicTalkShow(show: TalkShowInfo, allowIoLoad: Boolean): TalkShowInfo {
@@ -2418,9 +2415,13 @@ open class GTRadioMusicService : MediaLibraryService() {
                 }
             }
             val hasTalkShows = hasTracklistStation || findTalkShowsForGroup(group).isNotEmpty()
-            val hasPodcasts = hasTalkShows ||
-                (group.isRpf9Group && Rpf9MetadataRepository.shouldShowPodcastsSection(ensureRpf9IndexOnIo(group)?.podcasts))
-            if (hasTracklistStation || hasTalkShows || hasPodcasts) {
+            val rpf9Idx = if (!hasTalkShows && group.isRpf9Group) ensureRpf9IndexOnIo(group) else null
+            val hasRpf9Collections = rpf9Idx != null && (
+                Rpf9MetadataRepository.shouldShowPodcastsSection(rpf9Idx.podcasts) ||
+                    rpf9Idx.mixes.isNotEmpty() ||
+                    rpf9Idx.ambientCollections.isNotEmpty()
+                )
+            if (hasTracklistStation || hasTalkShows || hasRpf9Collections) {
                 val desc = MediaMetadata.Builder()
                     .setTitle(group.mediaItem.mediaMetadata.title)
                     .setSubtitle("Tracklists")
@@ -2620,6 +2621,109 @@ open class GTRadioMusicService : MediaLibraryService() {
                 )
             }
         }
+
+        // Club / Venue Mixes shelf (Tracklist Mode only — keeps live car Radio Wheel clutter-free)
+        val clubMixes = rpf9Index?.mixes?.filter { it.clips.isNotEmpty() || it.unmixedClips.isNotEmpty() }.orEmpty()
+        if (clubMixes.isNotEmpty()) {
+            val mixDivExtras = Bundle().apply {
+                putString(TracklistContract.EXTRA_ITEM_TYPE, TracklistContract.ITEM_TYPE_TALK_DIVIDER)
+            }
+            val mixDivMeta = MediaMetadata.Builder()
+                .setTitle("Club & Venue Mixes")
+                .setIsBrowsable(false)
+                .setIsPlayable(false)
+                .setExtras(mixDivExtras)
+                .build()
+            items.add(
+                MediaItem.Builder()
+                    .setMediaId(TracklistContract.MIX_DIVIDER_PREFIX + rawGroupId)
+                    .setMediaMetadata(mixDivMeta)
+                    .build()
+            )
+
+            for (mix in clubMixes) {
+                val virtualStId = "${TracklistContract.RPF9_MIX_STATION_PREFIX}$rawGroupId|${mix.channelId}"
+                val totalTracks = Rpf9CollectionTracklistStation.totalTrackCountForMix(mix)
+                val subtitle = when {
+                    mix.unmixedClips.isNotEmpty() -> "1 mix • ${mix.unmixedClips.size} unmixed tracks"
+                    totalTracks == 1 -> "1 mix"
+                    else -> "$totalTracks tracks"
+                }
+                val mixIconUri = resolveRpf9OrThemeIconUri(
+                    seriesTitle = group.groupName,
+                    archiveId = rpf9Index?.archiveId,
+                    mix.displayName,
+                    mix.channelId
+                )
+                val extras = Bundle().apply {
+                    putString(TracklistContract.EXTRA_ITEM_TYPE, TracklistContract.ITEM_TYPE_STATION)
+                    putString(TracklistContract.EXTRA_STATION_ID, virtualStId)
+                    putString(TracklistContract.EXTRA_STATION_NAME, mix.displayName)
+                    putInt(TracklistContract.EXTRA_STATION_TRACK_COUNT, totalTracks)
+                    putInt(TracklistContract.EXTRA_TRACK_COUNT, totalTracks)
+                }
+                val meta = MediaMetadata.Builder()
+                    .setTitle(mix.displayName)
+                    .setSubtitle(subtitle)
+                    .setIsBrowsable(true)
+                    .setIsPlayable(false)
+                    .apply { if (mixIconUri != null) setArtworkUri(mixIconUri) }
+                    .setExtras(extras)
+                    .build()
+                items.add(
+                    MediaItem.Builder()
+                        .setMediaId(TracklistContract.STATION_PREFIX + virtualStId)
+                        .setMediaMetadata(meta)
+                        .build()
+                )
+            }
+        }
+
+        // Optional Ambient & Venue shelf (automatically hidden when ambient packs are absent)
+        val ambientPacks = rpf9Index?.ambientCollections?.filter { it.clips.isNotEmpty() }.orEmpty()
+        if (ambientPacks.isNotEmpty()) {
+            val ambDivExtras = Bundle().apply {
+                putString(TracklistContract.EXTRA_ITEM_TYPE, TracklistContract.ITEM_TYPE_TALK_DIVIDER)
+            }
+            val ambDivMeta = MediaMetadata.Builder()
+                .setTitle("Ambient & Venue")
+                .setIsBrowsable(false)
+                .setIsPlayable(false)
+                .setExtras(ambDivExtras)
+                .build()
+            items.add(
+                MediaItem.Builder()
+                    .setMediaId(TracklistContract.AMBIENT_DIVIDER_PREFIX + rawGroupId)
+                    .setMediaMetadata(ambDivMeta)
+                    .build()
+            )
+
+            for (amb in ambientPacks) {
+                val virtualStId = "${TracklistContract.RPF9_AMBIENT_STATION_PREFIX}$rawGroupId|${amb.collectionId}"
+                val trackCount = amb.clips.size
+                val subtitle = if (trackCount == 1) "1 track" else "$trackCount tracks"
+                val extras = Bundle().apply {
+                    putString(TracklistContract.EXTRA_ITEM_TYPE, TracklistContract.ITEM_TYPE_STATION)
+                    putString(TracklistContract.EXTRA_STATION_ID, virtualStId)
+                    putString(TracklistContract.EXTRA_STATION_NAME, amb.displayName)
+                    putInt(TracklistContract.EXTRA_STATION_TRACK_COUNT, trackCount)
+                    putInt(TracklistContract.EXTRA_TRACK_COUNT, trackCount)
+                }
+                val meta = MediaMetadata.Builder()
+                    .setTitle(amb.displayName)
+                    .setSubtitle(subtitle)
+                    .setIsBrowsable(true)
+                    .setIsPlayable(false)
+                    .setExtras(extras)
+                    .build()
+                items.add(
+                    MediaItem.Builder()
+                        .setMediaId(TracklistContract.STATION_PREFIX + virtualStId)
+                        .setMediaMetadata(meta)
+                        .build()
+                )
+            }
+        }
         return items
     }
 
@@ -2652,7 +2756,7 @@ open class GTRadioMusicService : MediaLibraryService() {
             val epDesc = enrichmentEp?.description?.trim().orEmpty()
             val effectiveArtist = showHost.ifBlank { resolved.artist }
             val durSec = ((clip.durationMs + 500L) / 1000L).toInt()
-            val epKey = clip.adatOffset.toString(16)
+            val epKey = clip.clipTrackId()
             val extras = Bundle().apply {
                 putString(TracklistContract.EXTRA_ITEM_TYPE, TracklistContract.ITEM_TYPE_TALK_EPISODE)
                 putBoolean(TracklistContract.EXTRA_IS_TALK_EPISODE, true)
@@ -2805,10 +2909,14 @@ open class GTRadioMusicService : MediaLibraryService() {
         }
     }
 
+    private fun isVirtualRpf9TracklistStation(mediaId: String): Boolean =
+        mediaId.startsWith(TracklistContract.RPF9_MIX_STATION_PREFIX) ||
+            mediaId.startsWith(TracklistContract.RPF9_AMBIENT_STATION_PREFIX)
+
     private fun getRadioStation(group: StationGroup, mediaId: String): RadioStation? {
         if (mediaId.isBlank()) return null
 
-        if (!fullStationList.any { x -> x.mediaId == mediaId }) {
+        if (!isVirtualRpf9TracklistStation(mediaId) && !fullStationList.any { x -> x.mediaId == mediaId }) {
             return null
         }
 
@@ -2852,6 +2960,40 @@ open class GTRadioMusicService : MediaLibraryService() {
         val rpf7EngineMode = Rpf7BroadcastEngineMode.fromPref(
             sharedPref?.getString(Rpf7BroadcastEngineMode.PREF_KEY, Rpf7BroadcastEngineMode.ENHANCED_HYBRID.prefValue)
         )
+
+        if (group.isRpf9Group && isVirtualRpf9TracklistStation(mediaId)) {
+            val rpf9Index = ensureRpf9IndexOnIo(group) ?: return null
+            if (mediaId.startsWith(TracklistContract.RPF9_MIX_STATION_PREFIX)) {
+                val channelId = mediaId.removePrefix(TracklistContract.RPF9_MIX_STATION_PREFIX)
+                    .substringAfter('|', "")
+                val mix = rpf9Index.getMixByChannelId(channelId) ?: return null
+                val iconUri = resolveRpf9OrThemeIconUri(
+                    seriesTitle = group.groupName,
+                    archiveId = rpf9Index.archiveId,
+                    mix.displayName,
+                    mix.channelId
+                )
+                return Rpf9CollectionTracklistStation.forClubMix(
+                    stationGroupId = group.mediaItem.mediaId,
+                    virtualMediaId = mediaId,
+                    seriesIndex = rpf9Index,
+                    mix = mix,
+                    iconUri = iconUri
+                )
+            }
+            if (mediaId.startsWith(TracklistContract.RPF9_AMBIENT_STATION_PREFIX)) {
+                val collectionId = mediaId.removePrefix(TracklistContract.RPF9_AMBIENT_STATION_PREFIX)
+                    .substringAfter('|', "")
+                val amb = rpf9Index.getAmbientById(collectionId) ?: return null
+                return Rpf9CollectionTracklistStation.forAmbientCollection(
+                    stationGroupId = group.mediaItem.mediaId,
+                    virtualMediaId = mediaId,
+                    seriesIndex = rpf9Index,
+                    collection = amb
+                )
+            }
+            return null
+        }
 
         val stationMedia = group.stationList.find { x -> x.mediaId == mediaId } ?: return null
         if (group.isRpf9Group) {
@@ -2977,6 +3119,14 @@ open class GTRadioMusicService : MediaLibraryService() {
     }
 
     private fun getStationGroupContainingMedia(mediaId: String): StationGroup? {
+        if (mediaId.startsWith(TracklistContract.RPF9_MIX_STATION_PREFIX)) {
+            val rawGroupId = mediaId.removePrefix(TracklistContract.RPF9_MIX_STATION_PREFIX).substringBefore('|')
+            return getStationGroup(rawGroupId)
+        }
+        if (mediaId.startsWith(TracklistContract.RPF9_AMBIENT_STATION_PREFIX)) {
+            val rawGroupId = mediaId.removePrefix(TracklistContract.RPF9_AMBIENT_STATION_PREFIX).substringBefore('|')
+            return getStationGroup(rawGroupId)
+        }
         return stationGroups.find { x -> x.stationList.any { y -> y.mediaId == mediaId } }
     }
 

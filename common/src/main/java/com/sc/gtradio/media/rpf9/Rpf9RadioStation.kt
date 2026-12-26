@@ -102,20 +102,32 @@ class Rpf9RadioStation(
         rng = rng
     ).also { d ->
         d.adsEnabled = adsEnabled
+        d.weatherChatterEnabled = weatherChatterEnabled
         d.newsReportsEnabled = newsReportsEnabled
     }
 
     private val cleanMusicClips: List<Rpf9ClipEntry> by lazy {
-        if (stationEntry.isTalkStation || stationEntry.isContinuousMix) {
+        if (stationEntry.isTalkStation) {
             emptyList()
+        } else if (stationEntry.unmixedTracklistClips.isNotEmpty()) {
+            // Smart unmixed *_hidden upgrade in Tracklist Mode (live Radio Mode still plays continuous mix!)
+            val dedup = LinkedHashMap<Rpf9FileOffsetKey, Rpf9ClipEntry>()
+            for (c in stationEntry.unmixedTracklistClips) {
+                dedup.putIfAbsent(c.locationKey, c)
+            }
+            dedup.values.toList()
+        } else if (stationEntry.isContinuousMix) {
+            // Graceful fallback to continuous mix clip when *_hidden packs are absent
+            val mixClip = stationEntry.trackLists.flatMap { it.clips }.maxByOrNull { it.durationMs }
+            if (mixClip != null) listOf(mixClip) else emptyList()
         } else {
-            val dedup = LinkedHashMap<Long, Rpf9ClipEntry>()
+            val dedup = LinkedHashMap<Rpf9FileOffsetKey, Rpf9ClipEntry>()
             for (tl in stationEntry.trackLists) {
                 if (tl.category == Rpf9RelParser.TrackCategory.MUSIC ||
                     tl.category == Rpf9RelParser.TrackCategory.MUSIC_NIGHT
                 ) {
                     for (c in tl.clips) {
-                        dedup.putIfAbsent(c.adatOffset, c)
+                        dedup.putIfAbsent(c.locationKey, c)
                     }
                 }
             }
@@ -127,7 +139,7 @@ class Rpf9RadioStation(
         cleanMusicClips.map { clip ->
             val meta = Rpf9MetadataRepository.resolveClipMeta(seriesIndex, clip, stationTitle)
             TracklistTrack(
-                id = clip.adatOffset.toString(16),
+                id = clip.clipTrackId(),
                 title = meta.title,
                 artist = meta.artist,
                 stationName = stationTitle,
@@ -137,7 +149,7 @@ class Rpf9RadioStation(
     }
 
     private val cleanClipById: Map<String, Rpf9ClipEntry> by lazy {
-        cleanMusicClips.associateBy { it.adatOffset.toString(16) }
+        cleanMusicClips.associateBy { it.clipTrackId().lowercase(Locale.ROOT) }
     }
 
     private val talkEpisodesByKey: Map<String, Rpf9TalkEpisodeEntry> by lazy {
@@ -198,6 +210,10 @@ class Rpf9RadioStation(
         }
 
     override var weatherChatterEnabled: Boolean = weatherChatterEnabled
+        set(value) {
+            field = value
+            director.weatherChatterEnabled = value
+        }
 
     override var newsReportsEnabled: Boolean = newsReportsEnabled
         set(value) {
@@ -388,16 +404,32 @@ class Rpf9RadioStation(
         activeStreamStartOffsetMs = step.startOffsetMs
         lastDisplayedTrackId = Int.MIN_VALUE
 
+        val speechWave = step.standaloneSpeechWave
         val clip = step.clip
-        val uri = Rpf9StreamRegistry.buildStreamUri(
-            archiveId = seriesIndex.archiveId,
-            adatOffset = clip.adatOffset,
-            seekMs = step.startOffsetMs,
-            seekable = false
-        )
+        val uri: Uri
+        val audioChannels: Int
+        val audioSampleRate: Int
+        if (speechWave != null) {
+            uri = Rpf9StreamRegistry.buildBankWaveUri(seriesIndex.archiveId, speechWave)
+            audioChannels = speechWave.channels
+            audioSampleRate = speechWave.sampleRate
+        } else if (clip != null) {
+            uri = Rpf9StreamRegistry.buildStreamUri(
+                archiveId = seriesIndex.archiveId,
+                adatOffset = clip.adatOffset,
+                seekMs = step.startOffsetMs,
+                seekable = false,
+                fileIndex = clip.fileIndex
+            )
+            audioChannels = clip.channels
+            audioSampleRate = clip.sampleRate
+        } else {
+            advanceToNextStep(expectedGen)
+            return
+        }
 
         emitBroadcastTelemetry(step.segmentType, step.cueLabel)
-        RadioTelemetryBridge.updateAudioFormat(clip.channels, clip.sampleRate)
+        RadioTelemetryBridge.updateAudioFormat(audioChannels, audioSampleRate)
 
         removeExoListener()
         val listener = object : Player.Listener {
@@ -430,7 +462,7 @@ class Rpf9RadioStation(
         player.playInternal()
 
         // Metadata + live mix trackid poller
-        if (step.segmentType == RadioSegmentType.Song) {
+        if (step.segmentType == RadioSegmentType.Song && clip != null) {
             val isMultiTrackMix = stationEntry.isContinuousMix || clip.hasMultipleDistinctTracks()
             if (isMultiTrackMix) {
                 updateActiveTrackIdMetadata(
@@ -442,7 +474,7 @@ class Rpf9RadioStation(
             } else {
                 publishSingleClipMetadata(clip, expectedGen)
             }
-            scheduleDjOverlays(step, expectedGen)
+            scheduleDjOverlays(step, clip, expectedGen)
         } else {
             setStationOnlyMetadata(expectedGen)
         }
@@ -458,31 +490,36 @@ class Rpf9RadioStation(
      * Schedules dual-channel `0xBD` DJ voice overlays (`intro_start`/`intro_end` and `outro_start`/`outro_end`)
      * using equal-power ducking on the music player. Strictly disabled in Tracklist Mode.
      */
-    private fun scheduleDjOverlays(step: Rpf9BroadcastStep, expectedGen: Int) {
+    private fun scheduleDjOverlays(step: Rpf9BroadcastStep, clip: Rpf9ClipEntry, expectedGen: Int) {
         if (player.isTracklistMode) return
-        val introDj = step.introOverlayClip
-        val outroDj = step.outroOverlayClip
-        if (introDj == null && outroDj == null) return
+        val introUri = step.introSpeechWave?.let { Rpf9StreamRegistry.buildBankWaveUri(seriesIndex.archiveId, it) }
+            ?: step.introOverlayClip?.let {
+                Rpf9StreamRegistry.buildStreamUri(seriesIndex.archiveId, it.adatOffset, 0L, false, it.fileIndex)
+            }
+        val outroUri = step.outroSpeechWave?.let { Rpf9StreamRegistry.buildBankWaveUri(seriesIndex.archiveId, it) }
+            ?: step.outroOverlayClip?.let {
+                Rpf9StreamRegistry.buildStreamUri(seriesIndex.archiveId, it.adatOffset, 0L, false, it.fileIndex)
+            }
+        if (introUri == null && outroUri == null) return
 
-        val djWin = step.clip.djWindow
+        val djWin = clip.djWindow
         activeOverlayJob?.cancel()
         activeOverlayJob = stationScope.launch(Dispatchers.Main.immediate) {
             // 1. Intro DJ overlay over 0xBD intro_start..intro_end
-            if (introDj != null && djWin.hasIntroWindow && step.startOffsetMs <= djWin.effectiveIntroStartMs + 500L) {
+            if (introUri != null && djWin.hasIntroWindow && step.startOffsetMs <= djWin.effectiveIntroStartMs + 500L) {
                 val targetStart = djWin.effectiveIntroStartMs
-                // Wait until playback reaches intro_start
                 while (isActive && playing && playGeneration.get() == expectedGen && !player.isTracklistMode) {
                     val posMs = activeStreamStartOffsetMs + player.exoPlayer.currentPosition.coerceAtLeast(0L)
                     if (posMs >= targetStart || posMs >= djWin.introEndMs) break
                     delay(minOf(120L, (targetStart - posMs).coerceAtLeast(30L)))
                 }
                 if (isActive && playing && playGeneration.get() == expectedGen && !player.isTracklistMode) {
-                    triggerDjOverlay(introDj, expectedGen)
+                    triggerDjOverlayUri(introUri, expectedGen)
                 }
             }
 
             // 2. Outro DJ overlay over 0xBD outro_start
-            if (outroDj != null && djWin.hasOutroWindow) {
+            if (outroUri != null && djWin.hasOutroWindow) {
                 val targetOutro = djWin.outroStartMs
                 while (isActive && playing && playGeneration.get() == expectedGen && !player.isTracklistMode) {
                     val posMs = activeStreamStartOffsetMs + player.exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -490,22 +527,16 @@ class Rpf9RadioStation(
                     delay(minOf(250L, (targetOutro - posMs).coerceAtLeast(50L)))
                 }
                 if (isActive && playing && playGeneration.get() == expectedGen && !player.isTracklistMode) {
-                    triggerDjOverlay(outroDj, expectedGen)
+                    triggerDjOverlayUri(outroUri, expectedGen)
                 }
             }
         }
     }
 
-    private fun triggerDjOverlay(djClip: Rpf9ClipEntry, expectedGen: Int) {
+    private fun triggerDjOverlayUri(djUri: Uri, expectedGen: Int) {
         val overlayPlayer = player.djVoiceOverlayPlayer ?: return
         if (!playing || playGeneration.get() != expectedGen || player.isTracklistMode) return
 
-        val djUri = Rpf9StreamRegistry.buildStreamUri(
-            archiveId = seriesIndex.archiveId,
-            adatOffset = djClip.adatOffset,
-            seekMs = 0L,
-            seekable = false
-        )
         val token = overlayTokenGen.incrementAndGet()
         player.setMusicDuckGain(
             targetGain = DJ_DUCK_GAIN,
@@ -769,7 +800,8 @@ class Rpf9RadioStation(
             archiveId = seriesIndex.archiveId,
             adatOffset = clip.adatOffset,
             seekMs = 0L,
-            seekable = true
+            seekable = true,
+            fileIndex = clip.fileIndex
         )
         onMetadataReady(meta.title, meta.artist, "", Rpf9MetadataRepository.ERA_MAX_YEAR)
         val startClean = {
@@ -829,7 +861,8 @@ class Rpf9RadioStation(
                 archiveId = seriesIndex.archiveId,
                 adatOffset = part.adatOffset,
                 seekMs = 0L,
-                seekable = true
+                seekable = true,
+                fileIndex = part.fileIndex
             )
         }
         val durationsMs = ep.parts.map { it.durationMs }

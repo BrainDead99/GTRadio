@@ -28,6 +28,7 @@ object Rpf9AdatParser {
 
     const val CHUNK_TAG_STREAM_FORMAT = 0x48
     const val CHUNK_TAG_AUDIO_DATA = 0x55
+    const val CHUNK_TAG_WAVE_FORMAT = 0x76
     const val CHUNK_TAG_SEEK_TABLE = 0xA3
     const val CHUNK_TAG_MARKERS = 0xBD
 
@@ -50,6 +51,17 @@ object Rpf9AdatParser {
         val timeMs: Long
     )
 
+    data class BankWaveHeader(
+        val waveIndex: Int,
+        val hash29: Int,
+        val dataRelOffset: Int,
+        val dataSize: Int,
+        val totalFrames: Long,
+        val sampleRate: Int,
+        val channels: Int,
+        val codec: Int
+    )
+
     data class AdatSummary(
         val rpfIndex: Int,
         val rpfOffset: Long,
@@ -69,7 +81,9 @@ object Rpf9AdatParser {
         val blockSize: Int,
         val blockCount: Int,
         val trackMarkers: List<TrackIdMarker>,
-        val djWindow: DjMarkerWindow
+        val djWindow: DjMarkerWindow,
+        val fileIndex: Int = 0,
+        val bankWaves: List<BankWaveHeader> = emptyList()
     ) {
         val primaryStreamHash29: Int get() = streamHashes29.firstOrNull() ?: 0
     }
@@ -120,7 +134,9 @@ object Rpf9AdatParser {
         initialPage: ByteArray,
         rpfIndex: Int,
         rpfOffset: Long,
-        bytesReadCounter: LongArray? = null
+        bytesReadCounter: LongArray? = null,
+        fileIndex: Int = 0,
+        parseBankWaves: Boolean = false
     ): AdatSummary? {
         if (initialPage.size < 16) return null
         val p0 = ByteBuffer.wrap(initialPage).order(ByteOrder.LITTLE_ENDIAN)
@@ -183,6 +199,20 @@ object Rpf9AdatParser {
         }
 
         if (!isStreamed) {
+            val waves = if (parseBankWaves) {
+                parseNonStreamedBankWaves(
+                    channel = channel,
+                    adatOffset = adatOffset,
+                    hdrBuf = buf,
+                    bb = bb,
+                    count = count,
+                    siOff = siOff,
+                    chOff = chOff,
+                    bytesReadCounter = bytesReadCounter
+                )
+            } else {
+                emptyList()
+            }
             return AdatSummary(
                 rpfIndex = rpfIndex,
                 rpfOffset = rpfOffset,
@@ -202,7 +232,9 @@ object Rpf9AdatParser {
                 blockSize = 0,
                 blockCount = 0,
                 trackMarkers = emptyList(),
-                djWindow = DjMarkerWindow()
+                djWindow = DjMarkerWindow(),
+                fileIndex = fileIndex,
+                bankWaves = waves
             )
         }
 
@@ -315,8 +347,131 @@ object Rpf9AdatParser {
                 introEndMs = introEndMs,
                 outroStartMs = outroStartMs,
                 outroEndMs = outroEndMs
-            )
+            ),
+            fileIndex = fileIndex
         )
+    }
+
+    /**
+     * Extracts `(waveIndex, hash29, 0x55 dataRelOffset/dataSize, 0x76 totalFrames/sr/channels/codec)`
+     * from a non-streamed wave-bank `ADAT` without ever reading `0x55` Opus payloads.
+     * Batches `0x76` format chunks into a single `pread` whenever they reside in a compact span.
+     */
+    @Throws(IOException::class)
+    private fun parseNonStreamedBankWaves(
+        channel: FileChannel,
+        adatOffset: Long,
+        hdrBuf: ByteArray,
+        bb: ByteBuffer,
+        count: Int,
+        siOff: Int,
+        chOff: Int,
+        bytesReadCounter: LongArray?
+    ): List<BankWaveHeader> {
+        val h29Arr = IntArray(count)
+        val c55OffArr = IntArray(count) { -1 }
+        val c55SzArr = IntArray(count)
+        val c76OffArr = IntArray(count) { -1 }
+        val c76SzArr = IntArray(count)
+
+        var curChunk = 0
+        var minC76Off = Int.MAX_VALUE
+        var maxC76End = 0
+        var validWaveCandidates = 0
+
+        for (i in 0 until count) {
+            val si = bb.getInt(siOff + i * 4)
+            val nch = si ushr 29
+            h29Arr[i] = si and 0x1FFFFFFF
+            for (k in 0 until nch) {
+                val q = bb.getLong(chOff + curChunk * 8)
+                curChunk++
+                val cOff = (q and 0x0FFFFFFFL).toInt()
+                val cSz = ((q ushr 28) and 0x0FFFFFFFL).toInt()
+                when (((q ushr 56) and 0xFFL).toInt()) {
+                    CHUNK_TAG_AUDIO_DATA -> {
+                        c55OffArr[i] = cOff
+                        c55SzArr[i] = cSz
+                    }
+                    CHUNK_TAG_WAVE_FORMAT -> {
+                        c76OffArr[i] = cOff
+                        c76SzArr[i] = cSz
+                    }
+                }
+            }
+            if (c55OffArr[i] >= 0 && c55SzArr[i] > 0 && c76OffArr[i] >= 0 && c76SzArr[i] >= 30) {
+                validWaveCandidates++
+                if (c76OffArr[i] < minC76Off) minC76Off = c76OffArr[i]
+                val end76 = c76OffArr[i] + 32
+                if (end76 > maxC76End) maxC76End = end76
+            }
+        }
+        if (validWaveCandidates == 0) return emptyList()
+
+        // Batch-read all 0x76 format chunks in one pread when contiguous (<= 512 KiB)
+        var batchBase = -1
+        var batchBuf: ByteArray? = null
+        if (minC76Off < maxC76End && (maxC76End - minC76Off) <= 512 * 1024) {
+            if (maxC76End <= hdrBuf.size) {
+                batchBase = 0
+                batchBuf = hdrBuf
+            } else {
+                val span = maxC76End - minC76Off
+                val fetched = preadFully(channel, adatOffset + minC76Off.toLong(), span)
+                bytesReadCounter?.let { it[0] += fetched.size.toLong() }
+                if (fetched.size == span) {
+                    batchBase = minC76Off
+                    batchBuf = fetched
+                }
+            }
+        }
+
+        val out = ArrayList<BankWaveHeader>(validWaveCandidates)
+        for (i in 0 until count) {
+            val dOff = c55OffArr[i]
+            val dSz = c55SzArr[i]
+            val fOff = c76OffArr[i]
+            val fSz = c76SzArr[i]
+            if (dOff < 0 || dSz <= 0 || fOff < 0 || fSz < 30) continue
+
+            val fBytes: ByteArray
+            val fRel: Int
+            if (batchBuf != null && fOff >= batchBase && fOff - batchBase + 30 <= batchBuf.size) {
+                fBytes = batchBuf
+                fRel = fOff - batchBase
+            } else if (fOff + 30 <= hdrBuf.size) {
+                fBytes = hdrBuf
+                fRel = fOff
+            } else {
+                val fetched = preadFully(channel, adatOffset + fOff.toLong(), 32)
+                bytesReadCounter?.let { it[0] += fetched.size.toLong() }
+                if (fetched.size < 30) continue
+                fBytes = fetched
+                fRel = 0
+            }
+
+            val fb = ByteBuffer.wrap(fBytes).order(ByteOrder.LITTLE_ENDIAN)
+            val totalInterleaved = fb.getInt(fRel).toLong() and 0xFFFFFFFFL
+            val sr = fb.getShort(fRel + 8).toInt() and 0xFFFF
+            val codec = fBytes[fRel + 0x1C].toInt() and 0xFF
+            val ch = (fBytes[fRel + 0x1D].toInt() and 0xFF).coerceIn(1, 2)
+            if (codec != CODEC_OPUS || sr <= 0) continue
+
+            val totalFrames = totalInterleaved / ch.toLong()
+            out.add(
+                BankWaveHeader(
+                    waveIndex = i,
+                    hash29 = h29Arr[i],
+                    dataRelOffset = dOff,
+                    dataSize = dSz,
+                    totalFrames = totalFrames,
+                    sampleRate = sr,
+                    channels = ch,
+                    codec = codec
+                )
+            )
+        }
+        return out
     }
 
     /**

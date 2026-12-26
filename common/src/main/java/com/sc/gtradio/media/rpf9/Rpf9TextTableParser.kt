@@ -20,10 +20,12 @@ object Rpf9TextTableParser {
     private val CHANNEL_ID_REGEX = Regex("[a-z0-9_]{5,}")
 
     /**
-     * Lowercase Jenkins one-at-a-time (JOAAT) 32-bit hash used by RPF9 text and REL tables.
+     * Partial lowercase Jenkins one-at-a-time (JOAAT) 32-bit hash (before final avalanche).
+     * Used by `speech2_common` voice context tables where variation suffixes (`_01.._NN`)
+     * continue hashing from `partialContextHash`.
      */
-    fun joaat(text: String): Int {
-        var h = 0
+    fun joaatPartial(text: String, seed: Int = 0): Int {
+        var h = seed
         for (i in text.indices) {
             val ch = text[i]
             val lower = if (ch in 'A'..'Z') (ch.code + 32) else ch.code
@@ -31,11 +33,24 @@ object Rpf9TextTableParser {
             h += (h shl 10)
             h = h xor (h ushr 6)
         }
+        return h
+    }
+
+    /**
+     * Final avalanche step for Jenkins one-at-a-time (JOAAT) 32-bit hash.
+     */
+    fun joaatFinalize(partialHash: Int): Int {
+        var h = partialHash
         h += (h shl 3)
         h = h xor (h ushr 11)
         h += (h shl 15)
         return h
     }
+
+    /**
+     * Lowercase Jenkins one-at-a-time (JOAAT) 32-bit hash used by RPF9 text and REL tables.
+     */
+    fun joaat(text: String): Int = joaatFinalize(joaatPartial(text, 0))
 
     /**
      * Extracts unique channel resource IDs (`radio_*`, `audio_mix_*`, `audio_podcast_*`)
@@ -247,6 +262,52 @@ object Rpf9TextTableParser {
             }
         }
         return Pair(mergedTitles, mergedArtists)
+    }
+
+    /**
+     * Parses a pre-extracted loose `text_bundle/` set (`channel_roster_rbf0.bin`,
+     * `english_main.bin`, `trackid_index.bin`, `trackid_strings.bin`) into a complete
+     * [Rpf9TextBundle] without needing `data.rpf`.
+     */
+    fun loadTextBundleFromRawBytes(
+        channelRosterBytes: ByteArray?,
+        englishMainBytes: ByteArray?,
+        trackIdIndexBytes: ByteArray?,
+        trackIdStringsBytes: ByteArray?
+    ): Rpf9TextBundle {
+        val rosterIds = channelRosterBytes?.let { parseChannelRosterRbf0(it) }.orEmpty()
+        val displayNames = englishMainBytes?.let { parse0drpSwissTable(it) }.orEmpty()
+
+        var trackTitles: Map<Int, String> = emptyMap()
+        var trackArtists: Map<Int, String> = emptyMap()
+        if (trackIdIndexBytes != null && trackIdIndexBytes.isNotEmpty()) {
+            val combined = if (trackIdStringsBytes != null && trackIdStringsBytes.isNotEmpty() &&
+                needsTrailingStringPool(trackIdIndexBytes)
+            ) {
+                ByteArray(trackIdIndexBytes.size + trackIdStringsBytes.size).also {
+                    System.arraycopy(trackIdIndexBytes, 0, it, 0, trackIdIndexBytes.size)
+                    System.arraycopy(trackIdStringsBytes, 0, it, trackIdIndexBytes.size, trackIdStringsBytes.size)
+                }
+            } else {
+                trackIdIndexBytes
+            }
+            val rawTracks = parse0drpSwissTable(combined)
+            val (tMap, aMap) = extractTrackIdMaps(rawTracks)
+            trackTitles = tMap
+            trackArtists = aMap
+        }
+
+        val (mergedTitles, mergedArtists) = mergeMissingTrackIdEntries(
+            primaryTitles = trackTitles,
+            primaryArtists = trackArtists,
+            fallbackTable = displayNames
+        )
+        return Rpf9TextBundle(
+            channelRosterIds = rosterIds,
+            displayNamesByHash = displayNames,
+            trackTitlesById = mergedTitles,
+            trackArtistsById = mergedArtists
+        )
     }
 }
 

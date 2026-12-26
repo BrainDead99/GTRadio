@@ -68,6 +68,11 @@ object TracklistContract {
     const val PODCAST_DIVIDER_PREFIX = "tracklist_podcast_divider::"
     const val PODCAST_SHOW_PREFIX = "tracklist_podcast_show::"
     const val PODCAST_EPISODE_PREFIX = "tracklist_podcast_ep::"
+    const val MIX_DIVIDER_PREFIX = "tracklist_mix_divider::"
+    const val AMBIENT_DIVIDER_PREFIX = "tracklist_ambient_divider::"
+    // Pipe-delimited virtual Tracklist station IDs (never contain "::" so SONG_PREFIX splitting stays exact)
+    const val RPF9_MIX_STATION_PREFIX = "rpf9_mix|"
+    const val RPF9_AMBIENT_STATION_PREFIX = "rpf9_ambient|"
     const val ACTION_TOGGLE_SHUFFLE = "com.sc.gtradio.ACTION_TOGGLE_SHUFFLE"
     const val ACTION_CYCLE_REPEAT = "com.sc.gtradio.ACTION_CYCLE_REPEAT"
     const val ACTION_SEEK_BACK_15 = "com.sc.gtradio.ACTION_SEEK_BACK_15"

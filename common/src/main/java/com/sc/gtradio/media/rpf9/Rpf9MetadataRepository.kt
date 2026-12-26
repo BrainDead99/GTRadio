@@ -222,6 +222,40 @@ object Rpf9MetadataRepository {
     ): List<Pair<String, String>> {
         val out = ArrayList<Pair<String, String>>()
         val seen = HashSet<String>()
+        fun collectClip(clip: Rpf9ClipEntry, stationDisplayName: String) {
+            val distinctTids = ArrayList<Int>(4)
+            for (m in clip.trackMarkers) {
+                val tid = m.trackId
+                if (tid > 1 && tid != Rpf9ClipEntry.SENTINEL_EMPTY_TRACKID && !distinctTids.contains(tid)) {
+                    distinctTids.add(tid)
+                }
+            }
+            if (distinctTids.isEmpty()) {
+                val artist = formatAsciiHint(clip.artistHint)
+                val title = formatAsciiHint(clip.asciiHint)
+                if (artist.isNotBlank() && title.isNotBlank() && artist != stationDisplayName) {
+                    val key = "$artist\u0000$title"
+                    if (seen.add(key)) out.add(artist to title)
+                }
+            } else {
+                for (tid in distinctTids) {
+                    val rawTitle = trackTitlesById[tid]?.trim().orEmpty()
+                    val rawArtist = trackArtistsById[tid]?.trim().orEmpty()
+                    val title = rawTitle.ifBlank {
+                        if (distinctTids.size == 1) formatAsciiHint(clip.asciiHint) else ""
+                    }
+                    val artist = rawArtist.ifBlank {
+                        if (distinctTids.size == 1) formatAsciiHint(clip.artistHint) else ""
+                    }
+                    if (artist.isNotBlank() && title.isNotBlank() &&
+                        artist != stationDisplayName && title != stationDisplayName
+                    ) {
+                        val key = "$artist\u0000$title"
+                        if (seen.add(key)) out.add(artist to title)
+                    }
+                }
+            }
+        }
         for (st in stations) {
             if (st.isTalkStation) continue
             for (tl in st.trackLists) {
@@ -231,39 +265,11 @@ object Rpf9MetadataRepository {
                     continue
                 }
                 for (clip in tl.clips) {
-                    val distinctTids = ArrayList<Int>(4)
-                    for (m in clip.trackMarkers) {
-                        val tid = m.trackId
-                        if (tid > 1 && tid != Rpf9ClipEntry.SENTINEL_EMPTY_TRACKID && !distinctTids.contains(tid)) {
-                            distinctTids.add(tid)
-                        }
-                    }
-                    if (distinctTids.isEmpty()) {
-                        val artist = formatAsciiHint(clip.artistHint)
-                        val title = formatAsciiHint(clip.asciiHint)
-                        if (artist.isNotBlank() && title.isNotBlank() && artist != st.displayName) {
-                            val key = "$artist\u0000$title"
-                            if (seen.add(key)) out.add(artist to title)
-                        }
-                    } else {
-                        for (tid in distinctTids) {
-                            val rawTitle = trackTitlesById[tid]?.trim().orEmpty()
-                            val rawArtist = trackArtistsById[tid]?.trim().orEmpty()
-                            val title = rawTitle.ifBlank {
-                                if (distinctTids.size == 1) formatAsciiHint(clip.asciiHint) else ""
-                            }
-                            val artist = rawArtist.ifBlank {
-                                if (distinctTids.size == 1) formatAsciiHint(clip.artistHint) else ""
-                            }
-                            if (artist.isNotBlank() && title.isNotBlank() &&
-                                artist != st.displayName && title != st.displayName
-                            ) {
-                                val key = "$artist\u0000$title"
-                                if (seen.add(key)) out.add(artist to title)
-                            }
-                        }
-                    }
+                    collectClip(clip, st.displayName)
                 }
+            }
+            for (clip in st.unmixedTracklistClips) {
+                collectClip(clip, st.displayName)
             }
         }
         return out

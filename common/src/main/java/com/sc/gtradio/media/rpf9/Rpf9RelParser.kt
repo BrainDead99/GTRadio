@@ -12,6 +12,7 @@ object Rpf9RelParser {
 
     const val REL_VERSION_MUSIC = 86
     const val REL_VERSION_SOUNDS = 166
+    const val EXT_FLAG_GAME = 0x01
     const val EXT_FLAG_SOUNDS = 0x02
     const val EXT_FLAG_MUSIC = 0x04
 
@@ -23,6 +24,8 @@ object Rpf9RelParser {
     private const val MUSIC_CID_TRACK_SETTINGS = 15
     private const val MUSIC_CID_STATION_SETTINGS = 16
     private const val MUSIC_CID_TRACK_LIST = 17
+    private const val MUSIC_CID_DJ_SELECTOR = 31
+    private const val MUSIC_CID_DJ_VOICE = 56
 
     // Sounds REL class IDs
     private const val SOUNDS_CID_STREAMING_SOUND = 8
@@ -264,7 +267,8 @@ object Rpf9RelParser {
         val wheelPosition: Int,
         val volumeOffsetDb: Float,
         val flags: Int,
-        val trackLists: List<ParsedTrackList>
+        val trackLists: List<ParsedTrackList>,
+        val djVoiceHashes: List<Int> = emptyList()
     )
 
     data class ParsedPodcastShow(
@@ -279,7 +283,8 @@ object Rpf9RelParser {
         val sharedNews: List<ParsedTrack>,
         val podcastShows: List<ParsedPodcastShow>,
         val standaloneMixTracks: List<ParsedTrack>,
-        val allSoundStreamsByHash: Map<Int, ParsedTrack>
+        val allSoundStreamsByHash: Map<Int, ParsedTrack>,
+        val allMusicTrackSettings: List<ParsedTrack> = emptyList()
     )
 
     /**
@@ -389,8 +394,8 @@ object Rpf9RelParser {
                                     if (aBounds >= 0L) {
                                         val aOff = music.objectOffset(aBounds)
                                         val aSize = music.objectSize(aBounds)
-                                        if (aSize >= 0x4C && music.readUByte(aOff) == MUSIC_CID_ARTIST) {
-                                            val name = music.readNullTerminatedAscii(aOff + 0x0C, 64)
+                                        if (aSize >= 0x44 && music.readUByte(aOff) == MUSIC_CID_ARTIST) {
+                                            val name = music.readNullTerminatedAscii(aOff + 0x04, minOf(64, aSize - 4))
                                             if (name.isNotBlank()) {
                                                 artistHint = name
                                                 break
@@ -517,6 +522,8 @@ object Rpf9RelParser {
             }
             if (trackLists.isEmpty()) continue
 
+            val djVoiceHashes = extractStationDjVoiceHashes(music, stOff, stSize)
+
             broadcastStations.add(
                 ParsedStation(
                     stationHash = stHash,
@@ -524,7 +531,8 @@ object Rpf9RelParser {
                     wheelPosition = wheelPosition,
                     volumeOffsetDb = if (volumeOffsetDb.isFinite()) volumeOffsetDb else 0f,
                     flags = flags,
-                    trackLists = trackLists
+                    trackLists = trackLists,
+                    djVoiceHashes = djVoiceHashes
                 )
             )
         }
@@ -543,8 +551,14 @@ object Rpf9RelParser {
             }
         }
 
-        // 4. Standalone mix TrackList + full sounds_common StreamingSound table for mix packs
+        // 4. Standalone mix TrackList + full TrackSettings / StreamingSound tables
         val standaloneMixTracks = parseTrackList(STANDALONE_MIX_TL_HASH)?.tracks.orEmpty()
+        val allMusicTracks = ArrayList<ParsedTrack>(2048)
+        music.forEachObject { nh, off, size ->
+            if (size >= 16 && music.readUByte(off) == MUSIC_CID_TRACK_SETTINGS) {
+                parseTrackSettings(nh)?.let { allMusicTracks.add(it) }
+            }
+        }
         val allSoundStreams = HashMap<Int, ParsedTrack>(3072)
         sounds.forEachObject { nh, off, size ->
             if (size >= 25 && sounds.readUByte(off) == SOUNDS_CID_STREAMING_SOUND) {
@@ -558,7 +572,58 @@ object Rpf9RelParser {
             sharedNews = sharedNews,
             podcastShows = podcastShows,
             standaloneMixTracks = standaloneMixTracks,
-            allSoundStreamsByHash = allSoundStreams
+            allSoundStreamsByHash = allSoundStreams,
+            allMusicTrackSettings = allMusicTracks
         )
+    }
+
+    /**
+     * Resolves station DJ speech voice hashes from `cid=16 (+0x1C)` via either:
+     * - Single DJ: `cid=56 (+0x08, ext_flag=0x01)`
+     * - Dual DJ: `cid=31` selector referencing multiple `cid=56` voice descriptors.
+     */
+    private fun extractStationDjVoiceHashes(
+        music: RelContainer,
+        stOff: Int,
+        stSize: Int
+    ): List<Int> {
+        if (stSize < 0x20) return emptyList()
+        val djRefHash = music.resolveExternalHash(stOff + 0x1C, EXT_FLAG_MUSIC)
+            ?: music.resolveExternalHash(stOff + 0x1C)
+            ?: return emptyList()
+        val djBounds = music.getObjectBounds(djRefHash)
+        if (djBounds < 0L) return emptyList()
+        val djOff = music.objectOffset(djBounds)
+        val djSize = music.objectSize(djBounds)
+        if (djSize < 12) return emptyList()
+
+        val voices = LinkedHashSet<Int>(2)
+
+        fun collectFromCid56(objOff: Int, objSize: Int) {
+            if (objSize < 12 || music.readUByte(objOff) != MUSIC_CID_DJ_VOICE) return
+            val voiceHash = music.resolveExternalHash(objOff + 0x08, EXT_FLAG_GAME)
+                ?: music.resolveExternalHash(objOff + 0x08)
+            if (voiceHash != null && voiceHash != 0) {
+                voices.add(voiceHash)
+            }
+        }
+
+        when (music.readUByte(djOff)) {
+            MUSIC_CID_DJ_VOICE -> collectFromCid56(djOff, djSize)
+            MUSIC_CID_DJ_SELECTOR -> {
+                var rel = 8
+                while (rel + 4 <= djSize) {
+                    val childHash = music.resolveExternalHash(djOff + rel, EXT_FLAG_MUSIC)
+                    if (childHash != null) {
+                        val cBounds = music.getObjectBounds(childHash)
+                        if (cBounds >= 0L) {
+                            collectFromCid56(music.objectOffset(cBounds), music.objectSize(cBounds))
+                        }
+                    }
+                    rel += 4
+                }
+            }
+        }
+        return voices.toList()
     }
 }

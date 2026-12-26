@@ -69,6 +69,7 @@ class StationGroup private constructor(
         internal set
     internal var rpf9AudioUri: Uri? = null
     internal var rpf9DataUri: Uri? = null
+    internal var rpf9ArchiveSource: Rpf9ArchiveSource? = null
     @Volatile internal var rpf9SeriesIndex: Rpf9SeriesIndex? = null
     internal val rpf9StationHashes = HashMap<String, Int>()
     internal var cachedFolderFingerprint: String = ""
@@ -595,7 +596,24 @@ class StationGroup private constructor(
             }.getOrElse { emptyArray() }
         }
 
+        private val RPF9_MODULAR_SUBDIRS = setOf(
+            "config",
+            "text_bundle",
+            "icons",
+            "broadcast_stations",
+            "unlockables",
+            "talk_stations",
+            "adverts_news",
+            "podcasts",
+            "club_mixes",
+            "hidden_unmixed",
+            "ambient_venue"
+        )
+
         private fun shouldInspectFingerprintSubdir(lowerDirName: String): Boolean {
+            if (lowerDirName in RPF9_MODULAR_SUBDIRS) {
+                return true
+            }
             if (lowerDirName in DLC_CONTAINER_DIRS || lowerDirName == "dlc_radio_19_user" || lowerDirName == "radio_19_user" ||
                 lowerDirName == "tlad" || lowerDirName == "tbogt") {
                 return true
@@ -687,13 +705,51 @@ class StationGroup private constructor(
             var rpf9ArchiveId: String? = null
             if (group.isRpf9Group) {
                 desc.sharedUris["rpf9_audio"]?.let { uStr ->
-                    val audioUri = Uri.parse(uStr)
-                    group.rpf9AudioUri = audioUri
-                    val aid = Rpf9StreamRegistry.register(context, audioUri)
+                    val configUri = Uri.parse(uStr)
+                    val dataUri = desc.sharedUris["rpf9_data"]?.let { Uri.parse(it) }
+                    val isModular = desc.sharedUris["rpf9_modular"] == "1"
+                    val packFiles = ArrayList<Rpf9PackFile>()
+                    val packsJsonStr = desc.sharedUris["rpf9_packs_json"]
+                    if (isModular && !packsJsonStr.isNullOrBlank()) {
+                        try {
+                            val arr = org.json.JSONArray(packsJsonStr)
+                            for (i in 0 until arr.length()) {
+                                val obj = arr.getJSONObject(i)
+                                val pName = obj.optString("n", "")
+                                val pUri = obj.optString("u", "")
+                                if (pName.isNotBlank() && pUri.isNotBlank()) {
+                                    packFiles.add(Rpf9PackFile(pName, Uri.parse(pUri)))
+                                }
+                            }
+                        } catch (e: Exception) {
+                            GTRadioLogger.log("[RPF9] Failed parsing cached modular pack list", e)
+                        }
+                    }
+                    if (packFiles.isEmpty()) {
+                        packFiles.add(Rpf9PackFile("audio.rpf", configUri))
+                    }
+                    val tbRoster = desc.sharedUris["rpf9_tb_roster"]?.let { Uri.parse(it) }
+                    val tbEnglish = desc.sharedUris["rpf9_tb_english"]?.let { Uri.parse(it) }
+                    val tbIdx = desc.sharedUris["rpf9_tb_tid_idx"]?.let { Uri.parse(it) }
+                    val tbStr = desc.sharedUris["rpf9_tb_tid_str"]?.let { Uri.parse(it) }
+                    val textBundle = if (tbRoster != null || tbEnglish != null || tbIdx != null) {
+                        Rpf9TextBundleUris(tbRoster, tbEnglish, tbIdx, tbStr)
+                    } else null
+
+                    val source = Rpf9ArchiveSource(
+                        configRpfUri = configUri,
+                        packFiles = packFiles,
+                        isModular = isModular,
+                        dataRpfUri = dataUri,
+                        textBundle = textBundle
+                    )
+                    group.rpf9ArchiveSource = source
+                    group.rpf9AudioUri = configUri
+                    group.rpf9DataUri = dataUri
+                    val aid = Rpf9StreamRegistry.registerSource(context, configUri, packFiles.map { it.uri })
                     rpf9ArchiveId = aid
                     Rpf9TtpfIconLoader.loadCachedIconsOnly(context, aid)
                 }
-                desc.sharedUris["rpf9_data"]?.let { group.rpf9DataUri = Uri.parse(it) }
             } else if (group.isRpf3Group) {
                 desc.sharedUris["extra_tracks"]?.let { group.rpf3ExtraTracksArchive = Rpf3Archive(context, "radio_extratracks.rpf", Uri.parse(it)) }
                 desc.sharedUris["ep1_sfx"]?.let { group.rpf3Ep1SfxArchive = Rpf3Archive(context, "ep1_sfx.rpf", Uri.parse(it)) }
@@ -828,14 +884,14 @@ init {
             } catch (e: Exception) {
                 emptyArray()
             }
-            val detectedRpf9Pair = detectRpf9Archives(rpfScanFiles)
-            val detectedRpf7Files = if (detectedRpf9Pair == null) detectRpf7Rpfs(rpfScanFiles) else emptyList()
-            val detectedRpf7Dlc = if (detectedRpf9Pair == null) detectRpf7DlcStations(rpfScanFiles) else emptyList()
+            val detectedRpf9Source = detectRpf9Archives(rpfScanFiles)
+            val detectedRpf7Files = if (detectedRpf9Source == null) detectRpf7Rpfs(rpfScanFiles) else emptyList()
+            val detectedRpf7Dlc = if (detectedRpf9Source == null) detectRpf7DlcStations(rpfScanFiles) else emptyList()
             val hasRpf7 = detectedRpf7Files.isNotEmpty() || detectedRpf7Dlc.isNotEmpty()
-            val detectedRpfFiles = if (detectedRpf9Pair == null && !hasRpf7) detectRpf3Rpfs(rpfScanFiles) else emptyList()
-            val detectedGen1Pair = if (detectedRpf9Pair == null && !hasRpf7 && detectedRpfFiles.isEmpty()) detectGen1RawFiles(rpfScanFiles) else null
-            if (detectedRpf9Pair != null) {
-                setupRpf9Group(rpfScanFiles, detectedRpf9Pair.first, detectedRpf9Pair.second)
+            val detectedRpfFiles = if (detectedRpf9Source == null && !hasRpf7) detectRpf3Rpfs(rpfScanFiles) else emptyList()
+            val detectedGen1Pair = if (detectedRpf9Source == null && !hasRpf7 && detectedRpfFiles.isEmpty()) detectGen1RawFiles(rpfScanFiles) else null
+            if (detectedRpf9Source != null) {
+                setupRpf9Group(rpfScanFiles, detectedRpf9Source)
             } else if (hasRpf7) {
                 setupRpf7Group(rpfScanFiles, detectedRpf7Files, detectedRpf7Dlc)
             } else if (detectedRpfFiles.isNotEmpty()) {
@@ -874,22 +930,105 @@ init {
 
     private val gen1At3Archives = HashMap<String, At3AudioArchive>()
 
-    private fun detectRpf9Archives(files: Array<SimpleFileInfo>): Pair<SimpleFileInfo, SimpleFileInfo?>? {
-        val audioFile = files.firstOrNull { !it.isDirectory && it.name.equals("audio.rpf", ignoreCase = true) }
-            ?: return null
-        if (!Rpf9ArchiveScanner.isRpf9Archive(context, audioFile.uri)) return null
+    private fun detectOptionalRpf9TextBundle(files: Array<SimpleFileInfo>): Rpf9TextBundleUris? {
+        fun collectFrom(list: Array<SimpleFileInfo>): Rpf9TextBundleUris? {
+            val roster = list.firstOrNull { !it.isDirectory && it.name.equals("channel_roster_rbf0.bin", ignoreCase = true) }?.uri
+            val english = list.firstOrNull { !it.isDirectory && it.name.equals("english_main.bin", ignoreCase = true) }?.uri
+            val tidIdx = list.firstOrNull { !it.isDirectory && it.name.equals("trackid_index.bin", ignoreCase = true) }?.uri
+            val tidStr = list.firstOrNull { !it.isDirectory && it.name.equals("trackid_strings.bin", ignoreCase = true) }?.uri
+            val tb = Rpf9TextBundleUris(roster, english, tidIdx, tidStr)
+            return if (tb.hasAny()) tb else null
+        }
+
+        val tbDir = files.firstOrNull { it.isDirectory && it.name.equals("text_bundle", ignoreCase = true) }
+        if (tbDir != null) {
+            val sub = listChildFilesForDoc(folderDoc, context, tbDir)
+            collectFrom(sub)?.let { return it }
+        }
+        return collectFrom(files)
+    }
+
+    private fun detectRpf9Archives(files: Array<SimpleFileInfo>): Rpf9ArchiveSource? {
+        val textBundle = detectOptionalRpf9TextBundle(files)
         val dataFile = files.firstOrNull { !it.isDirectory && it.name.equals("data.rpf", ignoreCase = true) }
             ?.takeIf { Rpf9ArchiveScanner.isRpf9Archive(context, it.uri) }
-        GTRadioLogger.log("detectRpf9Archives: Detected gen4-rpf9 archive in '${folderDoc.name}' (data.rpf=${dataFile != null})")
-        return Pair(audioFile, dataFile)
+
+        // Mode 1: Full Intact Dump (`audio.rpf` in root)
+        val audioFile = files.firstOrNull { !it.isDirectory && it.name.equals("audio.rpf", ignoreCase = true) }
+        if (audioFile != null && Rpf9ArchiveScanner.isRpf9Archive(context, audioFile.uri)) {
+            GTRadioLogger.log(
+                "detectRpf9Archives: Detected gen4-rpf9 Mode 1 (intact) in '${folderDoc.name}' " +
+                    "(data.rpf=${dataFile != null}, text_bundle=${textBundle != null})"
+            )
+            return Rpf9ArchiveSource(
+                configRpfUri = audioFile.uri,
+                packFiles = listOf(Rpf9PackFile("audio.rpf", audioFile.uri)),
+                isModular = false,
+                dataRpfUri = dataFile?.uri,
+                textBundle = textBundle
+            )
+        }
+
+        // Mode 2: Modular Extracted Pack (`audio_config.rpf` in root or `config/` + `Core.RadioStation.*.rpf` in root or 1-level subfolders)
+        var configFile = files.firstOrNull { !it.isDirectory && it.name.equals("audio_config.rpf", ignoreCase = true) }
+        if (configFile == null) {
+            val cfgDir = files.firstOrNull { it.isDirectory && it.name.equals("config", ignoreCase = true) }
+            if (cfgDir != null) {
+                val cfgChildren = listChildFilesForDoc(folderDoc, context, cfgDir)
+                configFile = cfgChildren.firstOrNull { !it.isDirectory && it.name.equals("audio_config.rpf", ignoreCase = true) }
+            }
+        }
+        if (configFile == null || !Rpf9ArchiveScanner.isRpf9Archive(context, configFile.uri)) {
+            return null
+        }
+
+        val packByLowerName = LinkedHashMap<String, Rpf9PackFile>()
+        fun collectPacksFrom(list: Array<SimpleFileInfo>) {
+            for (f in list) {
+                if (f.isDirectory) continue
+                val lower = f.name.lowercase(Locale.ROOT)
+                if (!lower.endsWith(".rpf")) continue
+                if (lower == "audio_config.rpf" || lower == "audio.rpf" || lower == "data.rpf") continue
+                if (!lower.startsWith("core.radiostation.")) continue
+                val normPack = Rpf9ArchiveScanner.normalizeModularPackName(f.name)
+                packByLowerName.putIfAbsent(normPack, Rpf9PackFile(normPack, f.uri))
+            }
+        }
+
+        collectPacksFrom(files)
+        val sortedDirs = files.filter { it.isDirectory }.sortedBy { it.name.lowercase(Locale.ROOT) }
+        for (subDir in sortedDirs) {
+            val lowerDir = subDir.name.lowercase(Locale.ROOT)
+            if (lowerDir == "config" || lowerDir == "text_bundle" || lowerDir == "icons" || lowerDir == "sfx") {
+                continue
+            }
+            if (lowerDir in RPF9_MODULAR_SUBDIRS || lowerDir.contains("radio") || lowerDir.contains("station") ||
+                lowerDir.contains("mix") || lowerDir.contains("podcast") || lowerDir.contains("ambient")
+            ) {
+                collectPacksFrom(listChildFilesForDoc(folderDoc, context, subDir))
+            }
+        }
+        if (packByLowerName.isEmpty()) return null
+
+        val sortedPacks = packByLowerName.values.sortedBy { it.packName }
+        GTRadioLogger.log(
+            "detectRpf9Archives: Detected gen4-rpf9 Mode 2 (modular) in '${folderDoc.name}' " +
+                "(${sortedPacks.size} packs, text_bundle=${textBundle != null}, data.rpf=${dataFile != null})"
+        )
+        return Rpf9ArchiveSource(
+            configRpfUri = configFile.uri,
+            packFiles = sortedPacks,
+            isModular = true,
+            dataRpfUri = dataFile?.uri,
+            textBundle = textBundle
+        )
     }
 
     private fun setupRpf9Group(
         allFiles: Array<SimpleFileInfo>,
-        audioFile: SimpleFileInfo,
-        dataFile: SimpleFileInfo?
+        source: Rpf9ArchiveSource
     ) {
-        val index = Rpf9ArchiveScanner.loadOrScan(context, audioFile.uri, dataFile?.uri)
+        val index = Rpf9ArchiveScanner.loadOrScan(context, source)
         if (index == null || index.stations.isEmpty()) {
             GTRadioLogger.w("setupRpf9Group: Scan produced 0 stations for '${folderDoc.name}'")
             isValid = false
@@ -898,8 +1037,9 @@ init {
 
         isRpf9Group = true
         generation = 4
-        rpf9AudioUri = audioFile.uri
-        rpf9DataUri = dataFile?.uri
+        rpf9ArchiveSource = source
+        rpf9AudioUri = source.configRpfUri
+        rpf9DataUri = source.dataRpfUri
         rpf9SeriesIndex = index
         cachedFolderFingerprint = computeFolderFingerprint(folderDoc, context, allFiles) ?: ""
         groupName = folderDoc.name?.takeIf { it.isNotBlank() } ?: "RPF9 Radio"
@@ -966,6 +1106,23 @@ init {
         }
     }
 
+    fun ensureRpf9SeriesIndex(ctx: Context): Rpf9SeriesIndex? {
+        if (!isRpf9Group) return null
+        rpf9SeriesIndex?.let { return it }
+        val source = rpf9ArchiveSource ?: rpf9AudioUri?.let { audioUri ->
+            Rpf9ArchiveSource(
+                configRpfUri = audioUri,
+                packFiles = listOf(Rpf9PackFile("audio.rpf", audioUri)),
+                isModular = false,
+                dataRpfUri = rpf9DataUri,
+                textBundle = null
+            )
+        } ?: return null
+        return Rpf9ArchiveScanner.loadOrScan(ctx, source)?.also {
+            rpf9SeriesIndex = it
+        }
+    }
+
     fun createRpf9Station(
         stationGroupId: String,
         stMediaId: String,
@@ -976,10 +1133,7 @@ init {
         weatherChatterEnabled: Boolean,
         newsReportsEnabled: Boolean
     ): RadioStation? {
-        val audioUri = rpf9AudioUri ?: return null
-        val index = rpf9SeriesIndex ?: Rpf9ArchiveScanner.loadOrScan(ctx, audioUri, rpf9DataUri)?.also {
-            rpf9SeriesIndex = it
-        } ?: return null
+        val index = ensureRpf9SeriesIndex(ctx) ?: return null
 
         val titleKey = stMediaItem.mediaMetadata.title?.toString() ?: ""
         val stationHash = rpf9StationHashes[stMediaId]
@@ -2022,10 +2176,9 @@ init {
         if (!isRpf7Group && !isRpf3Group && !isRpf9Group) return
         val startMs = SystemClock.uptimeMillis()
         if (isRpf9Group) {
-            val audioUri = rpf9AudioUri ?: return
             if (rpf9SeriesIndex != null) return
             withContext(StationDispatchers.prewarmDispatcher) {
-                rpf9SeriesIndex = Rpf9ArchiveScanner.loadOrScan(context, audioUri, rpf9DataUri)
+                ensureRpf9SeriesIndex(context)
             }
             GTRadioLogger.log("[SCAN] Pre-warmed RPF9 index for '$groupName' in ${SystemClock.uptimeMillis() - startMs}ms")
             return
@@ -2109,6 +2262,25 @@ init {
         val shared = HashMap<String, String>()
         rpf9AudioUri?.let { shared["rpf9_audio"] = it.toString() }
         rpf9DataUri?.let { shared["rpf9_data"] = it.toString() }
+        rpf9ArchiveSource?.let { src ->
+            shared["rpf9_modular"] = if (src.isModular) "1" else "0"
+            if (src.isModular && src.packFiles.isNotEmpty()) {
+                val arr = org.json.JSONArray()
+                for (pf in src.packFiles) {
+                    val obj = JSONObject()
+                    obj.put("n", pf.packName)
+                    obj.put("u", pf.uri.toString())
+                    arr.put(obj)
+                }
+                shared["rpf9_packs_json"] = arr.toString()
+            }
+            src.textBundle?.let { tb ->
+                tb.channelRosterUri?.let { shared["rpf9_tb_roster"] = it.toString() }
+                tb.englishMainUri?.let { shared["rpf9_tb_english"] = it.toString() }
+                tb.trackIdIndexUri?.let { shared["rpf9_tb_tid_idx"] = it.toString() }
+                tb.trackIdStringsUri?.let { shared["rpf9_tb_tid_str"] = it.toString() }
+            }
+        }
         rpf3ExtraTracksArchive?.sourceUri?.let { shared["extra_tracks"] = it.toString() }
         rpf3Ep1SfxArchive?.sourceUri?.let { shared["ep1_sfx"] = it.toString() }
         rpf3Ep2SfxArchive?.sourceUri?.let { shared["ep2_sfx"] = it.toString() }

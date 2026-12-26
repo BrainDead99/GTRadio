@@ -1,7 +1,6 @@
 package com.sc.gtradio.media.rpf9
 
 import android.net.Uri
-import android.os.ParcelFileDescriptor
 import android.util.LruCache
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
@@ -12,7 +11,6 @@ import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
 import com.sc.gtradio.media.core.Gen3RoutingDataSourceFactory
 import java.io.ByteArrayOutputStream
-import java.io.FileInputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -21,20 +19,21 @@ import java.nio.charset.StandardCharsets
 
 /**
  * Zero-disk-cache Media3 [BaseDataSource] that streams raw RFC 6716 Opus packets directly
- * from an intact RPF9 `audio.rpf` `ADAT` container (`0x48` + `0xA3` + `0x55`) via SAF
- * `ParcelFileDescriptor` + `FileChannel`, framing them on-the-fly into RFC 7845 Ogg Opus
- * (`OpusHead` + `OpusTags` + `OggS` pages with CRC-32) for Media3's native Opus decoder.
+ * from intact RPF9 `audio.rpf` OR modular `Core.RadioStation.*.rpf` packs via a bounded 6-FD
+ * SAF `FileChannel` pool, framing them on-the-fly into RFC 7845 Ogg Opus (`OpusHead` +
+ * `OpusTags` + `OggS` pages with CRC-32) for Media3's native Opus decoder.
  *
- * URI format:
- * `rpf9://adat/<archiveId>/<adatOffsetHex>?seekMs=<ms>&seekable=<0|1>`
- *
- * Two operating modes:
- * 1. Live streaming (`seekable=0` or `seekMs > 0` or large tracks > 24 MiB):
- *    Jumps straight to the `0xA3` SeekTable page for `seekMs` and streams one 524 KiB ADAT page
- *    at a time into a compact Ogg byte queue (instant < 5 ms start into 2-hour mixes, zero disk cache).
- * 2. Seekable Tracklist mode (`seekable=1`, standard songs <= 24 MiB):
- *    Synthesizes the seekable Ogg Opus byte stream into a tiny 1-track in-RAM LRU so Media3's
- *    `OggExtractor` gets exact duration and instant SeekBar scrubbing with zero disk cache.
+ * Supported URI formats:
+ * 1. Streamed `0x48` ADAT:
+ *    `rpf9://adat/<archiveId>/<adatOffsetHex>?fileIdx=<N>&seekMs=<ms>&seekable=<0|1>`
+ *    - Live streaming: jumps straight to the `0xA3` SeekTable page for `seekMs` and streams
+ *      one 524 KiB ADAT page at a time into a compact Ogg byte queue.
+ *    - Seekable Tracklist mode (`seekable=1`, `<= 24 MiB`): synthesizes seekable Ogg Opus
+ *      into a bounded in-RAM LRU for instant SeekBar scrubbing with zero disk cache.
+ * 2. Single wave from a resident non-streamed `0x76` speech wave-bank ADAT:
+ *    `rpf9://bank/<archiveId>/<fileIdx>/<adatOffHex>/<dataRelHex>/<dataSizeHex>?ch=<1|2>&sr=48000&frames=<N>`
+ *    - Reads ONLY the single wave's `0x55` slice (`~40 KiB` median), frames raw Opus packets
+ *      with the wave's exact channel count (`1` mono or `2` stereo), and streams from RAM.
  */
 @UnstableApi
 class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
@@ -42,15 +41,13 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
     private var currentUri: Uri? = null
     private var opened = false
 
-    // Seekable in-RAM mode state
+    // In-RAM seekable / single-wave bank mode state
     private var fullOggBytes: ByteArray? = null
     private var fullPos = 0
     private var fullRemaining = 0L
 
-    // Live page-by-page streaming state
-    private var openPfd: ParcelFileDescriptor? = null
-    private var openFis: FileInputStream? = null
-    private var fileChannel: FileChannel? = null
+    // Live page-by-page streaming state (leased from Rpf9StreamRegistry bounded 6-FD LRU)
+    private var leasedChannel: Rpf9StreamRegistry.LeasedChannel? = null
     private var streamHeader: Rpf9AdatParser.AdatStreamHeader? = null
     private var totalPages = 0
     private var nextPageIdx = 0
@@ -73,6 +70,65 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
         fullOggBytes = null
 
         val uri = dataSpec.uri
+        if (uri.authority.equals("bank", ignoreCase = true)) {
+            return openBankWave(dataSpec, uri)
+        }
+        return openStreamedAdat(dataSpec, uri)
+    }
+
+    @Throws(IOException::class)
+    private fun openBankWave(dataSpec: DataSpec, uri: Uri): Long {
+        val segments = uri.pathSegments
+        if (segments.size < 5) {
+            throw IOException(
+                "Invalid RPF9 bank URI (expected rpf9://bank/<archiveId>/<fileIdx>/<adatOff>/<dataRel>/<dataSize>): $uri"
+            )
+        }
+        val archiveId = segments[0]
+        val fileIndex = segments[1].toIntOrNull()?.coerceAtLeast(0)
+            ?: throw IOException("Invalid fileIdx in RPF9 bank URI: $uri")
+        val adatOffset = segments[2].toLongOrNull(16)
+            ?: throw IOException("Invalid adatOffset in RPF9 bank URI: $uri")
+        val dataRelOffset = segments[3].toIntOrNull(16)
+            ?: throw IOException("Invalid dataRelOffset in RPF9 bank URI: $uri")
+        val dataSize = segments[4].toIntOrNull(16)
+            ?: throw IOException("Invalid dataSize in RPF9 bank URI: $uri")
+        if (dataRelOffset < 0 || dataSize <= 0 || dataSize > MAX_BANK_WAVE_BYTES) {
+            throw IOException("Out-of-bounds bank wave slice ($dataRelOffset, $dataSize): $uri")
+        }
+
+        val channels = uri.getQueryParameter("ch")?.toIntOrNull()?.coerceIn(1, 2) ?: 1
+        val sampleRate = uri.getQueryParameter("sr")?.toIntOrNull()?.takeIf { it > 0 } ?: 48_000
+        val totalFrames = uri.getQueryParameter("frames")?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+
+        val handle = Rpf9StreamRegistry.get(archiveId)
+            ?: throw IOException("Unknown RPF9 archive handle: $archiveId")
+
+        transferInitializing(dataSpec)
+        currentUri = uri
+        oggSerial = ((adatOffset xor (adatOffset ushr 32)).toInt() xor
+            (fileIndex * 0x9E3779B9.toInt()) xor dataRelOffset xor 0x42414E4B)
+
+        val c55Bytes = handle.acquireChannel(fileIndex)?.use { leased ->
+            Rpf9AdatParser.preadFully(leased.channel, adatOffset + dataRelOffset.toLong(), dataSize)
+        } ?: throw IOException("Failed opening SAF channel (idx=$fileIndex) for RPF9 bank wave: $uri")
+
+        if (c55Bytes.isEmpty()) {
+            throw IOException("Empty 0x55 wave slice for RPF9 bank URI: $uri")
+        }
+
+        val synthesized = synthesizeBankWaveOggOpus(
+            c55Bytes = c55Bytes,
+            channels = channels,
+            sampleRate = sampleRate,
+            totalFrames = totalFrames,
+            serial = oggSerial
+        )
+        return serveInRamBytes(dataSpec, synthesized)
+    }
+
+    @Throws(IOException::class)
+    private fun openStreamedAdat(dataSpec: DataSpec, uri: Uri): Long {
         val segments = uri.pathSegments
         if (segments.size < 2) {
             throw IOException("Invalid RPF9 URI (expected rpf9://adat/<archiveId>/<offsetHex>): $uri")
@@ -80,6 +136,7 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
         val archiveId = segments[0]
         val adatOffset = segments[1].toLongOrNull(16)
             ?: throw IOException("Invalid hex ADAT offset in RPF9 URI: $uri")
+        val fileIndex = uri.getQueryParameter("fileIdx")?.toIntOrNull()?.coerceAtLeast(0) ?: 0
         val seekMs = uri.getQueryParameter("seekMs")?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
         val wantSeekable = uri.getQueryParameter("seekable") == "1" && seekMs == 0L
 
@@ -88,23 +145,21 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
 
         transferInitializing(dataSpec)
         currentUri = uri
-        oggSerial = ((adatOffset xor (adatOffset ushr 32)).toInt() xor 0x52504639)
+        oggSerial = ((adatOffset xor (adatOffset ushr 32)).toInt() xor
+            (fileIndex * 0x9E3779B9.toInt()) xor 0x52504639)
 
         if (wantSeekable) {
-            val cacheKey = "$archiveId:${adatOffset.toString(16)}"
+            val cacheKey = "$archiveId:$fileIndex:${adatOffset.toString(16)}"
             var cached = synchronized(seekableOggCache) { seekableOggCache.get(cacheKey) }
             if (cached == null) {
-                val pfd = handle.openPfd()
-                    ?: throw IOException("Failed opening SAF descriptor for RPF9 stream: $uri")
-                val synthesized = pfd.use { fd ->
-                    FileInputStream(fd.fileDescriptor).use { fis ->
-                        val ch = fis.channel
-                        val hdr = Rpf9AdatParser.readStreamHeader(ch, adatOffset)
-                        if (hdr.dataSize <= MAX_SEEKABLE_DATA_BYTES) {
-                            synthesizeFullOggOpus(ch, hdr, oggSerial)
-                        } else {
-                            null
-                        }
+                val lease = handle.acquireChannel(fileIndex)
+                    ?: throw IOException("Failed opening SAF channel (idx=$fileIndex) for RPF9 stream: $uri")
+                val synthesized = lease.use { leased ->
+                    val hdr = Rpf9AdatParser.readStreamHeader(leased.channel, adatOffset)
+                    if (hdr.dataSize <= MAX_SEEKABLE_DATA_BYTES) {
+                        synthesizeFullOggOpus(leased.channel, hdr, oggSerial)
+                    } else {
+                        null
                     }
                 }
                 if (synthesized != null) {
@@ -115,39 +170,17 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
                 }
             }
             if (cached != null) {
-                val totalLength = cached.size.toLong()
-                val startPos = dataSpec.position
-                if (startPos < 0L || startPos > totalLength) {
-                    throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
-                }
-                fullOggBytes = cached
-                fullPos = startPos.toInt()
-                fullRemaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
-                    minOf(dataSpec.length, totalLength - startPos).coerceAtLeast(0L)
-                } else {
-                    totalLength - startPos
-                }
-                opened = true
-                transferStarted(dataSpec)
-                return fullRemaining
+                return serveInRamBytes(dataSpec, cached)
             }
         }
 
         // Live streaming mode (instant 0xA3 seekMs jump, zero full-track RAM, zero disk cache)
-        val pfd = handle.openPfd()
-            ?: throw IOException("Failed opening SAF descriptor for RPF9 live stream: $uri")
-        val fis = try {
-            FileInputStream(pfd.fileDescriptor)
-        } catch (t: Throwable) {
-            try { pfd.close() } catch (_: Throwable) {}
-            throw IOException("Failed opening FileChannel for RPF9 live stream: $uri", t)
-        }
-        openPfd = pfd
-        openFis = fis
-        val ch = fis.channel.also { fileChannel = it }
+        val lease = handle.acquireChannel(fileIndex)
+            ?: throw IOException("Failed opening SAF channel (idx=$fileIndex) for RPF9 live stream: $uri")
+        leasedChannel = lease
 
         val hdr = try {
-            Rpf9AdatParser.readStreamHeader(ch, adatOffset)
+            Rpf9AdatParser.readStreamHeader(lease.channel, adatOffset)
         } catch (t: Throwable) {
             closeChannelQuietly()
             throw if (t is IOException) t else IOException("Failed reading ADAT header", t)
@@ -214,10 +247,29 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
     }
 
     @Throws(IOException::class)
+    private fun serveInRamBytes(dataSpec: DataSpec, bytes: ByteArray): Long {
+        val totalLength = bytes.size.toLong()
+        val startPos = dataSpec.position
+        if (startPos < 0L || startPos > totalLength) {
+            throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
+        }
+        fullOggBytes = bytes
+        fullPos = startPos.toInt()
+        fullRemaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
+            minOf(dataSpec.length, totalLength - startPos).coerceAtLeast(0L)
+        } else {
+            totalLength - startPos
+        }
+        opened = true
+        transferStarted(dataSpec)
+        return fullRemaining
+    }
+
+    @Throws(IOException::class)
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
 
-        // Seekable in-RAM fast path
+        // Seekable / single-wave in-RAM fast path
         val full = fullOggBytes
         if (full != null) {
             if (fullRemaining <= 0L) return C.RESULT_END_OF_INPUT
@@ -245,7 +297,7 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
 
     @Throws(IOException::class)
     private fun fillNextLiveChunk() {
-        val ch = fileChannel ?: run {
+        val ch = leasedChannel?.channel ?: run {
             eosEmitted = true
             return
         }
@@ -361,20 +413,15 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
         fullRemaining = 0L
         resetLiveState()
 
-        val err = closeChannelQuietly()
+        closeChannelQuietly()
         if (opened) {
             opened = false
             transferEnded()
         }
-        if (err != null) throw err
     }
 
-    private fun closeChannelQuietly(): IOException? {
-        var firstErr: IOException? = null
-        try { fileChannel?.close() } catch (e: IOException) { firstErr = e } finally { fileChannel = null }
-        try { openFis?.close() } catch (e: IOException) { if (firstErr == null) firstErr = e } finally { openFis = null }
-        try { openPfd?.close() } catch (e: IOException) { if (firstErr == null) firstErr = e } finally { openPfd = null }
-        return firstErr
+    private fun closeChannelQuietly() {
+        try { leasedChannel?.close() } catch (_: Throwable) {} finally { leasedChannel = null }
     }
 
     object Factory : DataSource.Factory {
@@ -389,9 +436,9 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
         private const val OPUS_PRE_SKIP = 312
         private const val PACKETS_PER_OGG_PAGE = 25
         private const val MAX_SEEKABLE_DATA_BYTES = 24 * 1024 * 1024
+        private const val MAX_BANK_WAVE_BYTES = 8 * 1024 * 1024
 
         // Bounded in-RAM LRU for instant Tracklist Ogg binary-search seeking (zero disk cache).
-        // Sized slightly above MAX_SEEKABLE_DATA_BYTES so any synthesized track stays cached during scrubbing.
         private val seekableOggCache = object : LruCache<String, ByteArray>(28 * 1024 * 1024) {
             override fun sizeOf(key: String, value: ByteArray): Int = value.size
         }
@@ -422,18 +469,19 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
         }
 
         /**
-         * Iterates every raw RFC 6716 Opus packet belonging to Stem 0 inside a `524,288 B`
-         * (or partial tail) ADAT `0x55` page. Block 0 carries the `0xFFFFFFFF` sentinel header
-         * with `stem0NumBlocks` at `+4`, so Stem 0 always occupies blocks `1..stem0NumBlocks`
-         * for both 1-stem and 3-stem containers.
+         * Iterates every raw RFC 6716 Opus packet belonging to Stem 0 inside either:
+         * - a streamed `524,288 B` ADAT `0x55` page (block 0 starts with `0xFFFFFFFF` sentinel,
+         *   Stem 0 occupies blocks `1..stem0NumBlocks`), OR
+         * - a resident `0x76` bank wave `0x55` payload (no `0xFFFFFFFF` sentinel; packets start
+         *   at block `0` and include partial final blocks `< 2,048 B`).
          */
         internal inline fun extractStem0Packets(
             pageBytes: ByteArray,
             onPacket: (buf: ByteArray, offset: Int, length: Int) -> Unit
         ) {
             val pageLen = pageBytes.size
-            val totalBlocks = pageLen / Rpf9AdatParser.PAGE_BLOCK_BYTES
-            if (totalBlocks <= 0) return
+            if (pageLen < 3) return
+            val totalBlocks = (pageLen + Rpf9AdatParser.PAGE_BLOCK_BYTES - 1) / Rpf9AdatParser.PAGE_BLOCK_BYTES
 
             val bb = ByteBuffer.wrap(pageBytes).order(ByteOrder.LITTLE_ENDIAN)
             val firstBlock: Int
@@ -461,6 +509,96 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
                     bp += 2 + pktLen
                 }
             }
+        }
+
+        /**
+         * Wraps a single resident `0x76` wave's `0x55` Opus slice directly into an in-RAM
+         * RFC 7845 Ogg Opus stream respecting its exact channel count (`1` mono or `2` stereo).
+         */
+        internal fun synthesizeBankWaveOggOpus(
+            c55Bytes: ByteArray,
+            channels: Int,
+            sampleRate: Int,
+            totalFrames: Long,
+            serial: Int
+        ): ByteArray {
+            val ch = channels.coerceIn(1, 2)
+            val sr = sampleRate.takeIf { it > 0 } ?: 48_000
+            val out = ByteArrayOutputStream(c55Bytes.size + 4096)
+            var pageSeq = 0
+
+            writeOggPage(
+                out = out,
+                headerType = OGG_FLAG_BOS,
+                granulePos = 0L,
+                serial = serial,
+                pageSeq = pageSeq++,
+                packets = listOf(buildOpusHead(ch, sr))
+            )
+            writeOggPage(
+                out = out,
+                headerType = 0,
+                granulePos = 0L,
+                serial = serial,
+                pageSeq = pageSeq++,
+                packets = listOf(buildOpusTags())
+            )
+
+            var granule = 0L
+            var lastWrittenGranule = 0L
+            val pendingOffsets = IntArray(PACKETS_PER_OGG_PAGE)
+            val pendingLengths = IntArray(PACKETS_PER_OGG_PAGE)
+            var pendingCount = 0
+            var pendingSegs = 0
+
+            fun computeEosGranule(): Long {
+                val target = if (totalFrames > 0L) {
+                    minOf(granule, totalFrames + OPUS_PRE_SKIP.toLong())
+                } else {
+                    granule
+                }
+                return target.coerceAtLeast(lastWrittenGranule)
+            }
+
+            fun flushSlices(isEos: Boolean) {
+                if (pendingCount == 0) {
+                    if (isEos) {
+                        val fg = computeEosGranule()
+                        writeOggPage(out, OGG_FLAG_EOS, fg, serial, pageSeq++, emptyList())
+                        lastWrittenGranule = fg
+                    }
+                    return
+                }
+                val pg = if (isEos) computeEosGranule() else granule
+                writeOggPageFromSlices(
+                    out = out,
+                    headerType = if (isEos) OGG_FLAG_EOS else 0,
+                    granulePos = pg,
+                    serial = serial,
+                    pageSeq = pageSeq++,
+                    srcBuf = c55Bytes,
+                    offsets = pendingOffsets,
+                    lengths = pendingLengths,
+                    count = pendingCount
+                )
+                lastWrittenGranule = pg
+                pendingCount = 0
+                pendingSegs = 0
+            }
+
+            extractStem0Packets(c55Bytes) { pktBuf, pktOff, pktLen ->
+                val segs = (pktLen / 255) + 1
+                if (pendingCount >= PACKETS_PER_OGG_PAGE || pendingSegs + segs > 255) {
+                    flushSlices(isEos = false)
+                }
+                pendingOffsets[pendingCount] = pktOff
+                pendingLengths[pendingCount] = pktLen
+                pendingCount++
+                pendingSegs += segs
+                granule += Rpf9AdatParser.opusPacketFrames48k(pktBuf, pktOff, pktLen).toLong()
+            }
+            flushSlices(isEos = true)
+            return out.toByteArray()
         }
 
         /**
