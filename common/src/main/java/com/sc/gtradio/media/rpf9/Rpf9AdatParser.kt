@@ -1,6 +1,9 @@
 package com.sc.gtradio.media.rpf9
 
+import android.content.Context
+import android.net.Uri
 import com.sc.gtradio.media.core.DjMarkerWindow
+import java.io.FileInputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -20,6 +23,8 @@ object Rpf9AdatParser {
 
     const val MAGIC_ADAT = 0x54414441 // "ADAT" LE
     const val MAGIC_RPF9 = 0x52504639 // "9FPR" LE
+    const val MAGIC_RPF7 = 0x52504637 // "7FPR" LE
+    const val MAGIC_RPF3 = 0x52504633 // "3FPR" LE
 
     const val FLAG_HAS_CHUNK_INDICES = 0x00010000
     const val FLAG_IS_STREAMED = 0x00040000
@@ -120,6 +125,131 @@ object Rpf9AdatParser {
             pos += r
         }
         return if (bb.position() == size) out else out.copyOf(bb.position())
+    }
+
+    /**
+     * Strict binary discriminator verifying that the container at [adatOffset] in [channel] is a
+     * Gen4 Opus (`codec == 0x0B`) `ADAT` (`0x48` stream or `0x76` wave bank), rejecting legacy
+     * RPF7 ADPCM (`0x04`), MP3 (`0x07`), PCM (`0x00`/`0x01`), or non-ADAT containers.
+     */
+    fun isGen4OpusAdat(channel: FileChannel, adatOffset: Long = 0L): Boolean {
+        return try {
+            val initial = preadFully(channel, adatOffset, 4096)
+            if (initial.size < 16) return false
+            val p0 = ByteBuffer.wrap(initial).order(ByteOrder.LITTLE_ENDIAN)
+            if (p0.getInt(0) != MAGIC_ADAT) return false
+
+            val flags = p0.getInt(4)
+            val count = p0.getInt(8)
+            val hdrSize = p0.getInt(12)
+            if (count <= 0 || count > 100_000 || hdrSize < 16 || hdrSize > 16 * 1024 * 1024) return false
+
+            val buf = if (hdrSize <= initial.size) {
+                initial
+            } else {
+                val rest = preadFully(channel, adatOffset + initial.size, hdrSize - initial.size)
+                if (rest.size < hdrSize - initial.size) return false
+                ByteArray(hdrSize).also {
+                    System.arraycopy(initial, 0, it, 0, initial.size)
+                    System.arraycopy(rest, 0, it, initial.size, rest.size)
+                }
+            }
+
+            val bb = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN)
+            var p = 16
+            if ((flags and FLAG_HAS_PRE_U32) != 0) p += 4
+            if ((flags and FLAG_HAS_CHUNK_INDICES) != 0) p += 2 * count
+            if ((flags and FLAG_HAS_EXTRA_TABLE) != 0) p += 4 + 4 * count
+
+            val siOff = p
+            val chOff = siOff + 4 * count
+            if (chOff > hdrSize) return false
+
+            var totalChunks = 0
+            for (i in 0 until count) {
+                totalChunks += (bb.getInt(siOff + i * 4) ushr 29)
+            }
+            if (chOff + totalChunks * 8 != hdrSize) return false
+
+            val isStreamed = (flags and FLAG_IS_STREAMED) != 0
+            if (isStreamed) {
+                var c48Off = -1; var c48Size = 0
+                var hasData = false
+                for (i in 0 until totalChunks) {
+                    val q = bb.getLong(chOff + i * 8)
+                    val cOff = (q and 0x0FFFFFFFL).toInt()
+                    val cSz = ((q ushr 28) and 0x0FFFFFFFL).toInt()
+                    when (((q ushr 56) and 0xFFL).toInt()) {
+                        CHUNK_TAG_STREAM_FORMAT -> { c48Off = cOff; c48Size = cSz }
+                        CHUNK_TAG_AUDIO_DATA -> if (cSz > 0) hasData = true
+                    }
+                }
+                if (!hasData || c48Off < 0 || c48Size < 28) return false
+                val c48 = if (c48Off + 28 <= buf.size) {
+                    buf.copyOfRange(c48Off, c48Off + 28)
+                } else {
+                    preadFully(channel, adatOffset + c48Off.toLong(), 28)
+                }
+                if (c48.size < 28) return false
+                val cb = ByteBuffer.wrap(c48).order(ByteOrder.LITTLE_ENDIAN)
+                val hsr = cb.getInt(20)
+                val ccl = cb.getInt(24)
+                val sr = (hsr ushr 16) and 0xFFFF
+                val codec = ccl and 0xFF
+                val ch = (ccl ushr 8) and 0xFF
+                codec == CODEC_OPUS && sr in 8_000..96_000 && ch in 1..8
+            } else {
+                var curChunk = 0
+                for (i in 0 until count) {
+                    val nch = bb.getInt(siOff + i * 4) ushr 29
+                    var c76Off = -1; var c76Size = 0
+                    var hasData = false
+                    for (k in 0 until nch) {
+                        val q = bb.getLong(chOff + curChunk * 8)
+                        curChunk++
+                        val cOff = (q and 0x0FFFFFFFL).toInt()
+                        val cSz = ((q ushr 28) and 0x0FFFFFFFL).toInt()
+                        when (((q ushr 56) and 0xFFL).toInt()) {
+                            CHUNK_TAG_WAVE_FORMAT -> { c76Off = cOff; c76Size = cSz }
+                            CHUNK_TAG_AUDIO_DATA -> if (cSz > 0) hasData = true
+                        }
+                    }
+                    if (hasData && c76Off >= 0 && c76Size >= 30) {
+                        val c76 = if (c76Off + 30 <= buf.size) {
+                            buf.copyOfRange(c76Off, c76Off + 30)
+                        } else {
+                            preadFully(channel, adatOffset + c76Off.toLong(), 30)
+                        }
+                        if (c76.size >= 30) {
+                            val fb = ByteBuffer.wrap(c76).order(ByteOrder.LITTLE_ENDIAN)
+                            val sr = fb.getShort(8).toInt() and 0xFFFF
+                            val codec = c76[0x1C].toInt() and 0xFF
+                            val ch = c76[0x1D].toInt() and 0xFF
+                            return codec == CODEC_OPUS && sr in 8_000..96_000 && ch in 1..8
+                        }
+                        return false
+                    }
+                }
+                false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Convenience SAF wrapper for [isGen4OpusAdat]; opens and immediately closes a single FD.
+     */
+    fun isGen4OpusAdatUri(context: Context, uri: Uri): Boolean {
+        return try {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                FileInputStream(pfd.fileDescriptor).use { fis ->
+                    isGen4OpusAdat(fis.channel, 0L)
+                }
+            } ?: false
+        } catch (_: Exception) {
+            false
+        }
     }
 
     /**

@@ -264,6 +264,61 @@ object Rpf9TextTableParser {
         return Pair(mergedTitles, mergedArtists)
     }
 
+    enum class LooseTextFileKind {
+        NONE,
+        CHANNEL_ROSTER_RBF0,
+        ENGLISH_MAIN_0DRP,
+        TRACKID_INDEX_0DRP,
+        TRACKID_STRINGS_CANDIDATE
+    }
+
+    /**
+     * Classifies a loose decoded text binary purely by magic/header and size (independent of
+     * filenames), supporting `RBF0` channel rosters, large `0DRP` main string tables, small `0DRP`
+     * TrackID indices, and companion NUL-delimited TrackID string pools.
+     */
+    fun classifyLooseTextHeader(
+        headBytes: ByteArray,
+        fileSize: Long,
+        fileName: String = ""
+    ): LooseTextFileKind {
+        if (headBytes.size >= 4 &&
+            headBytes[0] == 'R'.code.toByte() &&
+            headBytes[1] == 'B'.code.toByte() &&
+            headBytes[2] == 'F'.code.toByte() &&
+            headBytes[3] == '0'.code.toByte()
+        ) {
+            return LooseTextFileKind.CHANNEL_ROSTER_RBF0
+        }
+        if (is0drpHeader(headBytes)) {
+            return if (fileSize > 1_000_000L) {
+                LooseTextFileKind.ENGLISH_MAIN_0DRP
+            } else {
+                LooseTextFileKind.TRACKID_INDEX_0DRP
+            }
+        }
+        if (fileName.equals("trackid_strings.bin", ignoreCase = true)) {
+            return LooseTextFileKind.TRACKID_STRINGS_CANDIDATE
+        }
+        if (fileSize in 4_096L..512_000L && headBytes.size >= 32) {
+            // Companion TrackID string pool: UTF-8/ASCII NUL-terminated entries without binary magic
+            var nulCount = 0
+            var controlCount = 0
+            for (b in headBytes) {
+                val u = b.toInt() and 0xFF
+                if (u == 0) {
+                    nulCount++
+                } else if (u < 0x20 && u != 0x09 && u != 0x0A && u != 0x0D) {
+                    controlCount++
+                }
+            }
+            if (nulCount >= 1 && controlCount == 0) {
+                return LooseTextFileKind.TRACKID_STRINGS_CANDIDATE
+            }
+        }
+        return LooseTextFileKind.NONE
+    }
+
     /**
      * Parses a pre-extracted loose `text_bundle/` set (`channel_roster_rbf0.bin`,
      * `english_main.bin`, `trackid_index.bin`, `trackid_strings.bin`) into a complete

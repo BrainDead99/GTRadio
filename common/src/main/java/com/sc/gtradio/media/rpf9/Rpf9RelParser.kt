@@ -47,8 +47,19 @@ object Rpf9RelParser {
         "audio_podcast_vc_true_stories" to 0xC68C15F3.toInt()
     )
 
-    // Standalone Mix TrackList hash
+    // Standalone Club / Venue Mix TrackList hashes (resolved filename-agnostically from music_common)
     const val STANDALONE_MIX_TL_HASH = 0xF86C6B86.toInt()
+    const val CLUB_MIX_HAITIAN_TL_HASH = STANDALONE_MIX_TL_HASH
+    const val CLUB_MIX_THE_VAULT_TL_HASH = 0xD63F2D50.toInt()
+    const val CLUB_MIX_JOH_BODEGA_TL_HASH = 0x3A1BD130
+    const val CLUB_MIX_JOH_TRACKS_TL_HASH = 0xA618519A.toInt()
+    const val CLUB_MIX_VYB_TL_HASH = 0x24EB0B39
+    val CLUB_MIX_GIORGIO_TL_HASHES: IntArray = intArrayOf(
+        0x79AF24A8,
+        0x8771C02D.toInt(),
+        0xCA9A8023.toInt(),
+        0xD7A02EB6.toInt()
+    )
 
     // Track category hashes (music_common cid=28)
     val CAT_MUSIC = Rpf9TextTableParser.joaat("radio_track_category_music")
@@ -284,7 +295,10 @@ object Rpf9RelParser {
         val podcastShows: List<ParsedPodcastShow>,
         val standaloneMixTracks: List<ParsedTrack>,
         val allSoundStreamsByHash: Map<Int, ParsedTrack>,
-        val allMusicTrackSettings: List<ParsedTrack> = emptyList()
+        val allMusicTrackSettings: List<ParsedTrack> = emptyList(),
+        val hiddenStations: List<ParsedStation> = emptyList(),
+        val allMusicTrackLists: List<ParsedTrackList> = emptyList(),
+        val trackListsByHash: Map<Int, ParsedTrackList> = emptyMap()
     )
 
     /**
@@ -414,12 +428,21 @@ object Rpf9RelParser {
             return parsed
         }
 
+        val trackListCache = HashMap<Int, ParsedTrackList?>()
+
         fun parseTrackList(tlHash: Int): ParsedTrackList? {
+            if (trackListCache.containsKey(tlHash)) return trackListCache[tlHash]
             val tlBounds = music.getObjectBounds(tlHash)
-            if (tlBounds < 0L) return null
+            if (tlBounds < 0L) {
+                trackListCache[tlHash] = null
+                return null
+            }
             val tlOff = music.objectOffset(tlBounds)
             val tlSize = music.objectSize(tlBounds)
-            if (tlSize < 0x48 || music.readUByte(tlOff) != MUSIC_CID_TRACK_LIST) return null
+            if (tlSize < 0x48 || music.readUByte(tlOff) != MUSIC_CID_TRACK_LIST) {
+                trackListCache[tlHash] = null
+                return null
+            }
 
             val catHash = music.resolveExternalHash(tlOff + 0x08) ?: 0
             val tracks = ArrayList<ParsedTrack>()
@@ -454,12 +477,14 @@ object Rpf9RelParser {
                 }
             }
 
-            return ParsedTrackList(
+            val parsed = ParsedTrackList(
                 trackListHash = tlHash,
                 categoryHash = catHash,
                 category = classifyCategory(catHash),
                 tracks = tracks
             )
+            trackListCache[tlHash] = parsed
+            return parsed
         }
 
         // 1. Collect candidate station hashes from cid=14 RadioStationList
@@ -485,12 +510,15 @@ object Rpf9RelParser {
 
         val hasEnglishTable = textBundle.displayNamesByHash.isNotEmpty()
         val broadcastStations = ArrayList<ParsedStation>()
-        for (stHash in candidateStationHashes) {
+        val hiddenStations = ArrayList<ParsedStation>()
+        val broadcastHashes = HashSet<Int>()
+
+        fun parseStationObject(stHash: Int, requireVisible: Boolean): ParsedStation? {
             val stBounds = music.getObjectBounds(stHash)
-            if (stBounds < 0L) continue
+            if (stBounds < 0L) return null
             val stOff = music.objectOffset(stBounds)
             val stSize = music.objectSize(stBounds)
-            if (stSize < 0x40 || music.readUByte(stOff) != MUSIC_CID_STATION_SETTINGS) continue
+            if (stSize < 0x40 || music.readUByte(stOff) != MUSIC_CID_STATION_SETTINGS) return null
 
             val flags = music.readUByte(stOff + 1)
             val displayNameHash = music.readInt(stOff + 0x08)
@@ -498,18 +526,14 @@ object Rpf9RelParser {
             val volumeOffsetDb = music.readFloat(stOff + 0x10)
             val numTrackLists = music.readInt(stOff + 0x3C)
 
-            // Skip media player host (wheelPosition >= 90000) and empty stations
-            if (wheelPosition <= 0 || wheelPosition >= 90_000 || numTrackLists <= 0 || numTrackLists > 512) continue
+            if (wheelPosition <= 0 || wheelPosition >= 90_000 || numTrackLists <= 0 || numTrackLists > 512) return null
 
-            // Filter out ambient/hidden stations cleanly:
-            // When localized text is present, broadcast stations resolve their DisplayNameHash in english_main;
-            // when data.rpf is absent, fall back to the cid=16 bit-4 visibility flag.
             val isVisibleBroadcast = if (hasEnglishTable) {
                 textBundle.resolveDisplayName(displayNameHash) != null
             } else {
                 (flags and STATION_FLAG_HIDDEN) == 0
             }
-            if (!isVisibleBroadcast) continue
+            if (requireVisible && !isVisibleBroadcast) return null
 
             val trackLists = ArrayList<ParsedTrackList>(numTrackLists)
             for (i in 0 until numTrackLists) {
@@ -520,23 +544,34 @@ object Rpf9RelParser {
                     if (tl.tracks.isNotEmpty()) trackLists.add(tl)
                 }
             }
-            if (trackLists.isEmpty()) continue
+            if (trackLists.isEmpty()) return null
 
             val djVoiceHashes = extractStationDjVoiceHashes(music, stOff, stSize)
-
-            broadcastStations.add(
-                ParsedStation(
-                    stationHash = stHash,
-                    displayNameHash = displayNameHash,
-                    wheelPosition = wheelPosition,
-                    volumeOffsetDb = if (volumeOffsetDb.isFinite()) volumeOffsetDb else 0f,
-                    flags = flags,
-                    trackLists = trackLists,
-                    djVoiceHashes = djVoiceHashes
-                )
+            return ParsedStation(
+                stationHash = stHash,
+                displayNameHash = displayNameHash,
+                wheelPosition = wheelPosition,
+                volumeOffsetDb = if (volumeOffsetDb.isFinite()) volumeOffsetDb else 0f,
+                flags = flags,
+                trackLists = trackLists,
+                djVoiceHashes = djVoiceHashes
             )
         }
+
+        for (stHash in candidateStationHashes) {
+            val parsed = parseStationObject(stHash, requireVisible = true) ?: continue
+            broadcastStations.add(parsed)
+            broadcastHashes.add(stHash)
+        }
         broadcastStations.sortWith(compareBy<ParsedStation>({ it.wheelPosition }, { it.stationHash }))
+
+        // Also capture all hidden/non-broadcast cid=16 stations for filename-agnostic
+        // skipped-track, unmixed *_hidden, and ambient grouping
+        music.forEachObject { nh, off, size ->
+            if (nh !in broadcastHashes && size >= 0x40 && music.readUByte(off) == MUSIC_CID_STATION_SETTINGS) {
+                parseStationObject(nh, requireVisible = false)?.let { hiddenStations.add(it) }
+            }
+        }
 
         // 2. Shared Adverts & News pools
         val sharedAdverts = parseTrackList(SHARED_ADVERTS_TL_HASH)?.tracks.orEmpty()
@@ -551,12 +586,27 @@ object Rpf9RelParser {
             }
         }
 
-        // 4. Standalone mix TrackList + full TrackSettings / StreamingSound tables
+        // 4. Standalone mix TrackLists + full TrackList / TrackSettings / StreamingSound tables
         val standaloneMixTracks = parseTrackList(STANDALONE_MIX_TL_HASH)?.tracks.orEmpty()
+        parseTrackList(CLUB_MIX_THE_VAULT_TL_HASH)
+        parseTrackList(CLUB_MIX_JOH_BODEGA_TL_HASH)
+        parseTrackList(CLUB_MIX_JOH_TRACKS_TL_HASH)
+        parseTrackList(CLUB_MIX_VYB_TL_HASH)
+        for (h in CLUB_MIX_GIORGIO_TL_HASHES) parseTrackList(h)
+
+        val allMusicTrackLists = ArrayList<ParsedTrackList>(256)
         val allMusicTracks = ArrayList<ParsedTrack>(2048)
         music.forEachObject { nh, off, size ->
-            if (size >= 16 && music.readUByte(off) == MUSIC_CID_TRACK_SETTINGS) {
+            val cid = if (size > 0) music.readUByte(off) else -1
+            if (cid == MUSIC_CID_TRACK_SETTINGS && size >= 16) {
                 parseTrackSettings(nh)?.let { allMusicTracks.add(it) }
+            } else if (cid == MUSIC_CID_TRACK_LIST && size >= 0x48) {
+                val tl = parseTrackList(nh)
+                if (tl != null && tl.tracks.isNotEmpty() &&
+                    (tl.category == TrackCategory.MUSIC || tl.category == TrackCategory.MUSIC_NIGHT)
+                ) {
+                    allMusicTrackLists.add(tl)
+                }
             }
         }
         val allSoundStreams = HashMap<Int, ParsedTrack>(3072)
@@ -566,6 +616,11 @@ object Rpf9RelParser {
             }
         }
 
+        val resolvedTrackListsByHash = HashMap<Int, ParsedTrackList>(trackListCache.size)
+        for ((k, v) in trackListCache) {
+            if (v != null && v.tracks.isNotEmpty()) resolvedTrackListsByHash[k] = v
+        }
+
         return ParsedMusicGraph(
             broadcastStations = broadcastStations,
             sharedAdverts = sharedAdverts,
@@ -573,7 +628,10 @@ object Rpf9RelParser {
             podcastShows = podcastShows,
             standaloneMixTracks = standaloneMixTracks,
             allSoundStreamsByHash = allSoundStreams,
-            allMusicTrackSettings = allMusicTracks
+            allMusicTrackSettings = allMusicTracks,
+            hiddenStations = hiddenStations,
+            allMusicTrackLists = allMusicTrackLists,
+            trackListsByHash = resolvedTrackListsByHash
         )
     }
 

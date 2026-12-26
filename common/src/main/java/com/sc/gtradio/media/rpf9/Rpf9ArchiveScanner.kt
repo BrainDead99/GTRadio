@@ -24,7 +24,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.Inflater
 
 /**
- * Unique clip identity across single-file (Mode 1) and multi-pack modular (Mode 2) archives.
+ * Unique clip identity across intact (Mode 1), modular `.rpf` (Mode 2), and loose `ADAT` (Mode 3) sources.
  */
 data class Rpf9FileOffsetKey(
     val fileIndex: Int,
@@ -32,15 +32,34 @@ data class Rpf9FileOffsetKey(
 )
 
 /**
- * Single modular `.rpf` pack file (or intact `audio.rpf` in Mode 1).
+ * Operating mode of a Gen4 archive folder, auto-detected strictly by binary signatures.
+ */
+enum class Rpf9SourceMode {
+    INTACT_RPF9,
+    MODULAR_RPF9,
+    LOOSE_ADAT
+}
+
+/**
+ * Binary container type for an individual file in [Rpf9ArchiveSource.packFiles].
+ */
+enum class Rpf9EntryFileKind {
+    RPF9_ARCHIVE,
+    LOOSE_ADAT
+}
+
+/**
+ * Single audio file entry inside [Rpf9ArchiveSource.packFiles] (outer `audio.rpf` in Mode 1,
+ * named or hex-hashed modular `9FPR` pack in Mode 2, or loose `ADAT` container in Mode 3).
  */
 data class Rpf9PackFile(
     val packName: String,
-    val uri: Uri
+    val uri: Uri,
+    val kind: Rpf9EntryFileKind = Rpf9EntryFileKind.RPF9_ARCHIVE
 )
 
 /**
- * Optional pre-extracted loose `text_bundle/` binary URIs replacing `data.rpf` in Mode 2.
+ * Optional pre-extracted loose `text_bundle/` binary URIs replacing `data.rpf`.
  */
 data class Rpf9TextBundleUris(
     val channelRosterUri: Uri? = null,
@@ -53,23 +72,40 @@ data class Rpf9TextBundleUris(
 }
 
 /**
- * Dual-mode Gen4 archive source:
- * - Mode 1 (Full Intact Dump): `configRpfUri == audio.rpf`, `packFiles = [audio.rpf]`, `isModular = false`.
- * - Mode 2 (Modular Slim Pack): `configRpfUri == audio_config.rpf`, `packFiles = [Core.RadioStation.*.rpf...]`,
- *   `isModular = true`, with optional `textBundle` or `dataRpfUri`.
+ * Optional pre-extracted loose decoded REL config URIs (`music_common` v86, `sounds_common` v166,
+ * optional `speech2_common` v18, optional `packlist`), discovered strictly by binary REL header.
  */
-data class Rpf9ArchiveSource(
-    val configRpfUri: Uri,
-    val packFiles: List<Rpf9PackFile>,
-    val isModular: Boolean,
-    val dataRpfUri: Uri? = null,
-    val textBundle: Rpf9TextBundleUris? = null
+data class Rpf9LooseConfigUris(
+    val musicRelUri: Uri,
+    val soundsRelUri: Uri,
+    val speech2RelUri: Uri? = null,
+    val packListUri: Uri? = null
 )
 
 /**
+ * Universal modding-tool-agnostic Gen4 source descriptor supporting:
+ * - Mode 1 (`INTACT_RPF9`): Single outer `9FPR` archive containing nested `9FPR` packs.
+ * - Mode 2 (`MODULAR_RPF9`): Standalone `9FPR` config OR loose `audio_rel` + named/hex `9FPR` packs.
+ * - Mode 3 (`LOOSE_ADAT`): Standalone `9FPR` config OR loose `audio_rel` + loose `ADAT` files
+ *   (`.adat`, `.awc`, or extensionless hex-hash files) flat or nested up to 2 subfolders deep.
+ */
+data class Rpf9ArchiveSource(
+    val configRpfUri: Uri?,
+    val packFiles: List<Rpf9PackFile>,
+    val isModular: Boolean,
+    val dataRpfUri: Uri? = null,
+    val textBundle: Rpf9TextBundleUris? = null,
+    val looseConfig: Rpf9LooseConfigUris? = null,
+    val sourceMode: Rpf9SourceMode = if (isModular) Rpf9SourceMode.MODULAR_RPF9 else Rpf9SourceMode.INTACT_RPF9
+) {
+    val anchorConfigUri: Uri
+        get() = configRpfUri ?: looseConfig?.musicRelUri ?: packFiles.firstOrNull()?.uri ?: Uri.EMPTY
+}
+
+/**
  * Resolved playable RPF9 clip descriptor carrying exact file index + byte location inside
- * either intact `audio.rpf` (Mode 1) or modular `.rpf` packs (Mode 2), unencrypted stream
- * properties, and parsed `0xBD` timeline markers.
+ * Mode 1 (`audio.rpf`), Mode 2 (modular `.rpf`), or Mode 3 (loose `.adat` at offset `0`),
+ * unencrypted stream properties, and parsed `0xBD` timeline markers.
  */
 data class Rpf9ClipEntry(
     val soundHash: Int,
@@ -111,10 +147,6 @@ data class Rpf9ClipEntry(
 
     /**
      * Resolves the active `0xBD` `trackid` for a clip at [positionMs].
-     * - For continuous mixes / multi-track streams, selects the latest marker at or before
-     *   `positionMs + 250 ms` (with a 5-second look-ahead at stream start if the first marker
-     *   is slightly offset from `0 ms`).
-     * - For single-song clips, returns [primaryTrackId] immediately regardless of intro/outro markers.
      */
     fun resolveActiveTrackId(positionMs: Long, isContinuousMix: Boolean): Int {
         if (!isContinuousMix && !hasMultipleDistinctTracks()) {
@@ -203,8 +235,8 @@ data class Rpf9AmbientCollectionEntry(
 )
 
 /**
- * Complete resolved RPF9 series index hydrated either from a zero-decryption fast-hop scan
- * or in < 50 ms from the persistent binary index cache (v5).
+ * Complete resolved RPF9 series index hydrated either from a zero-decryption scan
+ * or in < 50 ms from the persistent binary index cache (v6).
  */
 data class Rpf9SeriesIndex(
     val archiveId: String,
@@ -219,7 +251,8 @@ data class Rpf9SeriesIndex(
     val trackArtistsById: Map<Int, String>,
     val channelRosterIds: List<String> = emptyList(),
     val sourceFiles: List<String> = emptyList(),
-    val ambientCollections: List<Rpf9AmbientCollectionEntry> = emptyList()
+    val ambientCollections: List<Rpf9AmbientCollectionEntry> = emptyList(),
+    val sourceMode: Rpf9SourceMode = Rpf9SourceMode.INTACT_RPF9
 ) {
     fun getStationByHash(stationHash: Int): Rpf9StationEntry? =
         stations.firstOrNull { it.stationHash == stationHash }
@@ -237,23 +270,151 @@ data class Rpf9SeriesIndex(
 }
 
 /**
- * Thread-safe registry mapping `rpf9://` archive IDs to SAF `.rpf` URI tables with a
+ * Thread-safe, reference-counted bounded LRU resource pool (pure JVM-testable).
+ * Keeps at most [maxOpen] idle resources open simultaneously and defers closing any
+ * evicted entry that still has an active lease (`refCount > 0`) until its last lease closes.
+ */
+class Rpf9BoundedLruPool<T : AutoCloseable>(
+    val maxOpen: Int = Rpf9StreamRegistry.MAX_OPEN_FDS
+) {
+    internal class Slot<T : AutoCloseable>(
+        val key: Int,
+        val resource: T,
+        var refCount: Int = 0,
+        var pendingClose: Boolean = false,
+        var closed: Boolean = false
+    ) {
+        fun closeQuietly() {
+            if (!closed) {
+                closed = true
+                try { resource.close() } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    class Lease<T : AutoCloseable> internal constructor(
+        private val pool: Rpf9BoundedLruPool<T>,
+        private val slot: Slot<T>
+    ) : AutoCloseable {
+        val resource: T get() = slot.resource
+        @Volatile private var released = false
+
+        override fun close() {
+            if (!released) {
+                released = true
+                pool.releaseSlot(slot)
+            }
+        }
+    }
+
+    private val lock = Any()
+    private val map = LinkedHashMap<Int, Slot<T>>(maxOpen + 2, 0.75f, true)
+    private val evictedInUse = ArrayList<Slot<T>>()
+
+    fun acquire(key: Int, isAlive: (T) -> Boolean = { true }, opener: () -> T?): Lease<T>? {
+        synchronized(lock) {
+            val existing = map[key]
+            if (existing != null && !existing.pendingClose && !existing.closed && isAlive(existing.resource)) {
+                existing.refCount++
+                return Lease(this, existing)
+            }
+            if (existing != null) {
+                map.remove(key)
+                if (existing.refCount <= 0) {
+                    existing.closeQuietly()
+                } else {
+                    existing.pendingClose = true
+                    evictedInUse.add(existing)
+                }
+            }
+        }
+
+        val opened = opener() ?: return null
+        val newSlot = Slot(key, opened, refCount = 1)
+        val toClose = ArrayList<Slot<T>>(2)
+
+        synchronized(lock) {
+            val race = map[key]
+            if (race != null && !race.pendingClose && !race.closed && isAlive(race.resource)) {
+                race.refCount++
+                toClose.add(newSlot)
+                return Lease(this, race).also {
+                    for (s in toClose) s.closeQuietly()
+                }
+            }
+            map[key] = newSlot
+            if (map.size > maxOpen) {
+                val iter = map.entries.iterator()
+                while (iter.hasNext() && map.size > maxOpen) {
+                    val cand = iter.next().value
+                    if (cand === newSlot) continue
+                    iter.remove()
+                    if (cand.refCount <= 0) {
+                        toClose.add(cand)
+                    } else {
+                        cand.pendingClose = true
+                        evictedInUse.add(cand)
+                    }
+                }
+            }
+        }
+        for (s in toClose) s.closeQuietly()
+        return Lease(this, newSlot)
+    }
+
+    internal fun releaseSlot(slot: Slot<T>) {
+        var shouldClose = false
+        synchronized(lock) {
+            slot.refCount = (slot.refCount - 1).coerceAtLeast(0)
+            if (slot.refCount == 0 && slot.pendingClose) {
+                evictedInUse.remove(slot)
+                shouldClose = true
+            }
+        }
+        if (shouldClose) {
+            slot.closeQuietly()
+        }
+    }
+
+    fun residentCount(): Int = synchronized(lock) { map.size }
+
+    fun totalOpenCount(): Int = synchronized(lock) { map.size + evictedInUse.size }
+
+    fun closeAll() {
+        val toClose: List<Slot<T>>
+        synchronized(lock) {
+            toClose = ArrayList(map.values)
+            map.clear()
+            for (s in toClose) {
+                s.pendingClose = true
+                if (s.refCount > 0) {
+                    evictedInUse.add(s)
+                }
+            }
+        }
+        for (s in toClose) {
+            if (s.refCount <= 0) {
+                s.closeQuietly()
+            }
+        }
+    }
+}
+
+/**
+ * Thread-safe registry mapping `rpf9://` archive IDs to SAF file URI tables with a
  * reference-counted bounded LRU pool of open `ParcelFileDescriptor`/`FileChannel` handles
- * (max 6 open FDs per archive to prevent Android SAF FD exhaustion on modular packs).
+ * (max 6 open FDs per archive to prevent Android SAF FD exhaustion on modular packs & loose ADATs).
  */
 object Rpf9StreamRegistry {
     const val SCHEME = "rpf9"
     const val MAX_OPEN_FDS = 6
 
-    internal class PooledFd(
-        val fileIndex: Int,
+    internal class PooledChannelResource(
         val pfd: ParcelFileDescriptor,
         val fis: FileInputStream,
-        val channel: FileChannel,
-        var refCount: Int = 0,
-        var pendingClose: Boolean = false
-    ) {
-        fun closeQuietly() {
+        val channel: FileChannel
+    ) : AutoCloseable {
+        override fun close() {
             try { channel.close() } catch (_: Throwable) {}
             try { fis.close() } catch (_: Throwable) {}
             try { pfd.close() } catch (_: Throwable) {}
@@ -261,18 +422,10 @@ object Rpf9StreamRegistry {
     }
 
     class LeasedChannel internal constructor(
-        private val handle: Handle,
-        private val entry: PooledFd
+        private val lease: Rpf9BoundedLruPool.Lease<PooledChannelResource>
     ) : AutoCloseable {
-        val channel: FileChannel get() = entry.channel
-        @Volatile private var released = false
-
-        override fun close() {
-            if (!released) {
-                released = true
-                handle.releaseEntry(entry)
-            }
-        }
+        val channel: FileChannel get() = lease.resource.channel
+        override fun close() = lease.close()
     }
 
     class Handle(
@@ -281,9 +434,7 @@ object Rpf9StreamRegistry {
         val packUris: List<Uri>
     ) {
         val audioRpfUri: Uri get() = packUris.firstOrNull() ?: Uri.EMPTY
-
-        private val poolLock = Any()
-        private val fdPool = LinkedHashMap<Int, PooledFd>(MAX_OPEN_FDS + 2, 0.75f, true)
+        private val fdPool = Rpf9BoundedLruPool<PooledChannelResource>(MAX_OPEN_FDS)
 
         fun getUriForFileIndex(fileIndex: Int): Uri? = packUris.getOrNull(fileIndex)
 
@@ -302,88 +453,26 @@ object Rpf9StreamRegistry {
          * Callers MUST close the returned [LeasedChannel] when done (e.g. via `use { ... }`).
          */
         fun acquireChannel(fileIndex: Int = 0): LeasedChannel? {
-            synchronized(poolLock) {
-                val existing = fdPool[fileIndex]
-                if (existing != null && !existing.pendingClose && existing.channel.isOpen) {
-                    existing.refCount++
-                    return LeasedChannel(this, existing)
-                }
-                if (existing != null) {
-                    fdPool.remove(fileIndex)
-                    if (existing.refCount <= 0) {
-                        existing.closeQuietly()
-                    } else {
-                        existing.pendingClose = true
+            val lease = fdPool.acquire(
+                key = fileIndex,
+                isAlive = { it.channel.isOpen },
+                opener = {
+                    val pfd = openPfd(fileIndex) ?: return@acquire null
+                    val fis = try {
+                        FileInputStream(pfd.fileDescriptor)
+                    } catch (t: Throwable) {
+                        try { pfd.close() } catch (_: Throwable) {}
+                        GTRadioLogger.log("Rpf9StreamRegistry: Failed creating FileInputStream for idx=$fileIndex", t)
+                        return@acquire null
                     }
+                    PooledChannelResource(pfd, fis, fis.channel)
                 }
-            }
-
-            val pfd = openPfd(fileIndex) ?: return null
-            val fis = try {
-                FileInputStream(pfd.fileDescriptor)
-            } catch (t: Throwable) {
-                try { pfd.close() } catch (_: Throwable) {}
-                GTRadioLogger.log("Rpf9StreamRegistry: Failed creating FileInputStream for idx=$fileIndex", t)
-                return null
-            }
-            val newEntry = PooledFd(fileIndex, pfd, fis, fis.channel, refCount = 1)
-            val toClose = ArrayList<PooledFd>(2)
-
-            synchronized(poolLock) {
-                val race = fdPool[fileIndex]
-                if (race != null && !race.pendingClose && race.channel.isOpen) {
-                    race.refCount++
-                    toClose.add(newEntry)
-                    return LeasedChannel(this, race).also {
-                        for (c in toClose) c.closeQuietly()
-                    }
-                }
-                fdPool[fileIndex] = newEntry
-                if (fdPool.size > MAX_OPEN_FDS) {
-                    val iter = fdPool.entries.iterator()
-                    while (iter.hasNext() && fdPool.size > MAX_OPEN_FDS) {
-                        val cand = iter.next().value
-                        if (cand === newEntry) continue
-                        iter.remove()
-                        if (cand.refCount <= 0) {
-                            toClose.add(cand)
-                        } else {
-                            cand.pendingClose = true
-                        }
-                    }
-                }
-            }
-            for (c in toClose) c.closeQuietly()
-            return LeasedChannel(this, newEntry)
-        }
-
-        internal fun releaseEntry(entry: PooledFd) {
-            var shouldClose = false
-            synchronized(poolLock) {
-                entry.refCount = (entry.refCount - 1).coerceAtLeast(0)
-                if (entry.refCount == 0 && entry.pendingClose) {
-                    shouldClose = true
-                }
-            }
-            if (shouldClose) {
-                entry.closeQuietly()
-            }
+            ) ?: return null
+            return LeasedChannel(lease)
         }
 
         fun closeAllFds() {
-            val toClose: List<PooledFd>
-            synchronized(poolLock) {
-                toClose = ArrayList(fdPool.values)
-                fdPool.clear()
-                for (e in toClose) {
-                    e.pendingClose = true
-                }
-            }
-            for (e in toClose) {
-                if (e.refCount <= 0) {
-                    e.closeQuietly()
-                }
-            }
+            fdPool.closeAll()
         }
     }
 
@@ -392,9 +481,9 @@ object Rpf9StreamRegistry {
     fun register(context: Context, audioRpfUri: Uri): String =
         registerSource(context, audioRpfUri, listOf(audioRpfUri))
 
-    fun registerSource(context: Context, configRpfUri: Uri, packUris: List<Uri>): String {
-        val archiveId = computeArchiveId(configRpfUri)
-        val effectiveUris = if (packUris.isNotEmpty()) packUris else listOf(configRpfUri)
+    fun registerSource(context: Context, anchorConfigUri: Uri, packUris: List<Uri>): String {
+        val archiveId = computeArchiveId(anchorConfigUri)
+        val effectiveUris = if (packUris.isNotEmpty()) packUris else listOf(anchorConfigUri)
         val existing = handles[archiveId]
         if (existing != null && existing.packUris == effectiveUris) {
             return archiveId
@@ -406,8 +495,8 @@ object Rpf9StreamRegistry {
 
     fun get(archiveId: String): Handle? = handles[archiveId]
 
-    fun computeArchiveId(configRpfUri: Uri): String {
-        val h = Rpf9TextTableParser.joaat(configRpfUri.toString())
+    fun computeArchiveId(anchorConfigUri: Uri): String {
+        val h = Rpf9TextTableParser.joaat(anchorConfigUri.toString())
         return String.format(Locale.ROOT, "%08x", h)
     }
 
@@ -475,25 +564,18 @@ object Rpf9StreamRegistry {
 }
 
 /**
- * Pure-Kotlin, zero-decryption dual-mode RPF9 scanner & persistent binary index cache (v5).
+ * Pure-Kotlin, zero-decryption, modding-tool-agnostic Gen4 scanner & persistent binary index cache (v6).
  *
- * Supports BOTH:
- * - Mode 1 (Full Intact Dump): single `audio.rpf` (`9FPR`) + optional `data.rpf` + optional `.ttpf`.
- * - Mode 2 (Modular Extracted Pack): `audio_config.rpf` (root or `config/`) + modular
- *   `Core.RadioStation.*.rpf` files (root or 1-level category subfolders) + optional `text_bundle/`
- *   loose `.bin` files + `icons/` PNGs.
- *
- * Pipeline (ZERO hardcoded offsets, ZERO external key files, ZERO TOC decryption):
- * - Step A: Locate 18-entry unencrypted config `9FPR` starting at offset `0L` and reassemble
- *           `music_common` (v86), `sounds_common` (v166), `speech2_common` (v18), and `packlist`.
- * - Step B: Load `text_bundle/` loose `.bin` files if present, falling back to `data.rpf` sliding scan.
- * - Step C: 4 KiB-aligned fast-hop `ADAT` scan across `audio.rpf` or each modular `.rpf` pack,
- *           indexing both streamed `0x48` audio clips and resident non-streamed `0x76` speech banks.
+ * Supports ALL 3 layouts completely filename-agnostically:
+ * - Mode 1 (`INTACT_RPF9`): single outer `9FPR` archive + optional `data.rpf` / `text_bundle/` / `.ttpf`.
+ * - Mode 2 (`MODULAR_RPF9`): standalone `9FPR` config OR loose `audio_rel` + named/hex `9FPR` packs.
+ * - Mode 3 (`LOOSE_ADAT`): standalone `9FPR` config OR loose `audio_rel` + loose `.adat`/`.awc`/extensionless
+ *   `ADAT` files (flat or up to 2 subfolders deep).
  */
 object Rpf9ArchiveScanner {
 
     private const val CACHE_MAGIC = 0x58493952 // "R9IX" LE
-    const val CACHE_FORMAT_VERSION = 5
+    const val CACHE_FORMAT_VERSION = 6
 
     const val MIN_TALK_EPISODE_PART_MS = 60_000L
 
@@ -505,9 +587,146 @@ object Rpf9ArchiveScanner {
     private val HASH_MIX_VERIFY = Rpf9TextTableParser.joaat("audio_mix_haitian")
     private val HASH_TRACK_1302S = Rpf9TextTableParser.joaat("1302s")
     private val NON_ALNUM_REGEX = Regex("[^a-z0-9]+")
+    private val HEX_NAME_REGEX = Regex("^(0x)?[0-9a-f]{6,}$")
 
     private val memoryCache = ConcurrentHashMap<String, Rpf9SeriesIndex>()
     private val scanLocks = ConcurrentHashMap<String, Any>()
+
+    enum class LooseConfigKind {
+        NONE,
+        MUSIC_REL,
+        SOUNDS_REL,
+        SPEECH2_REL,
+        PACKLIST
+    }
+
+    enum class Rpf9FileRole {
+        NONE,
+        LEGACY_RPF,
+        OUTER_INTACT_RPF9,
+        STANDALONE_CONFIG_RPF9,
+        AUDIO_PACK_RPF9,
+        DATA_RPF9,
+        GEN4_ADAT
+    }
+
+    /**
+     * Pure binary classifier for loose decoded `audio_rel` config files (`music_common` v86,
+     * `sounds_common` v166, `speech2_common` v18, and ASCII `packlist`), independent of filenames.
+     */
+    fun classifyLooseConfigHeader(headBytes: ByteArray, fileSize: Long): LooseConfigKind {
+        if (headBytes.size >= 12 && fileSize >= 16L) {
+            val bb = ByteBuffer.wrap(headBytes, 0, 12).order(ByteOrder.LITTLE_ENDIAN)
+            val ver = bb.getInt(0)
+            val dSize = bb.getInt(4)
+            val changelist = bb.getInt(8)
+            if (dSize > 0 && 8L + dSize.toLong() < fileSize && changelist > 0x01000000) {
+                when (ver) {
+                    Rpf9RelParser.REL_VERSION_MUSIC -> if (fileSize >= 4_096L) return LooseConfigKind.MUSIC_REL
+                    Rpf9RelParser.REL_VERSION_SOUNDS -> if (fileSize >= 4_096L) return LooseConfigKind.SOUNDS_REL
+                    Rpf9SpeechParser.REL_VERSION_SPEECH2 -> if (fileSize >= 1_000_000L) return LooseConfigKind.SPEECH2_REL
+                }
+            }
+        }
+        if (fileSize in 256L..65_536L && headBytes.size >= 16) {
+            val ascii = String(headBytes, StandardCharsets.US_ASCII).lowercase(Locale.ROOT)
+            if (ascii.contains("core.radiostation.") || ascii.contains("core.ambience.") || ascii.contains("core.resident.")) {
+                return LooseConfigKind.PACKLIST
+            }
+        }
+        return LooseConfigKind.NONE
+    }
+
+    /**
+     * Pure binary file-role prober (JVM-testable) classifying any `FileChannel` purely by
+     * magic, header structure, and Gen4 Opus `0x0B` verification — independent of filenames.
+     */
+    fun probeRpf9ChannelRole(channel: FileChannel, fileSize: Long): Rpf9FileRole {
+        if (fileSize < 16L) return Rpf9FileRole.NONE
+        return try {
+            val hdr = Rpf9AdatParser.preadFully(channel, 0L, minOf(64L, fileSize).toInt())
+            if (hdr.size < 16) return Rpf9FileRole.NONE
+            val bb = ByteBuffer.wrap(hdr).order(ByteOrder.LITTLE_ENDIAN)
+            when (bb.getInt(0)) {
+                Rpf9AdatParser.MAGIC_RPF7,
+                Rpf9AdatParser.MAGIC_RPF3 -> Rpf9FileRole.LEGACY_RPF
+
+                Rpf9AdatParser.MAGIC_ADAT -> {
+                    if (Rpf9AdatParser.isGen4OpusAdat(channel, 0L)) {
+                        Rpf9FileRole.GEN4_ADAT
+                    } else {
+                        Rpf9FileRole.NONE
+                    }
+                }
+
+                Rpf9AdatParser.MAGIC_RPF9 -> {
+                    if (hdr.size < 40) return Rpf9FileRole.NONE
+                    val tocEnd = bb.getInt(4).toLong() and 0xFFFFFFFFL
+                    val entries = bb.getInt(36)
+                    val dataStart = alignUp(tocEnd, PAGE_ALIGN)
+
+                    // 1. Standalone 18-entry config archive at offset 0 (any filename)
+                    if (entries == 18 && dataStart + 64L <= fileSize) {
+                        val probe = Rpf9AdatParser.preadFully(channel, dataStart, minOf(4096L, fileSize - dataStart).toInt())
+                        if (isZlibHeader(probe, 0) && inflateOneStream(probe, 0, probe.size, peekLimit = 32) != null) {
+                            return Rpf9FileRole.STANDALONE_CONFIG_RPF9
+                        }
+                    }
+
+                    // 2. Outer intact RPF9 hosting a nested 18-entry config archive within first 64 KiB
+                    val nestedProbeLimit = minOf(65_536L, fileSize - 64L)
+                    var off = SECTOR_ALIGN
+                    while (off <= nestedProbeLimit) {
+                        val nh = Rpf9AdatParser.preadFully(channel, off, 64)
+                        if (nh.size < 40) break
+                        val nbb = ByteBuffer.wrap(nh).order(ByteOrder.LITTLE_ENDIAN)
+                        if (nbb.getInt(0) == Rpf9AdatParser.MAGIC_RPF9 && nbb.getInt(36) == 18) {
+                            val nTocEnd = nbb.getInt(4).toLong() and 0xFFFFFFFFL
+                            val nDs = off + alignUp(nTocEnd, PAGE_ALIGN)
+                            if (nDs + 64L <= fileSize) {
+                                val zProbe = Rpf9AdatParser.preadFully(channel, nDs, minOf(4096L, fileSize - nDs).toInt())
+                                if (isZlibHeader(zProbe, 0) && inflateOneStream(zProbe, 0, zProbe.size, peekLimit = 32) != null) {
+                                    return Rpf9FileRole.OUTER_INTACT_RPF9
+                                }
+                            }
+                        }
+                        off += SECTOR_ALIGN
+                    }
+
+                    // 3. Modular audio pack vs data archive: inspect up to 4 pages starting at dataStart
+                    if (dataStart + 16L <= fileSize) {
+                        for (pageIdx in 0 until 4) {
+                            val pOff = dataStart + pageIdx.toLong() * PAGE_ALIGN
+                            if (pOff + 16L > fileSize) break
+                            val pHdr = Rpf9AdatParser.preadFully(channel, pOff, 16)
+                            if (pHdr.size >= 4 &&
+                                ByteBuffer.wrap(pHdr).order(ByteOrder.LITTLE_ENDIAN).getInt(0) == Rpf9AdatParser.MAGIC_ADAT
+                            ) {
+                                return Rpf9FileRole.AUDIO_PACK_RPF9
+                            }
+                        }
+                    }
+                    Rpf9FileRole.DATA_RPF9
+                }
+
+                else -> Rpf9FileRole.NONE
+            }
+        } catch (_: Exception) {
+            Rpf9FileRole.NONE
+        }
+    }
+
+    fun probeUriRole(context: Context, uri: Uri): Rpf9FileRole {
+        return try {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                FileInputStream(pfd.fileDescriptor).use { fis ->
+                    probeRpf9ChannelRole(fis.channel, fis.channel.size())
+                }
+            } ?: Rpf9FileRole.NONE
+        } catch (_: Exception) {
+            Rpf9FileRole.NONE
+        }
+    }
 
     /**
      * Pure signature check: returns true iff [uri] starts with `9FPR` (`0x52504639` LE).
@@ -534,7 +753,7 @@ object Rpf9ArchiveScanner {
 
     /**
      * Returns all currently memory-cached or persistently cached RPF9 series indices for
-     * offline bulk album art scanning. Returns an empty list on devices without RPF9 installed.
+     * offline bulk album art scanning.
      */
     fun getCachedIndicesForBulkScan(context: Context): List<Rpf9SeriesIndex> {
         val inMemory = memoryCache.values.toList()
@@ -550,7 +769,7 @@ object Rpf9ArchiveScanner {
             readBinaryCacheFromFile(
                 file = file,
                 archiveId = archiveId,
-                audioRpfUri = Uri.EMPTY,
+                audioRpfUri = null,
                 dataRpfUri = null,
                 expectedCacheKey = null
             )?.let { loaded.add(it) }
@@ -568,17 +787,19 @@ object Rpf9ArchiveScanner {
     ): Rpf9SeriesIndex? {
         val source = Rpf9ArchiveSource(
             configRpfUri = audioRpfUri,
-            packFiles = listOf(Rpf9PackFile("audio.rpf", audioRpfUri)),
+            packFiles = listOf(Rpf9PackFile("audio.rpf", audioRpfUri, Rpf9EntryFileKind.RPF9_ARCHIVE)),
             isModular = false,
             dataRpfUri = dataRpfUri,
-            textBundle = null
+            textBundle = null,
+            looseConfig = null,
+            sourceMode = Rpf9SourceMode.INTACT_RPF9
         )
         return loadOrScan(context, source)
     }
 
     /**
-     * Dual-mode entry point: loads the [Rpf9SeriesIndex] from in-memory cache, persistent
-     * binary cache v5 (`< 50 ms`), or executes the zero-decryption fast-hop scan.
+     * Universal entry point (Modes 1, 2 & 3): loads the [Rpf9SeriesIndex] from in-memory cache,
+     * persistent binary cache v6 (`< 50 ms`), or executes the zero-decryption scan.
      */
     fun loadOrScan(
         context: Context,
@@ -586,7 +807,8 @@ object Rpf9ArchiveScanner {
     ): Rpf9SeriesIndex? {
         val appCtx = context.applicationContext
         val packUris = source.packFiles.map { it.uri }
-        val archiveId = Rpf9StreamRegistry.registerSource(appCtx, source.configRpfUri, packUris)
+        val anchorUri = source.anchorConfigUri
+        val archiveId = Rpf9StreamRegistry.registerSource(appCtx, anchorUri, packUris)
         memoryCache[archiveId]?.let { return it }
 
         val lock = scanLocks.computeIfAbsent(archiveId) { Any() }
@@ -596,7 +818,6 @@ object Rpf9ArchiveScanner {
             val cacheKey = buildSourceCacheKey(appCtx, archiveId, source)
 
             readBinaryCache(appCtx, archiveId, source.configRpfUri, source.dataRpfUri, cacheKey)?.let { cached ->
-                // Re-sync registry if cache stored exact pack list
                 memoryCache[archiveId] = cached
                 return cached
             }
@@ -614,24 +835,38 @@ object Rpf9ArchiveScanner {
         source: Rpf9ArchiveSource
     ): String {
         val sb = StringBuilder(256)
-        sb.append(archiveId).append('|').append(if (source.isModular) "M" else "S").append('|')
-        sb.append(queryFileSignature(context, source.configRpfUri)).append('|')
+        sb.append(archiveId).append('|').append(source.sourceMode.ordinal).append('|')
+        sb.append(source.configRpfUri?.let { queryFileSignature(context, it) } ?: "noCfgRpf").append('|')
+        source.looseConfig?.let { lc ->
+            sb.append("lc:")
+                .append(queryFileSignature(context, lc.musicRelUri)).append(',')
+                .append(queryFileSignature(context, lc.soundsRelUri)).append(',')
+                .append(lc.speech2RelUri?.let { queryFileSignature(context, it) } ?: "0").append(',')
+                .append(lc.packListUri?.let { queryFileSignature(context, it) } ?: "0")
+                .append('|')
+        }
         sb.append(source.dataRpfUri?.let { queryFileSignature(context, it) } ?: "noData").append('|')
         val tb = source.textBundle
         if (tb != null && tb.hasAny()) {
             sb.append("tb:")
-            sb.append(tb.channelRosterUri?.let { queryFileSignature(context, it) } ?: "0").append(',')
-            sb.append(tb.englishMainUri?.let { queryFileSignature(context, it) } ?: "0").append(',')
-            sb.append(tb.trackIdIndexUri?.let { queryFileSignature(context, it) } ?: "0").append(',')
-            sb.append(tb.trackIdStringsUri?.let { queryFileSignature(context, it) } ?: "0")
+                .append(tb.channelRosterUri?.let { queryFileSignature(context, it) } ?: "0").append(',')
+                .append(tb.englishMainUri?.let { queryFileSignature(context, it) } ?: "0").append(',')
+                .append(tb.trackIdIndexUri?.let { queryFileSignature(context, it) } ?: "0").append(',')
+                .append(tb.trackIdStringsUri?.let { queryFileSignature(context, it) } ?: "0")
         } else {
             sb.append("noTb")
         }
-        if (source.isModular) {
-            sb.append("|packs:").append(source.packFiles.size).append(':')
+        if (source.sourceMode != Rpf9SourceMode.INTACT_RPF9) {
+            sb.append("|files:").append(source.packFiles.size).append(':')
             var packSigHash = 0
+            // For large loose-file trees (2,868+ files), hash URI + kind + packName without 2,868 SAF stat queries
+            val statEachFile = source.packFiles.size <= 128
             for (pf in source.packFiles) {
-                val tok = "${pf.packName}=${queryFileSignature(context, pf.uri)}"
+                val tok = if (statEachFile) {
+                    "${pf.kind.ordinal}:${pf.packName}=${queryFileSignature(context, pf.uri)}"
+                } else {
+                    "${pf.kind.ordinal}:${pf.packName}=${pf.uri}"
+                }
                 packSigHash = Rpf9TextTableParser.joaatPartial(tok, packSigHash)
             }
             sb.append(String.format(Locale.ROOT, "%08x", Rpf9TextTableParser.joaatFinalize(packSigHash)))
@@ -697,10 +932,6 @@ object Rpf9ArchiveScanner {
             (((cmf shl 8) or flg) % 31 == 0)
     }
 
-    /**
-     * Inflates a single zlib stream starting at [startOff] in [raw] up to [peekLimit] (optional).
-     * Returns `Pair(decompressedBytes, compressedBytesConsumed)` or `null` if invalid.
-     */
     private fun inflateOneStream(
         raw: ByteArray,
         startOff: Int,
@@ -743,10 +974,45 @@ object Rpf9ArchiveScanner {
     }
 
     /**
+     * Pure JVM-testable helper building [StepAResult] directly from loose decoded `audio_rel`
+     * byte arrays (`music_common` v86, `sounds_common` v166, optional `speech2_common` v18 & `packlist`).
+     */
+    internal fun buildStepAFromLooseBytes(
+        musicBytes: ByteArray?,
+        soundsBytes: ByteArray?,
+        speech2Bytes: ByteArray?,
+        packListBytes: ByteArray?
+    ): StepAResult? {
+        if (musicBytes == null || soundsBytes == null) return null
+        if (classifyLooseConfigHeader(musicBytes, musicBytes.size.toLong()) != LooseConfigKind.MUSIC_REL) return null
+        if (classifyLooseConfigHeader(soundsBytes, soundsBytes.size.toLong()) != LooseConfigKind.SOUNDS_REL) return null
+        val validSpeech = speech2Bytes?.takeIf {
+            classifyLooseConfigHeader(it, it.size.toLong()) == LooseConfigKind.SPEECH2_REL
+        }
+        val packList = if (packListBytes != null && packListBytes.isNotEmpty()) {
+            String(packListBytes, StandardCharsets.US_ASCII)
+                .lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toList()
+        } else {
+            emptyList()
+        }
+        return StepAResult(
+            configRpfOffset = 0L,
+            nextRpfOffset = 0L,
+            musicRelBytes = musicBytes,
+            soundsRelBytes = soundsBytes,
+            speech2RelBytes = validSpeech,
+            packList = packList
+        )
+    }
+
+    /**
      * Step A: Scans `2048 B`-aligned `9FPR` headers starting at `off = 0L` (handling BOTH
-     * intact `audio.rpf` where config sits at `0x2000` AND standalone `audio_config.rpf` where
-     * config sits at `0x0000`) and reassembles `music_common` (v86), `sounds_common` (v166),
-     * `speech2_common` (v18), and `config/packlist` in RAM.
+     * intact outer `9FPR` archives AND standalone 18-entry config `9FPR` files of ANY filename)
+     * and reassembles `music_common` (v86), `sounds_common` (v166), `speech2_common` (v18),
+     * and `config/packlist` in RAM.
      */
     internal fun runStepAConfigBootstrap(channel: FileChannel, fileSize: Long): StepAResult? {
         var cfgOff = -1L
@@ -928,8 +1194,8 @@ object Rpf9ArchiveScanner {
     }
 
     /**
-     * Step B: Loads pre-extracted `text_bundle/` loose binaries when present, falling back
-     * gracefully to `data.rpf` sliding-window discovery.
+     * Step B: Loads pre-extracted `text_bundle/` / `text/` loose binaries when present, falling back
+     * gracefully to any `9FPR` data archive sliding-window discovery.
      */
     private fun runStepBTextResolution(
         context: Context,
@@ -950,11 +1216,6 @@ object Rpf9ArchiveScanner {
         return runStepBDataDiscovery(context, dataRpfUri)
     }
 
-    /**
-     * Streams `data.rpf` in 8 MiB sliding windows using 64-byte zlib peeks with zero hardcoded
-     * offsets, stopping immediately once `channel_roster`, `english_main`, and `trackid_index + strings`
-     * are all discovered.
-     */
     private fun runStepBDataDiscovery(context: Context, dataRpfUri: Uri?): Rpf9TextBundle {
         if (dataRpfUri == null) return Rpf9TextBundle()
         val pfd = try {
@@ -1107,18 +1368,9 @@ object Rpf9ArchiveScanner {
         }
     }
 
-    private data class StepCResult(
-        val streamedAdats: List<Rpf9AdatParser.AdatSummary>,
-        val bankAdats: List<Rpf9AdatParser.AdatSummary>,
-        val bytesRead: Long
-    )
-
     /**
-     * Step C: 4 KiB-aligned fast-hop `ADAT` scan across a single `FileChannel`.
-     * - In Mode 1 (`fixedRpfIndex < 0`): increments `curRpfIdx` on every nested `9FPR` header
-     *   and parses `0x76` bank waves strictly inside radio packs (`rpfIndex in radioBankRpfIndices`).
-     * - In Mode 2 (`fixedRpfIndex >= 0`): scans a standalone modular `.rpf` from offset `0L`
-     *   assigning `fixedRpfIndex` and `fileIndex` to all discovered ADATs.
+     * Step C helper: scans a single `9FPR` `FileChannel` (Mode 1 intact or Mode 2 modular pack)
+     * using 4 KiB-aligned fast-hop skips past `0x55` audio payloads.
      */
     private fun scanSingleChannelFastHop(
         channel: FileChannel,
@@ -1126,6 +1378,7 @@ object Rpf9ArchiveScanner {
         startOffset: Long,
         fileIndex: Int,
         fixedRpfIndex: Int,
+        parseAllBanks: Boolean,
         radioBankRpfIndices: Set<Int>,
         streamedOut: MutableList<Rpf9AdatParser.AdatSummary>,
         bankOut: MutableList<Rpf9AdatParser.AdatSummary>
@@ -1152,7 +1405,7 @@ object Rpf9ArchiveScanner {
                     pos += if (step > 0L) step else PAGE_ALIGN
                 }
                 Rpf9AdatParser.MAGIC_ADAT -> {
-                    val wantBanks = curRpfIdx in radioBankRpfIndices
+                    val wantBanks = parseAllBanks || (curRpfIdx in radioBankRpfIndices)
                     val summary = Rpf9AdatParser.parseHeaderForScan(
                         channel = channel,
                         adatOffset = pos,
@@ -1164,9 +1417,9 @@ object Rpf9ArchiveScanner {
                         parseBankWaves = wantBanks
                     )
                     if (summary != null && summary.adatSize > 0) {
-                        if (summary.isStreamed) {
+                        if (summary.isStreamed && summary.codec == Rpf9AdatParser.CODEC_OPUS) {
                             streamedOut.add(summary)
-                        } else if (summary.bankWaves.isNotEmpty()) {
+                        } else if (!summary.isStreamed && summary.bankWaves.isNotEmpty()) {
                             bankOut.add(summary)
                         }
                         pos = alignUp(pos + summary.adatSize.toLong(), PAGE_ALIGN)
@@ -1178,6 +1431,43 @@ object Rpf9ArchiveScanner {
                     pos += PAGE_ALIGN
                 }
             }
+        }
+        return bytesRead[0]
+    }
+
+    /**
+     * Step C helper for Mode 3 loose `ADAT` files: reads ONLY the container header at offset `0`
+     * (never reading `0x55` payloads) and records verified Gen4 Opus (`0x0B`) streamed or bank ADATs.
+     */
+    internal fun scanLooseAdatChannel(
+        channel: FileChannel,
+        fileIndex: Int,
+        logicalRpfIdx: Int,
+        streamedOut: MutableList<Rpf9AdatParser.AdatSummary>,
+        bankOut: MutableList<Rpf9AdatParser.AdatSummary>
+    ): Long {
+        val bytesRead = LongArray(1)
+        val page = Rpf9AdatParser.preadFully(channel, 0L, PAGE_ALIGN.toInt())
+        bytesRead[0] += page.size.toLong()
+        if (page.size < 16) return bytesRead[0]
+        if (ByteBuffer.wrap(page, 0, 4).order(ByteOrder.LITTLE_ENDIAN).int != Rpf9AdatParser.MAGIC_ADAT) {
+            return bytesRead[0]
+        }
+        val summary = Rpf9AdatParser.parseHeaderForScan(
+            channel = channel,
+            adatOffset = 0L,
+            initialPage = page,
+            rpfIndex = logicalRpfIdx,
+            rpfOffset = 0L,
+            bytesReadCounter = bytesRead,
+            fileIndex = fileIndex,
+            parseBankWaves = true
+        ) ?: return bytesRead[0]
+
+        if (summary.isStreamed && summary.codec == Rpf9AdatParser.CODEC_OPUS) {
+            streamedOut.add(summary)
+        } else if (!summary.isStreamed && summary.bankWaves.isNotEmpty()) {
+            bankOut.add(summary)
         }
         return bytesRead[0]
     }
@@ -1200,25 +1490,29 @@ object Rpf9ArchiveScanner {
         val rpfIdxToPackName = HashMap<Int, String>(128)
 
         try {
-            val cfgPfd = context.contentResolver.openFileDescriptor(source.configRpfUri, "r")
-                ?: return null
-            cfgPfd.use { fd ->
-                FileInputStream(fd.fileDescriptor).use { fis ->
-                    val ch = fis.channel
-                    val fSize = ch.size()
+            val tA = SystemClock.uptimeMillis()
+            if (source.sourceMode == Rpf9SourceMode.INTACT_RPF9 && source.configRpfUri != null) {
+                // Mode 1: Single open of intact outer audio.rpf for both Step A and Step C
+                val cfgPfd = context.contentResolver.openFileDescriptor(source.configRpfUri, "r")
+                    ?: return null
+                var localStepA: StepAResult? = null
+                var localStepAMs = 0L
+                var localStepCMs = 0L
+                cfgPfd.use { fd ->
+                    FileInputStream(fd.fileDescriptor).use { fis ->
+                        val ch = fis.channel
+                        val fSize = ch.size()
+                        val sa = runStepAConfigBootstrap(ch, fSize) ?: return null
+                        localStepA = sa
+                        localStepAMs = SystemClock.uptimeMillis() - tA
 
-                    val tA = SystemClock.uptimeMillis()
-                    stepA = runStepAConfigBootstrap(ch, fSize) ?: return null
-                    stepAMs = SystemClock.uptimeMillis() - tA
+                        for ((i, pk) in sa.packList.withIndex()) {
+                            val lower = pk.lowercase(Locale.ROOT)
+                            packToRpfIdx[lower] = 2 + i
+                            rpfIdxToPackName[2 + i] = lower
+                        }
 
-                    for ((i, pk) in stepA.packList.withIndex()) {
-                        val lower = pk.lowercase(Locale.ROOT)
-                        packToRpfIdx[lower] = 2 + i
-                        rpfIdxToPackName[2 + i] = lower
-                    }
-
-                    val tC = SystemClock.uptimeMillis()
-                    if (!source.isModular) {
+                        val tC = SystemClock.uptimeMillis()
                         val radioIndices = rpfIdxToPackName.entries
                             .filter { it.value.startsWith("core.radiostation.") }
                             .map { it.key }
@@ -1226,52 +1520,96 @@ object Rpf9ArchiveScanner {
                         hopBytesRead += scanSingleChannelFastHop(
                             channel = ch,
                             fileSize = fSize,
-                            startOffset = stepA.nextRpfOffset,
+                            startOffset = sa.nextRpfOffset,
                             fileIndex = 0,
                             fixedRpfIndex = -1,
+                            parseAllBanks = false,
                             radioBankRpfIndices = radioIndices,
                             streamedOut = streamedAdats,
                             bankOut = bankAdats
                         )
-                    } else {
-                        // Mode 2: scan each modular .rpf pack independently from offset 0L
-                        var syntheticIdx = 1000
-                        for ((fileIdx, pf) in source.packFiles.withIndex()) {
-                            val normPack = normalizeModularPackName(pf.packName)
-                            val logicalIdx = packToRpfIdx[normPack] ?: run {
-                                val assigned = syntheticIdx++
-                                packToRpfIdx[normPack] = assigned
-                                rpfIdxToPackName[assigned] = normPack
-                                assigned
-                            }
-                            val radioSet = if (normPack.startsWith("core.radiostation.")) {
-                                setOf(logicalIdx)
-                            } else {
-                                emptySet()
-                            }
-                            try {
-                                context.contentResolver.openFileDescriptor(pf.uri, "r")?.use { pfd ->
-                                    FileInputStream(pfd.fileDescriptor).use { pfis ->
-                                        val pch = pfis.channel
-                                        hopBytesRead += scanSingleChannelFastHop(
-                                            channel = pch,
-                                            fileSize = pch.size(),
-                                            startOffset = 0L,
-                                            fileIndex = fileIdx,
-                                            fixedRpfIndex = logicalIdx,
-                                            radioBankRpfIndices = radioSet,
-                                            streamedOut = streamedAdats,
-                                            bankOut = bankAdats
-                                        )
-                                    }
-                                }
-                            } catch (e: Exception) {
-                                GTRadioLogger.log("[RPF9] Skipping unreadable modular pack '${pf.packName}'", e)
-                            }
+                        localStepCMs = SystemClock.uptimeMillis() - tC
+                    }
+                }
+                stepA = localStepA ?: return null
+                stepAMs = localStepAMs
+                stepCMs = localStepCMs
+            } else {
+                // Mode 2 (Modular .rpf) & Mode 3 (Loose ADAT) & Hybrid:
+                // Load config from loose audio_rel OR standalone 9FPR config archive
+                val loadedConfig = if (source.looseConfig != null) {
+                    buildStepAFromLooseBytes(
+                        musicBytes = readUriBytes(context, source.looseConfig.musicRelUri),
+                        soundsBytes = readUriBytes(context, source.looseConfig.soundsRelUri),
+                        speech2Bytes = readUriBytes(context, source.looseConfig.speech2RelUri),
+                        packListBytes = readUriBytes(context, source.looseConfig.packListUri)
+                    )
+                } else if (source.configRpfUri != null) {
+                    context.contentResolver.openFileDescriptor(source.configRpfUri, "r")?.use { fd ->
+                        FileInputStream(fd.fileDescriptor).use { fis ->
+                            runStepAConfigBootstrap(fis.channel, fis.channel.size())
                         }
                     }
-                    stepCMs = SystemClock.uptimeMillis() - tC
+                } else {
+                    null
                 }
+                stepA = loadedConfig ?: return null
+                stepAMs = SystemClock.uptimeMillis() - tA
+
+                for ((i, pk) in stepA.packList.withIndex()) {
+                    val lower = pk.lowercase(Locale.ROOT)
+                    packToRpfIdx[lower] = 2 + i
+                    rpfIdxToPackName[2 + i] = lower
+                }
+
+                val tC = SystemClock.uptimeMillis()
+                var syntheticIdx = 1000
+                val groupHintToIdx = HashMap<String, Int>(128)
+                for ((fileIdx, pf) in source.packFiles.withIndex()) {
+                    val normPack = normalizeOptionalPackHint(pf.packName)
+                    val logicalIdx = if (normPack != null) {
+                        packToRpfIdx[normPack] ?: groupHintToIdx.getOrPut(normPack) {
+                            val assigned = syntheticIdx++
+                            packToRpfIdx[normPack] = assigned
+                            rpfIdxToPackName[assigned] = normPack
+                            assigned
+                        }
+                    } else {
+                        // Hex-named .rpf or flat loose ADAT with no meaningful folder/pack hint
+                        syntheticIdx++
+                    }
+                    try {
+                        context.contentResolver.openFileDescriptor(pf.uri, "r")?.use { pfd ->
+                            FileInputStream(pfd.fileDescriptor).use { pfis ->
+                                val pch = pfis.channel
+                                if (pf.kind == Rpf9EntryFileKind.LOOSE_ADAT) {
+                                    hopBytesRead += scanLooseAdatChannel(
+                                        channel = pch,
+                                        fileIndex = fileIdx,
+                                        logicalRpfIdx = logicalIdx,
+                                        streamedOut = streamedAdats,
+                                        bankOut = bankAdats
+                                    )
+                                } else {
+                                    hopBytesRead += scanSingleChannelFastHop(
+                                        channel = pch,
+                                        fileSize = pch.size(),
+                                        startOffset = 0L,
+                                        fileIndex = fileIdx,
+                                        fixedRpfIndex = logicalIdx,
+                                        parseAllBanks = true,
+                                        radioBankRpfIndices = emptySet(),
+                                        streamedOut = streamedAdats,
+                                        bankOut = bankAdats
+                                    )
+                                }
+                            }
+                        }
+                    } catch (e: Exception) {
+                        GTRadioLogger.log("[RPF9] Skipping unreadable audio file idx=$fileIdx ('${pf.packName}')", e)
+                    }
+                }
+                stepCMs = SystemClock.uptimeMillis() - tC
             }
         } catch (e: Exception) {
             GTRadioLogger.log("Rpf9ArchiveScanner: Error scanning RPF9 source", e)
@@ -1294,7 +1632,54 @@ object Rpf9ArchiveScanner {
             }
         }
 
-        // Index streamed ADATs by 29-bit stream hash and by rpfIndex
+        val index = assembleSeriesIndex(
+            archiveId = archiveId,
+            audioRpfUri = source.configRpfUri,
+            dataRpfUri = source.dataRpfUri,
+            sourceFiles = source.packFiles.map { it.uri.toString() },
+            sourceMode = source.sourceMode,
+            graph = graph,
+            textBundle = textBundle,
+            speechVoices = speechVoices,
+            voiceWaveSets = voiceWaveSets,
+            streamedAdats = streamedAdats,
+            bankAdats = bankAdats,
+            packToRpfIdx = packToRpfIdx,
+            rpfIdxToPackName = rpfIdxToPackName
+        )
+
+        val totalMs = SystemClock.uptimeMillis() - totalStart
+        val totalSpeechWaves = index.stations.sumOf { it.speechWaves.size }
+        GTRadioLogger.log(
+            "[RPF9] Scan complete in ${totalMs}ms (mode=${source.sourceMode}, files=${source.packFiles.size}, " +
+                "cfg=${stepAMs}ms, text=${stepBMs}ms, hop=${stepCMs}ms, read=${hopBytesRead / (1024 * 1024)}MiB): " +
+                "${index.stations.size} stations, $totalSpeechWaves speech waves, ${index.sharedAdverts.size} adverts, " +
+                "${index.sharedNews.size} news, ${index.podcasts.size} podcasts, ${index.mixes.size} mixes, " +
+                "${index.ambientCollections.size} ambient packs"
+        )
+        return index
+    }
+
+    /**
+     * Pure JVM-testable graph + ADAT assembly engine that resolves broadcast stations, recovered
+     * skipped tracks, unmixed `*_hidden` editions, resident `0x76` speech banks, podcasts,
+     * club mixes, and optional ambient collections with ZERO reliance on filenames.
+     */
+    internal fun assembleSeriesIndex(
+        archiveId: String,
+        audioRpfUri: Uri?,
+        dataRpfUri: Uri?,
+        sourceFiles: List<String>,
+        sourceMode: Rpf9SourceMode,
+        graph: Rpf9RelParser.ParsedMusicGraph,
+        textBundle: Rpf9TextBundle,
+        speechVoices: Map<Int, Rpf9SpeechParser.SpeechVoiceTable>,
+        voiceWaveSets: Map<Int, HashSet<Int>>,
+        streamedAdats: List<Rpf9AdatParser.AdatSummary>,
+        bankAdats: List<Rpf9AdatParser.AdatSummary>,
+        packToRpfIdx: Map<String, Int>,
+        rpfIdxToPackName: Map<Int, String>
+    ): Rpf9SeriesIndex {
         val adatsByHash29 = HashMap<Int, ArrayList<Rpf9AdatParser.AdatSummary>>(streamedAdats.size * 2)
         val adatsByRpfIdx = HashMap<Int, ArrayList<Rpf9AdatParser.AdatSummary>>(128)
         val adatByLoc = HashMap<Rpf9FileOffsetKey, Rpf9AdatParser.AdatSummary>(streamedAdats.size * 2)
@@ -1306,7 +1691,6 @@ object Rpf9ArchiveScanner {
             }
         }
 
-        // Index all cid=15 music TrackSettings and sounds_common streams by primaryHash29 for fast reverse lookup
         val trackSettingsByH29 = HashMap<Int, ArrayList<Rpf9RelParser.ParsedTrack>>(graph.allMusicTrackSettings.size * 2)
         for (tr in graph.allMusicTrackSettings) {
             trackSettingsByH29.getOrPut(tr.primaryHash29) { ArrayList(2) }.add(tr)
@@ -1346,6 +1730,7 @@ object Rpf9ArchiveScanner {
             var best: Rpf9AdatParser.AdatSummary? = null
             var bestDelta = Double.MAX_VALUE
             var bestInPreferred = false
+            var bestStemExact = false
 
             for (cand in candidates) {
                 val delta = kotlin.math.abs(cand.durationMs - track.durationMs.toDouble())
@@ -1361,10 +1746,16 @@ object Rpf9ArchiveScanner {
                     if (!allPresent) continue
                 }
                 val inPref = preferredRpfIndices != null && cand.rpfIndex in preferredRpfIndices
-                if (best == null || (inPref && !bestInPreferred) || (inPref == bestInPreferred && delta < bestDelta)) {
+                val stemExact = (cand.stemCount == needStems.size)
+                val better = best == null ||
+                    (inPref && !bestInPreferred) ||
+                    (inPref == bestInPreferred && stemExact && !bestStemExact) ||
+                    (inPref == bestInPreferred && stemExact == bestStemExact && delta < bestDelta)
+                if (better) {
                     best = cand
                     bestDelta = delta
                     bestInPreferred = inPref
+                    bestStemExact = stemExact
                 }
             }
             val matched = best ?: return null
@@ -1394,24 +1785,33 @@ object Rpf9ArchiveScanner {
             return buildClipFromSummary(summary, track)
         }
 
-        // Index 0x76 wave banks by pack name
-        val bankAdatsByPack = HashMap<String, ArrayList<Rpf9AdatParser.AdatSummary>>(32)
-        for (ba in bankAdats) {
-            val pk = rpfIdxToPackName[ba.rpfIndex] ?: continue
-            bankAdatsByPack.getOrPut(pk) { ArrayList(2) }.add(ba)
+        // Track every non-ambient clip location & primary (h29, sec) signature (to skip 3-stem duplicates)
+        val claimedNonAmbientKeys = HashSet<Rpf9FileOffsetKey>(2800)
+        val claimedMixSignatures = HashSet<Pair<Int, Long>>(32)
+        fun markClaimed(c: Rpf9ClipEntry) {
+            claimedNonAmbientKeys.add(c.locationKey)
+            if (c.durationMs >= 20L * 60_000L) {
+                claimedMixSignatures.add(c.containerHash29 to (c.durationMs / 1000L))
+            }
         }
 
-        // Resolve shared Adverts & News pools first so talk stations can exclude shared clips
+        // 1. Shared Adverts & News pools
         val sharedRpfSet = packToRpfIdx["core.radiostation.shared"]?.let { setOf(it) }
         val newsRpfSet = packToRpfIdx["core.radiostation.news"]?.let { setOf(it) }
         val sharedAdverts = graph.sharedAdverts.mapNotNull { resolveClip(it, sharedRpfSet) }
         val sharedNews = graph.sharedNews.mapNotNull { resolveClip(it, newsRpfSet) }
         val sharedNonNativeKeys = HashSet<Rpf9FileOffsetKey>((sharedAdverts.size + sharedNews.size) * 2).apply {
-            for (c in sharedAdverts) add(c.locationKey)
-            for (c in sharedNews) add(c.locationKey)
+            for (c in sharedAdverts) {
+                add(c.locationKey)
+                markClaimed(c)
+            }
+            for (c in sharedNews) {
+                add(c.locationKey)
+                markClaimed(c)
+            }
         }
 
-        // First pass: resolve broadcast stations & record all claimed broadcast clip locations
+        // 2. Resolve broadcast stations (100% filename-independent via music_common + sounds_common)
         data class PendingStation(
             val parsed: Rpf9RelParser.ParsedStation,
             val displayName: String,
@@ -1419,11 +1819,14 @@ object Rpf9ArchiveScanner {
             val isContinuousMix: Boolean,
             val trackLists: MutableList<Rpf9TrackListEntry>,
             val talkShows: List<Rpf9TalkShowEntry>,
-            val primaryPackName: String?
+            val primaryPackName: String?,
+            val musicLocKeys: HashSet<Rpf9FileOffsetKey> = HashSet(),
+            var unmixedTracklistClips: List<Rpf9ClipEntry> = emptyList(),
+            val speechWaves: MutableList<Rpf9SpeechWaveEntry> = ArrayList()
         )
 
         val pendingStations = ArrayList<PendingStation>(graph.broadcastStations.size)
-        val claimedBroadcastClipKeys = HashSet<Rpf9FileOffsetKey>(2048)
+        val clipLocToBroadcastIdx = HashMap<Rpf9FileOffsetKey, Int>(2048)
         val consumedPackNames = HashSet<String>(64).apply {
             add("core.radiostation.shared")
             add("core.radiostation.news")
@@ -1436,13 +1839,14 @@ object Rpf9ArchiveScanner {
             var longestClipMarkerCount = 0
             val musicPackVotes = HashMap<String, Int>()
             val allPackVotes = HashMap<String, Int>()
+            val musicKeys = HashSet<Rpf9FileOffsetKey>()
 
             for (tl in st.trackLists) {
                 val clips = ArrayList<Rpf9ClipEntry>(tl.tracks.size)
                 for (tr in tl.tracks) {
                     resolveClip(tr)?.let { c ->
                         clips.add(c)
-                        claimedBroadcastClipKeys.add(c.locationKey)
+                        markClaimed(c)
                         val pk = adatByLoc[c.locationKey]?.let { rpfIdxToPackName[it.rpfIndex] }
                         if (pk != null && pk != "core.radiostation.shared" && pk != "core.radiostation.news") {
                             val basePk = pk.removeSuffix("_unlockables").removeSuffix("_hidden")
@@ -1457,6 +1861,7 @@ object Rpf9ArchiveScanner {
                             tl.category == Rpf9RelParser.TrackCategory.MUSIC_NIGHT
                         ) {
                             musicClipsCount++
+                            musicKeys.add(c.locationKey)
                         }
                         if (c.durationMs > longestSingleClipMs) {
                             longestSingleClipMs = c.durationMs
@@ -1497,6 +1902,12 @@ object Rpf9ArchiveScanner {
                 consumedPackNames.add("${primaryPack}_hidden")
             }
 
+            val stIdx = pendingStations.size
+            if (!isTalkStation && !isContinuousMix) {
+                for (k in musicKeys) {
+                    clipLocToBroadcastIdx.putIfAbsent(k, stIdx)
+                }
+            }
             pendingStations.add(
                 PendingStation(
                     parsed = st,
@@ -1505,169 +1916,295 @@ object Rpf9ArchiveScanner {
                     isContinuousMix = isContinuousMix,
                     trackLists = resolvedLists,
                     talkShows = talkShows,
-                    primaryPackName = primaryPack
+                    primaryPackName = primaryPack,
+                    musicLocKeys = musicKeys
                 )
             )
         }
 
-        // Helper: match a 0x76 wave bank to its exact speech2_common VoiceTable by highest h29 overlap
-        fun matchSpeechVoiceForBank(
-            bank: Rpf9AdatParser.AdatSummary,
-            preferredVoiceHashes: List<Int>
-        ): Rpf9SpeechParser.SpeechVoiceTable? {
+        // 3. Filename-agnostic recovery of skipped broadcast tracks (e.g. vcrr_unlockables TL 0xF00FF49C + vcrr_hidden)
+        fun mergeExtrasIntoStation(stIdx: Int, extras: List<Rpf9ClipEntry>) {
+            if (extras.isEmpty()) return
+            val ps = pendingStations[stIdx]
+            ps.trackLists.add(
+                Rpf9TrackListEntry(
+                    trackListHash = 0,
+                    category = Rpf9RelParser.TrackCategory.MUSIC,
+                    clips = extras
+                )
+            )
+            for (c in extras) {
+                markClaimed(c)
+                ps.musicLocKeys.add(c.locationKey)
+                clipLocToBroadcastIdx.putIfAbsent(c.locationKey, stIdx)
+            }
+        }
+
+        // 3a. Orphaned MUSIC TrackLists sharing >= 3 tracks (>= 50% of claimed) with one non-mix broadcast station
+        for (tl in graph.allMusicTrackLists) {
+            val resolved = tl.tracks.mapNotNull { resolveClip(it) }
+            if (resolved.size < 4) continue
+            val stationVotes = HashMap<Int, Int>()
+            var claimedCount = 0
+            val unclaimed = ArrayList<Rpf9ClipEntry>()
+            for (c in resolved) {
+                val owner = clipLocToBroadcastIdx[c.locationKey]
+                if (owner != null) {
+                    claimedCount++
+                    stationVotes[owner] = (stationVotes[owner] ?: 0) + 1
+                } else if (c.locationKey !in claimedNonAmbientKeys && c.durationMs in 20_000L..(20L * 60_000L)) {
+                    unclaimed.add(c)
+                }
+            }
+            if (unclaimed.isEmpty() || claimedCount < 3) continue
+            val top = stationVotes.maxByOrNull { it.value } ?: continue
+            if (top.value >= 3 && top.value * 2 >= claimedCount) {
+                // Only merge if unambiguous (second place has strictly fewer votes)
+                val secondVotes = stationVotes.entries.filter { it.key != top.key }.maxOfOrNull { it.value } ?: 0
+                if (top.value > secondVotes) {
+                    mergeExtrasIntoStation(top.key, unclaimed)
+                }
+            }
+        }
+
+        // 3b. Hidden cid=16 mirror stations sharing >= 4 music tracks (>= 75% of claimed) with one non-mix station
+        for (hs in graph.hiddenStations) {
+            val hsClips = LinkedHashMap<Rpf9FileOffsetKey, Rpf9ClipEntry>()
+            for (tl in hs.trackLists) {
+                if (tl.category != Rpf9RelParser.TrackCategory.MUSIC &&
+                    tl.category != Rpf9RelParser.TrackCategory.MUSIC_NIGHT
+                ) continue
+                for (tr in tl.tracks) {
+                    resolveClip(tr)?.let { hsClips.putIfAbsent(it.locationKey, it) }
+                }
+            }
+            if (hsClips.size < 5) continue
+            val stationVotes = HashMap<Int, Int>()
+            var claimedCount = 0
+            val unclaimed = ArrayList<Rpf9ClipEntry>()
+            for (c in hsClips.values) {
+                val owner = clipLocToBroadcastIdx[c.locationKey]
+                if (owner != null) {
+                    claimedCount++
+                    stationVotes[owner] = (stationVotes[owner] ?: 0) + 1
+                } else if (c.locationKey !in claimedNonAmbientKeys &&
+                    c.primaryTrackId > 1 &&
+                    c.durationMs in 20_000L..(20L * 60_000L)
+                ) {
+                    unclaimed.add(c)
+                }
+            }
+            if (unclaimed.isEmpty() || claimedCount < 4) continue
+            val top = stationVotes.maxByOrNull { it.value } ?: continue
+            if (top.value >= 4 && top.value * 4 >= claimedCount * 3) {
+                mergeExtrasIntoStation(top.key, unclaimed)
+            }
+        }
+
+        // 3c. Pack/folder-name fallback for companion *_unlockables & *_hidden packs (when names are present)
+        for ((stIdx, ps) in pendingStations.withIndex()) {
+            if (ps.isTalkStation || ps.isContinuousMix) continue
+            val primaryPack = ps.primaryPackName ?: continue
+            val extraClips = ArrayList<Rpf9ClipEntry>()
+            for (suffix in arrayOf("_unlockables", "_hidden")) {
+                val compRpfIdx = packToRpfIdx["$primaryPack$suffix"] ?: continue
+                val compAdats = adatsByRpfIdx[compRpfIdx] ?: continue
+                for (a in compAdats) {
+                    val loc = Rpf9FileOffsetKey(a.fileIndex, a.adatOffset)
+                    if (loc in claimedNonAmbientKeys || a.durationMs < 20_000.0) continue
+                    extraClips.add(resolveAdatSummaryWithRelHints(a))
+                }
+            }
+            mergeExtrasIntoStation(stIdx, extraClips)
+        }
+
+        // 4. Helper: find standalone unmixed *_hidden edition for any continuous mix purely by 0xBD TrackID overlap
+        val candidateUnmixedPools = ArrayList<List<Rpf9ClipEntry>>()
+        for (tl in graph.allMusicTrackLists) {
+            if (tl.tracks.size < 8) continue
+            val resolved = tl.tracks.mapNotNull { resolveClip(it) }
+                .filter { it.durationMs < 20L * 60_000L }
+            if (resolved.size >= 8) candidateUnmixedPools.add(resolved)
+        }
+
+        fun findUnmixedEditionForMix(
+            mixClips: List<Rpf9ClipEntry>,
+            fallbackPackName: String?
+        ): List<Rpf9ClipEntry> {
+            val mixTids = HashSet<Int>()
+            for (mc in mixClips) {
+                for (m in mc.trackMarkers) {
+                    if (m.trackId > 1 && m.trackId != Rpf9ClipEntry.SENTINEL_EMPTY_TRACKID) {
+                        mixTids.add(m.trackId)
+                    }
+                }
+            }
+            // Priority 1: Filename-agnostic match by >= 5 overlapping 0xBD TrackIDs in music_common TrackLists
+            var bestPool: List<Rpf9ClipEntry>? = null
+            var bestOverlap = 0
+            if (mixTids.size >= 5) {
+                for (pool in candidateUnmixedPools) {
+                    var overlap = 0
+                    for (c in pool) {
+                        if (c.primaryTrackId in mixTids) overlap++
+                    }
+                    if (overlap >= 5 && (overlap > bestOverlap || (overlap == bestOverlap && pool.size > (bestPool?.size ?: 0)))) {
+                        bestOverlap = overlap
+                        bestPool = pool
+                    }
+                }
+            }
+            // Priority 2: Pack/folder-name fallback (<base>_hidden)
+            if (bestPool == null && fallbackPackName != null) {
+                val hiddenRpfIdx = packToRpfIdx[fallbackPackName]
+                if (hiddenRpfIdx != null) {
+                    val hiddenAdats = adatsByRpfIdx[hiddenRpfIdx].orEmpty()
+                    if (hiddenAdats.isNotEmpty()) {
+                        bestPool = hiddenAdats.map { resolveAdatSummaryWithRelHints(it) }
+                    }
+                }
+            }
+            if (bestPool.isNullOrEmpty()) return emptyList()
+            val enriched = enrichUnmixedClipsFromMix(
+                unmixedClips = bestPool,
+                continuousMixClips = mixClips,
+                trackTitlesById = textBundle.trackTitlesById,
+                trackArtistsById = textBundle.trackArtistsById
+            )
+            for (c in enriched) markClaimed(c)
+            return enriched
+        }
+
+        for (ps in pendingStations) {
+            if (!ps.isContinuousMix) continue
+            val mixClips = ps.trackLists.flatMap { it.clips }
+            val hiddenPackHint = ps.primaryPackName?.let { "${it}_hidden" }
+            ps.unmixedTracklistClips = findUnmixedEditionForMix(mixClips, hiddenPackHint)
+        }
+
+        // 5. Filename-agnostic binding of ALL 29 resident 0x76 DJ speech banks (20 base + 9 *_unlockables)
+        val voiceHashToStationIdx = HashMap<Int, Int>(32)
+        val stationTrackH29Sets = Array<HashSet<Int>>(pendingStations.size) { HashSet() }
+        val stationAllMusicLists = Array<List<Rpf9ClipEntry>>(pendingStations.size) { emptyList() }
+
+        for ((stIdx, ps) in pendingStations.withIndex()) {
+            if (ps.isTalkStation || ps.isContinuousMix) continue
+            for (vh in ps.parsed.djVoiceHashes) {
+                voiceHashToStationIdx[vh] = stIdx
+            }
+            val musicClips = ps.trackLists
+                .filter {
+                    it.category == Rpf9RelParser.TrackCategory.MUSIC ||
+                        it.category == Rpf9RelParser.TrackCategory.MUSIC_NIGHT
+                }
+                .flatMap { it.clips }
+            stationAllMusicLists[stIdx] = musicClips
+
+            val hSet = HashSet<Int>(musicClips.size * 12)
+            for (clip in musicClips) {
+                val locTitle = if (clip.primaryTrackId > 1) textBundle.trackTitlesById[clip.primaryTrackId].orEmpty() else ""
+                for (tok in Rpf9SpeechParser.buildTrackContextTokens(clip.asciiHint, locTitle)) {
+                    val pIn = Rpf9TextTableParser.joaatPartial("dj_intro_$tok")
+                    val pOut = Rpf9TextTableParser.joaatPartial("dj_outro_$tok")
+                    for (h in Rpf9SpeechParser.expandContextWaveHashes29(pIn, 8)) hSet.add(h)
+                    for (h in Rpf9SpeechParser.expandContextWaveHashes29(pOut, 8)) hSet.add(h)
+                }
+            }
+            stationTrackH29Sets[stIdx] = hSet
+        }
+
+        fun matchBestVoice(bank: Rpf9AdatParser.AdatSummary): Rpf9SpeechParser.SpeechVoiceTable? {
             if (speechVoices.isEmpty() || bank.bankWaves.isEmpty()) return null
             val bankH29 = HashSet<Int>(bank.bankWaves.size * 2)
             for (w in bank.bankWaves) bankH29.add(w.hash29)
-
-            fun findBestIn(candidates: Collection<Int>): Pair<Rpf9SpeechParser.SpeechVoiceTable?, Int> {
-                var bestVoice: Rpf9SpeechParser.SpeechVoiceTable? = null
-                var bestOverlap = 0
-                for (vh in candidates) {
-                    val vSet = voiceWaveSets[vh] ?: continue
-                    var overlap = 0
-                    for (h in bankH29) {
-                        if (h in vSet) overlap++
-                    }
-                    if (overlap > bestOverlap) {
-                        bestOverlap = overlap
-                        bestVoice = speechVoices[vh]
-                    }
+            var bestVoice: Rpf9SpeechParser.SpeechVoiceTable? = null
+            var bestOverlap = 0
+            for ((vh, vSet) in voiceWaveSets) {
+                var overlap = 0
+                for (h in bankH29) {
+                    if (h in vSet) overlap++
                 }
-                return bestVoice to bestOverlap
-            }
-
-            if (preferredVoiceHashes.isNotEmpty()) {
-                val (prefVoice, prefOverlap) = findBestIn(preferredVoiceHashes)
-                if (prefVoice != null && prefOverlap * 2 >= bankH29.size) {
-                    return prefVoice
+                if (overlap > bestOverlap) {
+                    bestOverlap = overlap
+                    bestVoice = speechVoices[vh]
                 }
             }
-            val (anyVoice, anyOverlap) = findBestIn(speechVoices.keys)
-            return if (anyVoice != null && anyOverlap * 2 >= bankH29.size) anyVoice else null
+            return if (bestVoice != null && bestOverlap * 2 >= bankH29.size) bestVoice else null
         }
 
-        // Second pass:
-        // 1. Recover skipped broadcast tracks from companion *_unlockables & *_hidden packs (non-mix stations)
-        // 2. Attach unmixed *_hidden Tracklist clips for continuous-mix broadcast stations
-        // 3. Index & classify all resident 0x76 DJ speech waves (base + *_unlockables banks)
-        val resolvedStations = ArrayList<Rpf9StationEntry>(pendingStations.size)
-        var totalSpeechWaves = 0
-        var totalRecoveredBroadcastTracks = 0
+        for (bank in bankAdats) {
+            if (bank.bankWaves.isEmpty()) continue
+            val matchedVoice = matchBestVoice(bank)
+            var targetStIdx: Int? = matchedVoice?.let { voiceHashToStationIdx[it.voiceHash] }
 
-        for (ps in pendingStations) {
-            val primaryPack = ps.primaryPackName
-            var unmixedClips: List<Rpf9ClipEntry> = emptyList()
-
-            if (!ps.isTalkStation && primaryPack != null) {
-                if (!ps.isContinuousMix) {
-                    // Merge any unmatched MUSIC ADATs from <primaryPack>_unlockables & <primaryPack>_hidden
-                    val extraClips = ArrayList<Rpf9ClipEntry>()
-                    for (suffix in arrayOf("_unlockables", "_hidden")) {
-                        val compRpfIdx = packToRpfIdx["$primaryPack$suffix"] ?: continue
-                        val compAdats = adatsByRpfIdx[compRpfIdx] ?: continue
-                        for (a in compAdats) {
-                            val loc = Rpf9FileOffsetKey(a.fileIndex, a.adatOffset)
-                            if (loc in claimedBroadcastClipKeys) continue
-                            if (a.durationMs < 20_000.0) continue
-                            val resolved = resolveAdatSummaryWithRelHints(a)
-                            extraClips.add(resolved)
-                            claimedBroadcastClipKeys.add(loc)
-                        }
+            // Standalone *_unlockables banks (not statically linked from cid=56) OR missing speech2_common:
+            // match purely by track-specific dj_intro_<X> / dj_outro_<X> wave overlap (pack name as tie-breaker only)
+            if (targetStIdx == null) {
+                val bankPackBase = rpfIdxToPackName[bank.rpfIndex]
+                    ?.removeSuffix("_unlockables")
+                    ?.removeSuffix("_hidden")
+                var bestIdx = -1
+                var bestScore = 0
+                var bestPackMatch = false
+                for (stIdx in pendingStations.indices) {
+                    val tSet = stationTrackH29Sets[stIdx]
+                    if (tSet.isEmpty()) continue
+                    var hits = 0
+                    for (w in bank.bankWaves) {
+                        if (w.hash29 in tSet) hits++
                     }
-                    if (extraClips.isNotEmpty()) {
-                        ps.trackLists.add(
-                            Rpf9TrackListEntry(
-                                trackListHash = 0,
-                                category = Rpf9RelParser.TrackCategory.MUSIC,
-                                clips = extraClips
-                            )
-                        )
-                        totalRecoveredBroadcastTracks += extraClips.size
+                    val packMatch = bankPackBase != null && pendingStations[stIdx].primaryPackName == bankPackBase
+                    val better = hits > bestScore || (hits == bestScore && hits > 0 && packMatch && !bestPackMatch)
+                    if (better) {
+                        bestScore = hits
+                        bestIdx = stIdx
+                        bestPackMatch = packMatch
                     }
-                } else {
-                    // Continuous-mix broadcast station: attach standalone unmixed tracks from <primaryPack>_hidden
-                    val hiddenRpfIdx = packToRpfIdx["${primaryPack}_hidden"]
-                    if (hiddenRpfIdx != null) {
-                        val hiddenAdats = adatsByRpfIdx[hiddenRpfIdx].orEmpty()
-                        if (hiddenAdats.isNotEmpty()) {
-                            val rawUnmixed = hiddenAdats.map { resolveAdatSummaryWithRelHints(it) }
-                            val mixClips = ps.trackLists.flatMap { it.clips }
-                            unmixedClips = enrichUnmixedClipsFromMix(
-                                unmixedClips = rawUnmixed,
-                                continuousMixClips = mixClips,
-                                trackTitlesById = textBundle.trackTitlesById,
-                                trackArtistsById = textBundle.trackArtistsById
-                            )
-                        }
-                    }
+                }
+                if (bestIdx >= 0 && bestScore > 0) {
+                    targetStIdx = bestIdx
+                } else if (bankPackBase != null) {
+                    targetStIdx = pendingStations.indexOfFirst { it.primaryPackName == bankPackBase }.takeIf { it >= 0 }
                 }
             }
 
-            // Classify resident 0x76 DJ speech banks (base pack + *_unlockables pack)
-            val stationSpeechWaves = ArrayList<Rpf9SpeechWaveEntry>()
-            if (!ps.isTalkStation && !ps.isContinuousMix && primaryPack != null) {
-                val allStationMusicClips = ps.trackLists
-                    .filter {
-                        it.category == Rpf9RelParser.TrackCategory.MUSIC ||
-                            it.category == Rpf9RelParser.TrackCategory.MUSIC_NIGHT
-                    }
-                    .flatMap { it.clips }
-
-                val baseBanks = bankAdatsByPack[primaryPack].orEmpty()
-                for (bank in baseBanks) {
-                    val voice = matchSpeechVoiceForBank(bank, ps.parsed.djVoiceHashes)
-                    stationSpeechWaves.addAll(
-                        Rpf9SpeechParser.classifyBankWaves(
-                            fileIndex = bank.fileIndex,
-                            adatOffset = bank.adatOffset,
-                            bankWaves = bank.bankWaves,
-                            voiceTable = voice,
-                            stationMusicClips = allStationMusicClips,
-                            trackTitlesById = textBundle.trackTitlesById
-                        )
+            if (targetStIdx != null) {
+                pendingStations[targetStIdx].speechWaves.addAll(
+                    Rpf9SpeechParser.classifyBankWaves(
+                        fileIndex = bank.fileIndex,
+                        adatOffset = bank.adatOffset,
+                        bankWaves = bank.bankWaves,
+                        voiceTable = matchedVoice,
+                        stationMusicClips = stationAllMusicLists[targetStIdx],
+                        trackTitlesById = textBundle.trackTitlesById
                     )
-                }
-
-                val unlockBanks = bankAdatsByPack["${primaryPack}_unlockables"].orEmpty()
-                for (bank in unlockBanks) {
-                    val voice = matchSpeechVoiceForBank(bank, emptyList())
-                    stationSpeechWaves.addAll(
-                        Rpf9SpeechParser.classifyBankWaves(
-                            fileIndex = bank.fileIndex,
-                            adatOffset = bank.adatOffset,
-                            bankWaves = bank.bankWaves,
-                            voiceTable = voice,
-                            stationMusicClips = allStationMusicClips,
-                            trackTitlesById = textBundle.trackTitlesById
-                        )
-                    )
-                }
-                totalSpeechWaves += stationSpeechWaves.size
-            }
-
-            resolvedStations.add(
-                Rpf9StationEntry(
-                    stationHash = ps.parsed.stationHash,
-                    displayNameHash = ps.parsed.displayNameHash,
-                    displayName = ps.displayName,
-                    wheelPosition = ps.parsed.wheelPosition,
-                    volumeOffsetDb = ps.parsed.volumeOffsetDb,
-                    isTalkStation = ps.isTalkStation,
-                    isContinuousMix = ps.isContinuousMix,
-                    trackLists = ps.trackLists,
-                    talkShows = ps.talkShows,
-                    speechWaves = stationSpeechWaves,
-                    unmixedTracklistClips = unmixedClips
                 )
+            }
+        }
+
+        val resolvedStations = pendingStations.map { ps ->
+            Rpf9StationEntry(
+                stationHash = ps.parsed.stationHash,
+                displayNameHash = ps.parsed.displayNameHash,
+                displayName = ps.displayName,
+                wheelPosition = ps.parsed.wheelPosition,
+                volumeOffsetDb = ps.parsed.volumeOffsetDb,
+                isTalkStation = ps.isTalkStation,
+                isContinuousMix = ps.isContinuousMix,
+                trackLists = ps.trackLists,
+                talkShows = ps.talkShows,
+                speechWaves = ps.speechWaves,
+                unmixedTracklistClips = ps.unmixedTracklistClips
             )
         }
 
-        // Resolve Podcasts
+        // 6. Resolve Podcasts (100% filename-independent via PODCAST_SHOW_TL_HASHES)
         val podcasts = ArrayList<Rpf9PodcastShowEntry>(graph.podcastShows.size)
         for (show in graph.podcastShows) {
             val eps = show.episodes.mapNotNull { resolveClip(it) }
             if (eps.isNotEmpty()) {
                 for (c in eps) {
+                    markClaimed(c)
                     adatByLoc[c.locationKey]?.let { rpfIdxToPackName[it.rpfIndex] }?.let { consumedPackNames.add(it) }
                 }
                 val showTitle = textBundle.resolveDisplayName(Rpf9TextTableParser.joaat(show.channelId))
@@ -1676,9 +2213,10 @@ object Rpf9ArchiveScanner {
             }
         }
 
-        // Resolve all 5 Club / Venue Mixes (preferring 1-stem the_vault over redundant 3-stem dj_mixes_the_vault)
+        // 7. Resolve all 5 Club / Venue Mixes (100% filename-independent via music_common TrackLists + pack fallback)
         data class MixSpec(
             val channelId: String,
+            val tlHashes: IntArray,
             val primaryPacks: List<String>,
             val fallbackPacks: List<String> = emptyList(),
             val hiddenUnmixedPack: String? = null
@@ -1686,28 +2224,32 @@ object Rpf9ArchiveScanner {
         val mixSpecs = listOf(
             MixSpec(
                 channelId = "audio_mix_haitian",
+                tlHashes = intArrayOf(Rpf9RelParser.CLUB_MIX_HAITIAN_TL_HASH),
                 primaryPacks = listOf("core.radiostation.haitian_mixtape"),
                 hiddenUnmixedPack = "core.radiostation.haitian_mixtape_hidden"
             ),
             MixSpec(
                 channelId = "audio_mix_the_vault",
+                tlHashes = intArrayOf(Rpf9RelParser.CLUB_MIX_THE_VAULT_TL_HASH),
                 primaryPacks = listOf("core.radiostation.the_vault"),
                 fallbackPacks = listOf("core.radiostation.dj_mixes_the_vault")
             ),
             MixSpec(
                 channelId = "audio_mix_joh_01",
+                tlHashes = intArrayOf(Rpf9RelParser.CLUB_MIX_JOH_BODEGA_TL_HASH, Rpf9RelParser.CLUB_MIX_JOH_TRACKS_TL_HASH),
                 primaryPacks = listOf("core.radiostation.club_joh_bodega", "core.radiostation.club_joh_tracks")
             ),
             MixSpec(
                 channelId = "audio_mix_vyb_01",
+                tlHashes = intArrayOf(Rpf9RelParser.CLUB_MIX_VYB_TL_HASH),
                 primaryPacks = listOf("core.radiostation.club_vyb_stevie_j")
             ),
             MixSpec(
                 channelId = "audio_mix_giorgios_apartment",
+                tlHashes = Rpf9RelParser.CLUB_MIX_GIORGIO_TL_HASHES,
                 primaryPacks = listOf("core.radiostation.dj_mixes_giorgios_apartment")
             )
         )
-        // Mark all mix packs (including excluded 3-stem duplicate) as consumed so they never appear in Ambient
         for (spec in mixSpecs) {
             consumedPackNames.addAll(spec.primaryPacks)
             consumedPackNames.addAll(spec.fallbackPacks)
@@ -1716,60 +2258,93 @@ object Rpf9ArchiveScanner {
 
         val mixes = ArrayList<Rpf9MixEntry>(mixSpecs.size)
         for (spec in mixSpecs) {
-            val primaryRpfs = spec.primaryPacks.mapNotNull { packToRpfIdx[it] }.toSet()
-            val targetRpfs = if (primaryRpfs.isNotEmpty()) {
-                primaryRpfs
-            } else {
-                spec.fallbackPacks.mapNotNull { packToRpfIdx[it] }.toSet()
-            }
-            if (targetRpfs.isEmpty()) continue
-
             val seenLocs = HashSet<Rpf9FileOffsetKey>()
             val clips = ArrayList<Rpf9ClipEntry>()
-            for (rpfIdx in targetRpfs) {
-                for (a in adatsByRpfIdx[rpfIdx].orEmpty()) {
-                    val loc = Rpf9FileOffsetKey(a.fileIndex, a.adatOffset)
-                    if (seenLocs.add(loc)) {
-                        clips.add(resolveAdatSummaryWithRelHints(a))
+
+            // Priority 1: Filename-independent resolution directly from music_common TrackLists
+            val prefRpfs = spec.primaryPacks.mapNotNull { packToRpfIdx[it] }.toSet().takeIf { it.isNotEmpty() }
+            for (tlh in spec.tlHashes) {
+                val tl = graph.trackListsByHash[tlh] ?: continue
+                for (tr in tl.tracks) {
+                    val c = resolveClip(tr, prefRpfs) ?: continue
+                    if (seenLocs.add(c.locationKey)) {
+                        clips.add(c)
+                        markClaimed(c)
+                    }
+                }
+            }
+
+            // Priority 2: Pack-name fallback if TrackList resolution yielded nothing
+            if (clips.isEmpty()) {
+                val primaryRpfs = spec.primaryPacks.mapNotNull { packToRpfIdx[it] }.toSet()
+                val targetRpfs = if (primaryRpfs.isNotEmpty()) {
+                    primaryRpfs
+                } else {
+                    spec.fallbackPacks.mapNotNull { packToRpfIdx[it] }.toSet()
+                }
+                for (rpfIdx in targetRpfs) {
+                    for (a in adatsByRpfIdx[rpfIdx].orEmpty()) {
+                        val loc = Rpf9FileOffsetKey(a.fileIndex, a.adatOffset)
+                        if (seenLocs.add(loc)) {
+                            val c = resolveAdatSummaryWithRelHints(a)
+                            clips.add(c)
+                            markClaimed(c)
+                        }
                     }
                 }
             }
             if (clips.isEmpty()) continue
-            clips.sortWith(compareByDescending<Rpf9ClipEntry> { it.durationMs >= 20L * 60_000L }
-                .thenBy { it.fileIndex }
-                .thenBy { it.adatOffset })
+            clips.sortWith(
+                compareByDescending<Rpf9ClipEntry> { it.durationMs >= 20L * 60_000L }
+                    .thenBy { it.fileIndex }
+                    .thenBy { it.adatOffset }
+            )
 
-            val unmixedClips = spec.hiddenUnmixedPack?.let { packToRpfIdx[it] }?.let { hIdx ->
-                val rawUnmixed = adatsByRpfIdx[hIdx].orEmpty().map { resolveAdatSummaryWithRelHints(it) }
-                if (rawUnmixed.isNotEmpty()) {
-                    enrichUnmixedClipsFromMix(
-                        unmixedClips = rawUnmixed,
-                        continuousMixClips = clips,
-                        trackTitlesById = textBundle.trackTitlesById,
-                        trackArtistsById = textBundle.trackArtistsById
-                    )
-                } else {
-                    emptyList()
-                }
-            }.orEmpty()
+            val unmixedClips = if (spec.hiddenUnmixedPack != null) {
+                findUnmixedEditionForMix(clips, spec.hiddenUnmixedPack)
+            } else {
+                emptyList()
+            }
 
             val mixTitle = textBundle.resolveDisplayName(Rpf9TextTableParser.joaat(spec.channelId))
                 ?: formatMixFallbackTitle(spec.primaryPacks.first())
             mixes.add(Rpf9MixEntry(spec.channelId, mixTitle, clips, unmixedClips))
         }
 
-        // Auto-discover optional Ambient & Venue packs (empty/hidden if those packs are absent)
+        // 8. Auto-discover optional Ambient & Venue collections (supports both named packs/subfolders AND hex/flat files!)
         val ambientCollections = ArrayList<Rpf9AmbientCollectionEntry>()
-        for ((rpfIdx, packName) in rpfIdxToPackName) {
-            if (!packName.startsWith("core.radiostation.")) continue
-            if (packName in consumedPackNames) continue
-            if (packName.contains(".podcast_")) continue
-            if (packName.endsWith("_unlockables") || packName.endsWith("_hidden")) continue
-            val packAdats = adatsByRpfIdx[rpfIdx].orEmpty()
-            if (packAdats.isEmpty()) continue
-            val clips = packAdats
-                .sortedBy { it.adatOffset }
-                .map { resolveAdatSummaryWithRelHints(it) }
+        val ambientGroupedByNamedPack = LinkedHashMap<String, ArrayList<Rpf9ClipEntry>>()
+        val remainingUnnamedAdats = ArrayList<Rpf9AdatParser.AdatSummary>()
+
+        for (a in streamedAdats) {
+            val loc = Rpf9FileOffsetKey(a.fileIndex, a.adatOffset)
+            if (loc in claimedNonAmbientKeys) continue
+            // Skip redundant multi-stem duplicates of already-claimed continuous mixes (e.g. 3-stem The Vault)
+            val approxSec = kotlin.math.round(a.durationMs / 1000.0).toLong()
+            if (a.durationMs >= 20L * 60_000.0 &&
+                ((a.primaryStreamHash29 to approxSec) in claimedMixSignatures ||
+                    (a.primaryStreamHash29 to (approxSec - 1L)) in claimedMixSignatures ||
+                    (a.primaryStreamHash29 to (approxSec + 1L)) in claimedMixSignatures)
+            ) {
+                continue
+            }
+
+            val packName = rpfIdxToPackName[a.rpfIndex]
+            if (packName != null) {
+                if (!packName.startsWith("core.radiostation.")) continue
+                if (packName in consumedPackNames) continue
+                if (packName.contains(".podcast_")) continue
+                if (packName.endsWith("_unlockables") || packName.endsWith("_hidden")) continue
+                ambientGroupedByNamedPack.getOrPut(packName) { ArrayList() }
+                    .add(resolveAdatSummaryWithRelHints(a))
+            } else {
+                remainingUnnamedAdats.add(a)
+            }
+        }
+
+        for ((packName, clips) in ambientGroupedByNamedPack) {
+            if (clips.isEmpty()) continue
+            clips.sortWith(compareBy<Rpf9ClipEntry>({ it.fileIndex }, { it.adatOffset }))
             ambientCollections.add(
                 Rpf9AmbientCollectionEntry(
                     collectionId = packName,
@@ -1778,21 +2353,72 @@ object Rpf9ArchiveScanner {
                 )
             )
         }
-        ambientCollections.sortBy { it.displayName.lowercase(Locale.ROOT) }
 
-        val totalMs = SystemClock.uptimeMillis() - totalStart
-        GTRadioLogger.log(
-            "[RPF9] Scan complete in ${totalMs}ms (mode=${if (source.isModular) "MODULAR" else "INTACT"}, " +
-                "cfg=${stepAMs}ms, text=${stepBMs}ms, hop=${stepCMs}ms, read=${hopBytesRead / (1024 * 1024)}MiB): " +
-                "${resolvedStations.size} stations (+$totalRecoveredBroadcastTracks recovered), " +
-                "$totalSpeechWaves speech waves, ${sharedAdverts.size} adverts, ${sharedNews.size} news, " +
-                "${podcasts.size} podcasts, ${mixes.size} mixes, ${ambientCollections.size} ambient packs"
-        )
+        // Filename-agnostic ambient grouping for hex-named .rpf packs or flat loose ADAT folders
+        if (remainingUnnamedAdats.isNotEmpty()) {
+            val remainingByLoc = remainingUnnamedAdats.associateBy { Rpf9FileOffsetKey(it.fileIndex, it.adatOffset) }
+            val assignedRemaining = HashSet<Rpf9FileOffsetKey>()
+            var unnamedCounter = 0
+
+            // First group by hidden cid=16 host stations in music_common
+            val sortedHidden = graph.hiddenStations.sortedBy { it.stationHash }
+            for (hs in sortedHidden) {
+                val grp = ArrayList<Rpf9ClipEntry>()
+                val seenInGrp = HashSet<Rpf9FileOffsetKey>()
+                for (tl in hs.trackLists) {
+                    for (tr in tl.tracks) {
+                        val c = resolveClip(tr) ?: continue
+                        if (c.locationKey in remainingByLoc && c.locationKey !in assignedRemaining && seenInGrp.add(c.locationKey)) {
+                            grp.add(c)
+                        }
+                    }
+                }
+                if (grp.isNotEmpty()) {
+                    for (c in grp) assignedRemaining.add(c.locationKey)
+                    unnamedCounter++
+                    val cid = String.format(Locale.ROOT, "ambient_host_%08x", hs.stationHash)
+                    val title = textBundle.resolveDisplayName(hs.displayNameHash)
+                        ?: String.format(Locale.ROOT, "Ambient Collection %02d", unnamedCounter)
+                    ambientCollections.add(Rpf9AmbientCollectionEntry(cid, title, grp))
+                }
+            }
+
+            // Any leftover unclaimed clips (e.g. script/jukebox tracks with no cid=16 host): group by fileIndex if RPF, else single bucket
+            val leftovers = remainingUnnamedAdats.filter { Rpf9FileOffsetKey(it.fileIndex, it.adatOffset) !in assignedRemaining }
+            if (leftovers.isNotEmpty()) {
+                val byRpf = leftovers.groupBy { it.rpfIndex }
+                if (sourceMode == Rpf9SourceMode.MODULAR_RPF9 && byRpf.size > 1) {
+                    for ((rIdx, list) in byRpf.entries.sortedBy { it.key }) {
+                        unnamedCounter++
+                        val clips = list.sortedBy { it.adatOffset }.map { resolveAdatSummaryWithRelHints(it) }
+                        ambientCollections.add(
+                            Rpf9AmbientCollectionEntry(
+                                collectionId = "ambient_pack_$rIdx",
+                                displayName = String.format(Locale.ROOT, "Ambient Pack %02d", unnamedCounter),
+                                clips = clips
+                            )
+                        )
+                    }
+                } else {
+                    val clips = leftovers
+                        .sortedWith(compareBy<Rpf9AdatParser.AdatSummary>({ it.fileIndex }, { it.adatOffset }))
+                        .map { resolveAdatSummaryWithRelHints(it) }
+                    ambientCollections.add(
+                        Rpf9AmbientCollectionEntry(
+                            collectionId = "ambient_misc",
+                            displayName = "Ambient & Venue Extras",
+                            clips = clips
+                        )
+                    )
+                }
+            }
+        }
+        ambientCollections.sortBy { it.displayName.lowercase(Locale.ROOT) }
 
         return Rpf9SeriesIndex(
             archiveId = archiveId,
-            audioRpfUri = source.configRpfUri,
-            dataRpfUri = source.dataRpfUri,
+            audioRpfUri = audioRpfUri,
+            dataRpfUri = dataRpfUri,
             stations = resolvedStations,
             sharedAdverts = sharedAdverts,
             sharedNews = sharedNews,
@@ -1801,8 +2427,9 @@ object Rpf9ArchiveScanner {
             trackTitlesById = textBundle.trackTitlesById,
             trackArtistsById = textBundle.trackArtistsById,
             channelRosterIds = textBundle.channelRosterIds,
-            sourceFiles = source.packFiles.map { it.uri.toString() },
-            ambientCollections = ambientCollections
+            sourceFiles = sourceFiles,
+            ambientCollections = ambientCollections,
+            sourceMode = sourceMode
         )
     }
 
@@ -1810,6 +2437,26 @@ object Rpf9ArchiveScanner {
         val lower = rawFileName.trim().lowercase(Locale.ROOT).removeSuffix(".rpf")
         return if (lower.startsWith("core.")) lower else "core.radiostation.$lower"
     }
+
+    /**
+     * Normalizes an optional pack/subfolder hint into `"core.radiostation.<name>"`, returning
+     * `null` for blank, root-category, or pure hex-hash names (`0x82FB541CF57147C6`) so
+     * filename-agnostic grouping takes over cleanly.
+     */
+    internal fun normalizeOptionalPackHint(rawHint: String): String? {
+        val clean = rawHint.trim().lowercase(Locale.ROOT).removeSuffix(".rpf")
+        if (clean.isEmpty()) return null
+        if (clean == "audio" || clean == "audio_config" || clean == "data") return null
+        if (HEX_NAME_REGEX.matches(clean)) return null
+        if (clean in CATEGORY_CONTAINER_NAMES) return null
+        return if (clean.startsWith("core.")) clean else "core.radiostation.$clean"
+    }
+
+    private val CATEGORY_CONTAINER_NAMES = setOf(
+        "broadcast_stations", "unlockables", "talk_stations", "adverts_news",
+        "podcasts", "club_mixes", "hidden_unmixed", "ambient_venue",
+        "config", "audio_rel", "text_bundle", "text", "icons", "sfx"
+    )
 
     internal fun formatMixFallbackTitle(packName: String): String {
         val stem = packName.lowercase(Locale.ROOT)
@@ -1832,11 +2479,7 @@ object Rpf9ArchiveScanner {
 
     /**
      * Dynamically enriches standalone unmixed `*_hidden` clips that lack `0xBD` TrackIDs by
-     * cross-matching against the parent continuous mix's `0xBD` TrackID list:
-     * 1. Matches clips carrying `cid=12` `asciiHint` against unmatched mix TrackIDs by normalized
-     *    title equality/containment.
-     * 2. If exactly one untitled hidden clip and one unmatched mix TrackID remain, binds them
-     *    deterministically with zero hardcoded song names.
+     * cross-matching against the parent continuous mix's `0xBD` TrackID list.
      */
     internal fun enrichUnmixedClipsFromMix(
         unmixedClips: List<Rpf9ClipEntry>,
@@ -1939,10 +2582,6 @@ object Rpf9ArchiveScanner {
         )
     }
 
-    /**
-     * Dynamically extracts ordered multi-part Talk Radio shows and episodes from an RPF9
-     * talk station's TrackLists with zero hardcoded hashes or titles.
-     */
     @JvmName("extractTalkShowsByKeys")
     fun extractTalkShows(
         stationHash: Int,
@@ -2024,7 +2663,7 @@ object Rpf9ArchiveScanner {
         return shows
     }
 
-    // ── Persistent Binary Cache v5 (`context.filesDir/rpf9_index_cache_<id>.bin`) ──
+    // ── Persistent Binary Cache v6 (`context.filesDir/rpf9_index_cache_<id>.bin`) ──
 
     private fun cacheFile(context: Context, archiveId: String): File =
         File(context.filesDir, "rpf9_index_cache_$archiveId.bin")
@@ -2148,8 +2787,9 @@ object Rpf9ArchiveScanner {
                 dos.writeInt(CACHE_MAGIC)
                 dos.writeInt(CACHE_FORMAT_VERSION)
                 dos.writeUTF(cacheKey)
+                dos.writeByte(index.sourceMode.ordinal)
 
-                // Source file table (v5)
+                // Source file table
                 dos.writeInt(index.sourceFiles.size)
                 for (sf in index.sourceFiles) {
                     dos.writeUTF(sf)
@@ -2260,7 +2900,7 @@ object Rpf9ArchiveScanner {
     private fun readBinaryCache(
         context: Context,
         archiveId: String,
-        audioRpfUri: Uri,
+        audioRpfUri: Uri?,
         dataRpfUri: Uri?,
         expectedCacheKey: String
     ): Rpf9SeriesIndex? {
@@ -2285,11 +2925,13 @@ object Rpf9ArchiveScanner {
         return try {
             val cats = Rpf9RelParser.TrackCategory.values()
             val speechCats = Rpf9SpeechCategory.values()
+            val modes = Rpf9SourceMode.values()
             DataInputStream(BufferedInputStream(FileInputStream(file), 65_536)).use { dis ->
                 if (dis.readInt() != CACHE_MAGIC) return null
                 if (dis.readInt() != CACHE_FORMAT_VERSION) return null
                 val storedKey = dis.readUTF()
                 if (expectedCacheKey != null && storedKey != expectedCacheKey) return null
+                val sourceMode = modes.getOrElse(dis.readUnsignedByte()) { Rpf9SourceMode.INTACT_RPF9 }
 
                 val srcCnt = dis.readInt()
                 val sourceFiles = ArrayList<String>(srcCnt)
@@ -2417,7 +3059,7 @@ object Rpf9ArchiveScanner {
 
                 if (t0 > 0L) {
                     GTRadioLogger.log(
-                        "[RPF9] Binary index cache v5 HIT in ${SystemClock.uptimeMillis() - t0}ms: " +
+                        "[RPF9] Binary index cache v6 HIT in ${SystemClock.uptimeMillis() - t0}ms (mode=$sourceMode): " +
                             "${stations.size} stations, ${sourceFiles.size} file(s), ${adverts.size} adverts, " +
                             "${news.size} news, ${mixes.size} mixes, ${ambient.size} ambient"
                     )
@@ -2435,7 +3077,8 @@ object Rpf9ArchiveScanner {
                     trackArtistsById = artists,
                     channelRosterIds = rosterIds,
                     sourceFiles = sourceFiles,
-                    ambientCollections = ambient
+                    ambientCollections = ambient,
+                    sourceMode = sourceMode
                 )
             }
         } catch (e: Exception) {
