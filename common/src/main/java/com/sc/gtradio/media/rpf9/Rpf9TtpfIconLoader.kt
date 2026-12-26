@@ -582,10 +582,24 @@ object Rpf9TtpfIconLoader {
             // 1. Optional user-placed `icons/` subfolder next to `audio.rpf`
             val copiedOverrides = ingestOptionalUserIconsFolder(appCtx, folderFiles, folderDoc, cacheDir)
 
-            // 2. Check which channel IDs are missing from cacheDir
-            val missingChannelIds = channelMappings.keys.filter { cid ->
+            // 2. Check which channel IDs are missing from cacheDir (skipping channels satisfied by a user override)
+            val existingCanonicalStems = HashSet<String>()
+            cacheDir.listFiles { f -> f.isFile && f.length() >= 64L && isSupportedImageName(f.name) }
+                ?.forEach { f ->
+                    val cs = canonicalChannelStem(f.name.substringBeforeLast('.'))
+                    if (cs.isNotBlank()) existingCanonicalStems.add(cs)
+                }
+            val missingChannelIds = channelMappings.entries.mapNotNull { (cid, disp) ->
                 val f = File(cacheDir, "$cid.png")
-                !f.isFile || f.length() < 64L
+                if (f.isFile && f.length() >= 64L) return@mapNotNull null
+                val cidCanon = canonicalChannelStem(cid)
+                val dispCanon = canonicalChannelStem(disp)
+                if ((cidCanon.isNotBlank() && cidCanon in existingCanonicalStems) ||
+                    (dispCanon.isNotBlank() && dispCanon in existingCanonicalStems)
+                ) {
+                    return@mapNotNull null
+                }
+                cid
             }
 
             // 3. Extract missing icons from ttdb_ui.ttpf (or any RDS5 *.ttpf) if present
@@ -720,7 +734,7 @@ object Rpf9TtpfIconLoader {
 
     fun resolveFromLookupMap(map: Map<String, File>, vararg keys: String?): File? {
         if (map.isEmpty()) return null
-        // Pass 1: exact raw / lowercase / normalized match
+        // Pass 1: exact raw / lowercase / normalized / canonical stem match
         for (raw in keys) {
             if (raw.isNullOrBlank()) continue
             val trimmed = raw.trim()
@@ -730,6 +744,10 @@ object Rpf9TtpfIconLoader {
             val norm = DynamicThemeManager.normalizeStationKey(trimmed)
             if (norm.isNotBlank()) {
                 map[norm]?.let { return it }
+            }
+            val canon = canonicalChannelStem(trimmed)
+            if (canon.isNotBlank()) {
+                map[canon]?.let { return it }
             }
         }
         // Pass 2: trailing-digit-stripped equality (e.g. "Emotion 98.3" <-> "radio_emotion")
@@ -973,7 +991,17 @@ object Rpf9TtpfIconLoader {
             ?: return emptyMap()
         if (files.isEmpty()) return emptyMap()
 
-        val map = HashMap<String, File>(files.size * 4)
+        val map = HashMap<String, File>(files.size * 6)
+        // Build reverse canonical-stem -> manifest pairs so any user override (e.g. `<name>_radio.png`
+        // or `audio_mix_<name>.png`) automatically binds to all sibling channels sharing the same base stem.
+        val manifestByCanon = HashMap<String, ArrayList<Pair<String, String>>>()
+        for ((cid, disp) in manifest) {
+            val c1 = canonicalChannelStem(cid)
+            if (c1.isNotBlank()) manifestByCanon.getOrPut(c1) { ArrayList(2) }.add(cid to disp)
+            val c2 = canonicalChannelStem(disp)
+            if (c2.isNotBlank() && c2 != c1) manifestByCanon.getOrPut(c2) { ArrayList(2) }.add(cid to disp)
+        }
+
         for (file in files) {
             val stem = file.name.substringBeforeLast('.')
             if (stem.isBlank()) continue
@@ -984,8 +1012,12 @@ object Rpf9TtpfIconLoader {
             if (normStem.isNotBlank()) {
                 map[normStem] = file
             }
+            val canonStem = canonicalChannelStem(stem)
+            if (canonStem.isNotBlank()) {
+                map.putIfAbsent(canonStem, file)
+            }
 
-            // Also index any manifest displayName mapped to this channelId
+            // Index direct manifest displayName mapped to this channelId
             val displayName = manifest[stem] ?: manifest[lowerStem]
             if (!displayName.isNullOrBlank()) {
                 val lowerDisp = displayName.trim().lowercase(Locale.ROOT)
@@ -995,9 +1027,55 @@ object Rpf9TtpfIconLoader {
                 if (normDisp.isNotBlank()) {
                     map[normDisp] = file
                 }
+                val canonDisp = canonicalChannelStem(displayName)
+                if (canonDisp.isNotBlank()) {
+                    map.putIfAbsent(canonDisp, file)
+                }
+            }
+        }
+
+        // Second pass: bind sibling manifest entries sharing a canonical base stem without overriding exact files
+        for (file in files) {
+            val stem = file.name.substringBeforeLast('.')
+            if (stem.isBlank()) continue
+            val canonStem = canonicalChannelStem(stem)
+            val siblings = manifestByCanon[canonStem] ?: continue
+            for ((cid, disp) in siblings) {
+                map.putIfAbsent(cid, file)
+                map.putIfAbsent(cid.lowercase(Locale.ROOT), file)
+                val nCid = DynamicThemeManager.normalizeStationKey(cid)
+                if (nCid.isNotBlank()) map.putIfAbsent(nCid, file)
+                if (disp.isNotBlank()) {
+                    val trimmed = disp.trim()
+                    map.putIfAbsent(trimmed, file)
+                    map.putIfAbsent(trimmed.lowercase(Locale.ROOT), file)
+                    val nDisp = DynamicThemeManager.normalizeStationKey(trimmed)
+                    if (nDisp.isNotBlank()) map.putIfAbsent(nDisp, file)
+                }
             }
         }
         return map
+    }
+
+    /**
+     * Strips channel-type prefixes (`radio_`, `audio_mix_`, `audio_podcast_`) and trailing broadcast
+     * suffixes (`radio`, `fm`, `am`) so equivalent station & mix icon filenames share one canonical stem.
+     */
+    internal fun canonicalChannelStem(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        var s = raw.trim().lowercase(Locale.ROOT)
+            .replace(IMAGE_EXT_REGEX, "")
+        for (prefix in arrayOf("audio_podcast_", "audio_mix_", "radio_")) {
+            if (s.startsWith(prefix)) {
+                s = s.removePrefix(prefix)
+                break
+            }
+        }
+        var tokens = NON_ALNUM_SPLIT_REGEX.split(s).filter { it.isNotEmpty() }
+        while (tokens.size > 1 && (tokens.last() == "radio" || tokens.last() == "fm" || tokens.last() == "am")) {
+            tokens = tokens.dropLast(1)
+        }
+        return tokens.joinToString("")
     }
 
     private fun readManifest(cacheDir: File): Map<String, String> {
@@ -1046,4 +1124,6 @@ object Rpf9TtpfIconLoader {
     }
 
     private val TRAILING_DIGITS_REGEX = Regex("[0-9]+$")
+    private val IMAGE_EXT_REGEX = Regex("\\.(png|jpg|jpeg|webp|bmp|gif|svg)$")
+    private val NON_ALNUM_SPLIT_REGEX = Regex("[^a-z0-9]+")
 }

@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -93,6 +94,7 @@ class Rpf9RadioStation(
     private var lastDisplayedTrackId: Int = Int.MIN_VALUE
 
     private var pendingSeamlessStep: Rpf9BroadcastStep? = null
+    private val liveTimeline = Rpf9LiveTimeline()
 
     private val director = Rpf9RadioDirector(
         context = context,
@@ -351,11 +353,24 @@ class Rpf9RadioStation(
         )
     }
 
+    private fun resolveLiveRadioStep(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Rpf9BroadcastStep? {
+        val nowWallMs = System.currentTimeMillis()
+        if (stationEntry.isContinuousMix) {
+            return director.nextStep(isInitialTuneIn = true, nowMs = nowWallMs)
+        }
+        return liveTimeline.resolveForTuneIn(
+            nowElapsedMs = nowElapsedMs,
+            nowWallMs = nowWallMs
+        ) { isInitial, wallMs ->
+            director.nextStep(isInitialTuneIn = isInitial, nowMs = wallMs)
+        }
+    }
+
     override fun prepareForSeamlessTakeOver(
         onReady: (commit: () -> Unit) -> Unit,
         onFailed: () -> Unit
     ) {
-        val step = director.nextStep(isInitialTuneIn = true)
+        val step = resolveLiveRadioStep()
         if (step == null) {
             onFailed()
             return
@@ -377,7 +392,7 @@ class Rpf9RadioStation(
     }
 
     override fun play() {
-        val step = director.nextStep(isInitialTuneIn = true)
+        val step = resolveLiveRadioStep()
         if (step == null) {
             GTRadioLogger.w("Rpf9RadioStation[$stationTitle]: No playable clips available")
             return
@@ -408,6 +423,9 @@ class Rpf9RadioStation(
         metadataGeneration.incrementAndGet()
         activeStep = step
         activeStreamStartOffsetMs = step.startOffsetMs
+        if (!stationEntry.isContinuousMix) {
+            liveTimeline.recordStepStarted(step, SystemClock.elapsedRealtime())
+        }
         lastDisplayedTrackId = Int.MIN_VALUE
 
         val speechWave = step.standaloneSpeechWave
@@ -517,8 +535,12 @@ class Rpf9RadioStation(
         val djWin = clip.djWindow
         activeOverlayJob?.cancel()
         activeOverlayJob = stationScope.launch(Dispatchers.Main.immediate) {
-            // 1. Intro DJ overlay over 0xBD intro_start..intro_end
-            if (introUri != null && djWin.hasIntroWindow && step.startOffsetMs <= djWin.effectiveIntroStartMs + 500L) {
+            // 1. Intro DJ overlay over 0xBD intro_start..intro_end (only if window hasn't already passed)
+            if (introUri != null &&
+                djWin.hasIntroWindow &&
+                step.startOffsetMs <= djWin.effectiveIntroStartMs + 500L &&
+                step.startOffsetMs < djWin.introEndMs
+            ) {
                 val targetStart = djWin.effectiveIntroStartMs
                 while (isActive && playing && playGeneration.get() == expectedGen && !player.isTracklistMode) {
                     val posMs = activeStreamStartOffsetMs + player.exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -537,8 +559,11 @@ class Rpf9RadioStation(
                 }
             }
 
-            // 2. Outro DJ overlay over 0xBD outro_start
-            if (outroUri != null && djWin.hasOutroWindow) {
+            // 2. Outro DJ overlay over 0xBD outro_start (only if we haven't already resumed past it)
+            if (outroUri != null &&
+                djWin.hasOutroWindow &&
+                step.startOffsetMs <= djWin.outroStartMs + 500L
+            ) {
                 val targetOutro = djWin.outroStartMs
                 while (isActive && playing && playGeneration.get() == expectedGen && !player.isTracklistMode) {
                     val posMs = activeStreamStartOffsetMs + player.exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -925,5 +950,93 @@ class Rpf9RadioStation(
         private const val DJ_DUCK_RAMP_MS = 220L
         private const val MIX_POLL_INTERVAL_MS = 500L
         private const val SENTINEL_EMPTY_TRACKID = 6666
+    }
+}
+
+/**
+ * Pure JVM-testable real-time broadcast timeline state for a single live [Rpf9RadioStation].
+ *
+ * Keeps each station's broadcast clock anchored to `SystemClock.elapsedRealtime()` across
+ * station switches so returning mid-song resumes the same track at the exact elapsed offset,
+ * while returning after the track finished walks forward naturally through subsequent steps.
+ */
+internal class Rpf9LiveTimeline {
+    private var currentStep: Rpf9BroadcastStep? = null
+    private var anchorElapsedMs: Long = 0L
+    private var currentDurationMs: Long = 0L
+
+    @Synchronized
+    fun recordStepStarted(step: Rpf9BroadcastStep, nowElapsedMs: Long) {
+        currentStep = step
+        anchorElapsedMs = nowElapsedMs - step.startOffsetMs.coerceAtLeast(0L)
+        currentDurationMs = stepDurationMs(step)
+    }
+
+    @Synchronized
+    fun resolveForTuneIn(
+        nowElapsedMs: Long,
+        nowWallMs: Long,
+        drawNext: (isInitial: Boolean, wallMs: Long) -> Rpf9BroadcastStep?
+    ): Rpf9BroadcastStep? {
+        val active = currentStep
+        if (active == null || currentDurationMs <= 0L) {
+            val fresh = drawNext(true, nowWallMs) ?: return null
+            recordStepStarted(fresh, nowElapsedMs)
+            return fresh
+        }
+
+        val elapsedMs = (nowElapsedMs - anchorElapsedMs).coerceAtLeast(0L)
+        val resumeTailGuardMs = if (active.standaloneSpeechWave != null) 0L else RESUME_TAIL_GUARD_MS
+        if (elapsedMs < currentDurationMs - resumeTailGuardMs) {
+            if (active.standaloneSpeechWave != null) {
+                // Non-seekable short bank speech wave: only replay from start if barely begun; otherwise advance cleanly.
+                if (elapsedMs < SPEECH_REPLAY_GRACE_MS) {
+                    return active.copy(startOffsetMs = 0L)
+                }
+            } else {
+                val resumed = active.copy(startOffsetMs = elapsedMs)
+                currentStep = resumed
+                return resumed
+            }
+        }
+
+        var remaining = (elapsedMs - currentDurationMs).coerceAtLeast(0L)
+        for (stepIdx in 0 until MAX_FAST_FORWARD_STEPS) {
+            val approxWallMs = (nowWallMs - remaining).coerceAtLeast(0L)
+            val cand = drawNext(false, approxWallMs) ?: break
+            val dur = stepDurationMs(cand)
+            if (dur <= 0L) continue
+
+            val candTailGuard = if (cand.standaloneSpeechWave != null) 0L else RESUME_TAIL_GUARD_MS
+            if (remaining < dur - candTailGuard) {
+                if (cand.standaloneSpeechWave != null && remaining >= SPEECH_REPLAY_GRACE_MS) {
+                    remaining = 0L
+                    continue
+                }
+                val startOff = if (cand.standaloneSpeechWave != null) 0L else remaining
+                val landed = cand.copy(startOffsetMs = startOff)
+                currentStep = landed
+                anchorElapsedMs = nowElapsedMs - startOff
+                currentDurationMs = dur
+                return landed
+            }
+            remaining -= dur
+        }
+
+        val fresh = drawNext(true, nowWallMs) ?: return null
+        recordStepStarted(fresh, nowElapsedMs)
+        return fresh
+    }
+
+    companion object {
+        private const val RESUME_TAIL_GUARD_MS = 1_500L
+        private const val SPEECH_REPLAY_GRACE_MS = 1_000L
+        private const val MAX_FAST_FORWARD_STEPS = 24
+
+        internal fun stepDurationMs(step: Rpf9BroadcastStep): Long {
+            return step.clip?.durationMs?.takeIf { it > 0L }
+                ?: step.standaloneSpeechWave?.durationMs?.takeIf { it > 0L }
+                ?: 0L
+        }
     }
 }

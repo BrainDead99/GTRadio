@@ -63,7 +63,7 @@ object StationInfoRepository {
         val genre = parts[1].trim()
         val djHost = parts[2].trim()
         val rawSchedule = parts.getOrNull(3)?.trim().orEmpty()
-        if (rawKey.isEmpty() || genre.isEmpty() || djHost.isEmpty()) return
+        if (rawKey.isEmpty() || genre.isEmpty()) return
 
         val scheduleMap = parseSchedule(rawSchedule)
         val entry = StationInfoEntry(rawKey, genre, djHost, scheduleMap)

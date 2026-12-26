@@ -6,17 +6,22 @@ import com.sc.gtradio.common.DynamicThemeManager
 import com.sc.gtradio.media.SeriesEra
 import com.sc.gtradio.media.artwork.AlbumArtDownloader
 import com.sc.gtradio.media.core.DjMarkerWindow
+import com.sc.gtradio.media.core.RadioSegmentType
 import com.sc.gtradio.media.core.StationInfoRepository
 import com.sc.gtradio.media.core.TracklistContract
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -2481,5 +2486,484 @@ class Rpf9ParserUnitTest {
 
         // Self-titled real studio songs must NEVER be false-positively skipped
         assertFalse(AlbumArtDownloader.shouldSkip("Black Sabbath", "Black Sabbath"))
+    }
+
+    @Test
+    fun liveTimelineResumesMidSongAndAdvancesAcrossSwitches() {
+        val song1 = testClip(0x1000L, 180_000L, trackId = 901)
+        val song2 = testClip(0x2000L, 200_000L, trackId = 902)
+        val song3 = testClip(0x3000L, 150_000L, trackId = 903)
+        val speechWave = Rpf9SpeechWaveEntry(
+            fileIndex = 0,
+            adatOffset = 0x5000L,
+            waveIndex = 0,
+            hash29 = 0x123456,
+            dataRelOffset = 0x100,
+            dataSize = 1024,
+            totalFrames = 48_000L * 8L,
+            sampleRate = 48_000,
+            channels = 1,
+            category = Rpf9SpeechCategory.GENERIC_INTRO
+        )
+
+        val script = ArrayDeque(
+            listOf(
+                Rpf9BroadcastStep(clip = song1, segmentType = RadioSegmentType.Song, startOffsetMs = 30_000L),
+                Rpf9BroadcastStep(standaloneSpeechWave = speechWave, segmentType = RadioSegmentType.DJChatter),
+                Rpf9BroadcastStep(clip = song2, segmentType = RadioSegmentType.Song, startOffsetMs = 0L),
+                Rpf9BroadcastStep(clip = song3, segmentType = RadioSegmentType.Song, startOffsetMs = 0L)
+            )
+        )
+        val timeline = Rpf9LiveTimeline()
+
+        // 1. Initial tune-in at t=10_000ms starts song1 at 30_000ms drop-in
+        val initial = timeline.resolveForTuneIn(nowElapsedMs = 10_000L, nowWallMs = 1_000_000L) { _, _ ->
+            script.removeFirstOrNull()
+        }
+        assertNotNull(initial)
+        assertEquals(song1, initial!!.clip)
+        assertEquals(30_000L, initial.startOffsetMs)
+
+        // 2. User tunes away and returns 25s later (t=35_000ms): MUST resume SAME song1 at 55_000ms
+        val midResume = timeline.resolveForTuneIn(nowElapsedMs = 35_000L, nowWallMs = 1_025_000L) { _, _ ->
+            fail("Must not draw a new clip while current song is still airing")
+            null
+        }
+        assertNotNull(midResume)
+        assertEquals(song1, midResume!!.clip)
+        assertEquals(55_000L, midResume.startOffsetMs)
+
+        // 3. User tunes away for 170s (t=205_000ms): song1 (180s total, 150s left from initial) +
+        //    8s speech wave finished, landing cleanly 37s into song2!
+        //    anchorElapsed = 10_000 - 30_000 = -20_000; elapsed = 205_000 - (-20_000) = 225_000
+        //    remaining after song1 (180_000) = 45_000; after 8_000 speechWave = 37_000 inside song2 (200_000)
+        val advanced = timeline.resolveForTuneIn(nowElapsedMs = 205_000L, nowWallMs = 1_195_000L) { _, _ ->
+            script.removeFirstOrNull()
+        }
+        assertNotNull(advanced)
+        assertEquals(song2, advanced!!.clip)
+        assertEquals(37_000L, advanced.startOffsetMs)
+
+        // 4. Returning 10s later (t=215_000ms) resumes song2 at 47_000ms
+        val resumedSong2 = timeline.resolveForTuneIn(nowElapsedMs = 215_000L, nowWallMs = 1_205_000L) { _, _ ->
+            fail("Should resume song2 without advancing")
+            null
+        }
+        assertNotNull(resumedSong2)
+        assertEquals(song2, resumedSong2!!.clip)
+        assertEquals(47_000L, resumedSong2.startOffsetMs)
+    }
+
+    @Test
+    fun virtualSeekableOggMatchesFullSynthesisAndServesArbitraryMidFileSeeks() {
+        // Build a synthetic 4-page 0x48 streamed ADAT (blockSize = 4096 B, 2 blocks/page: blk0 sentinel + blk1 Opus pkts)
+        val blockSize = 4096
+        val numPages = 4
+        val packetsPerPage = 30 // > PACKETS_PER_OGG_PAGE (25) so each ADAT page emits multiple Ogg pages
+        val opusPkt = ByteArray(48) { idx -> if (idx == 0) 0xF8.toByte() else ((idx * 37) and 0xFF).toByte() } // 20ms (960 frames)
+        val dataSize = blockSize * numPages
+
+        val tmp = File.createTempFile("rpf9_virtual_seek_", ".bin")
+        try {
+            FileOutputStream(tmp).use { fos ->
+                for (p in 0 until numPages) {
+                    val page = ByteArray(blockSize)
+                    val bb = ByteBuffer.wrap(page).order(ByteOrder.LITTLE_ENDIAN)
+                    bb.putInt(0, -1) // 0xFFFFFFFF streamed page sentinel
+                    bb.putInt(4, 1)  // stem0 occupies block 1
+                    var off = Rpf9AdatParser.PAGE_BLOCK_BYTES
+                    for (k in 0 until packetsPerPage) {
+                        page[off] = (opusPkt.size and 0xFF).toByte()
+                        page[off + 1] = ((opusPkt.size ushr 8) and 0xFF).toByte()
+                        System.arraycopy(opusPkt, 0, page, off + 2, opusPkt.size)
+                        off += 2 + opusPkt.size
+                    }
+                    fos.write(page)
+                }
+            }
+
+            val totalFrames = (numPages * packetsPerPage * 960).toLong()
+            val hdr = Rpf9AdatParser.AdatStreamHeader(
+                adatOffset = 0L,
+                dataAbsOffset = 0L,
+                dataSize = dataSize,
+                blockCount = numPages,
+                blockSize = blockSize,
+                stemCount = 1,
+                sampleRate = 48_000,
+                channels = 2,
+                codec = Rpf9AdatParser.CODEC_OPUS,
+                totalInterleavedSamples = totalFrames * 2L,
+                totalFrames = totalFrames,
+                seekInterleaved = LongArray(numPages) { it.toLong() * packetsPerPage * 960L * 2L }
+            )
+            val serial = 0x13579BDF
+
+            FileInputStream(tmp).use { fis ->
+                val ch = fis.channel
+                val fullOgg = Rpf9StreamingDataSource.synthesizeFullOggOpus(ch, hdr, serial)
+                val vIndex = Rpf9StreamingDataSource.buildVirtualOggIndex(ch, hdr, serial)
+
+                assertEquals(fullOgg.size.toLong(), vIndex.totalVirtualBytes)
+
+                // 1. Full sequential virtual read MUST be 100% byte-for-byte identical to synthesizeFullOggOpus
+                val virtualFull = Rpf9StreamingDataSource.readVirtualRange(ch, vIndex, 0L, fullOgg.size)
+                assertArrayEquals(fullOgg, virtualFull)
+
+                // 2. Arbitrary mid-file seek offsets (crossing header->page0, mid-page1->page2, and EOS tail)
+                val probeOffsets = longArrayOf(
+                    13L,
+                    vIndex.pageOggStartOffset[1],
+                    vIndex.pageOggStartOffset[2] + 37L,
+                    vIndex.totalVirtualBytes - 512L
+                )
+                for (pos in probeOffsets) {
+                    val len = minOf(600, (vIndex.totalVirtualBytes - pos).toInt())
+                    val slice = Rpf9StreamingDataSource.readVirtualRange(ch, vIndex, pos, len)
+                    assertArrayEquals(
+                        "Mismatch at virtual byte offset $pos",
+                        fullOgg.copyOfRange(pos.toInt(), pos.toInt() + len),
+                        slice
+                    )
+                }
+
+                // 3. Verify every indexed ADAT page starts on a valid 'OggS' capture with monotonic granule & valid CRC-32
+                var prevGranule = -1L
+                for (p in 0 until numPages) {
+                    val pageStart = vIndex.pageOggStartOffset[p]
+                    val pageLen = (vIndex.pageOggStartOffset[p + 1] - pageStart).toInt()
+                    val rendered = Rpf9StreamingDataSource.readVirtualRange(ch, vIndex, pageStart, pageLen)
+                    assertTrue(rendered.size >= 27)
+                    assertEquals('O'.code.toByte(), rendered[0])
+                    assertEquals('g'.code.toByte(), rendered[1])
+                    assertEquals('g'.code.toByte(), rendered[2])
+                    assertEquals('S'.code.toByte(), rendered[3])
+
+                    // Walk every Ogg page inside this ADAT page slice and verify CRC-32 + monotonic granules
+                    var cur = 0
+                    while (cur + 27 <= rendered.size) {
+                        assertEquals('O'.code.toByte(), rendered[cur])
+                        assertEquals('g'.code.toByte(), rendered[cur + 1])
+                        assertEquals('g'.code.toByte(), rendered[cur + 2])
+                        assertEquals('S'.code.toByte(), rendered[cur + 3])
+                        val bb = ByteBuffer.wrap(rendered).order(ByteOrder.LITTLE_ENDIAN)
+                        val hdrType = rendered[cur + 5].toInt() and 0xFF
+                        val granule = bb.getLong(cur + 6)
+                        val storedCrc = bb.getInt(cur + 22)
+                        val segs = rendered[cur + 26].toInt() and 0xFF
+                        var bodyLen = 0
+                        for (s in 0 until segs) bodyLen += rendered[cur + 27 + s].toInt() and 0xFF
+                        val totalOggPageLen = 27 + segs + bodyLen
+                        val copyForCrc = rendered.copyOfRange(cur, cur + totalOggPageLen)
+                        copyForCrc[22] = 0; copyForCrc[23] = 0; copyForCrc[24] = 0; copyForCrc[25] = 0
+                        assertEquals(storedCrc, Rpf9StreamingDataSource.computeOggCrc32(copyForCrc))
+                        assertTrue("Granule must be monotonic", granule >= prevGranule)
+                        prevGranule = granule
+                        if (p == numPages - 1 && cur + totalOggPageLen == rendered.size) {
+                            assertTrue("Final page must carry EOS flag", (hdrType and 0x04) != 0)
+                        }
+                        cur += totalOggPageLen
+                    }
+                    assertEquals(rendered.size, cur)
+                }
+            }
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    @Test
+    fun frozenSnapshotRecoveryPreventsCascadeWhilePreservingOrphanAndMirrorTracks() {
+        fun makeTrack(id: Int, durMs: Int = 180_000): Rpf9RelParser.ParsedTrack {
+            val h29 = 0x100000 + id
+            return Rpf9RelParser.ParsedTrack(
+                trackSettingsHash = 0x200000 + id,
+                soundHash = 0x300000 + id,
+                durationMs = durMs,
+                stemCount = 1,
+                stems = listOf(Rpf9RelParser.StreamStemRef(0, h29, h29, 2)),
+                asciiHint = "TRACK_$id",
+                artistHint = "ARTIST_$id"
+            )
+        }
+
+        fun makeAdat(id: Int, durMs: Int = 180_000, rpfIdx: Int = 2, tid: Int = 0): Rpf9AdatParser.AdatSummary {
+            val h29 = 0x100000 + id
+            val markers = if (tid > 0) listOf(Rpf9AdatParser.TrackIdMarker(tid, 0L, 0L)) else emptyList()
+            return Rpf9AdatParser.AdatSummary(
+                rpfIndex = rpfIdx,
+                rpfOffset = 0L,
+                adatOffset = id.toLong() * 0x10000L,
+                adatSize = 0x8000,
+                flags = Rpf9AdatParser.FLAG_IS_STREAMED,
+                isStreamed = true,
+                channels = 2,
+                sampleRate = 48_000,
+                codec = Rpf9AdatParser.CODEC_OPUS,
+                stemCount = 1,
+                totalFrames = (durMs.toLong() * 48L),
+                durationMs = durMs.toDouble(),
+                streamHashes29 = intArrayOf(h29),
+                dataChunkRelOffset = 0x1000,
+                dataChunkSize = 0x7000,
+                blockSize = 524_288,
+                blockCount = 1,
+                trackMarkers = markers,
+                djWindow = DjMarkerWindow(),
+                fileIndex = 0
+            )
+        }
+
+        // Station A (4 base tracks: 1..4), Station B (4 base tracks: 11..14), Station C (4 base tracks: 21..24)
+        val stATracks = (1..4).map { makeTrack(it) }
+        val stBTracks = (11..14).map { makeTrack(it) }
+        val stCTracks = (21..24).map { makeTrack(it) }
+        // Extra tracks: 31..32 genuine orphan unlockables for Station C; 33 genuine hidden TrackID track for Station C
+        val stCOrphanExtras = (31..32).map { makeTrack(it) }
+        val stCHiddenExtra = makeTrack(33)
+        // Club mix track (41) + hidden unmixed tracks (51..58) + ambient gang track (61)
+        val clubTrack = makeTrack(41)
+        val hiddenUnmixedTracks = (51..58).map { makeTrack(it) }
+        val ambientGangTrack = makeTrack(61)
+
+        // Multi-station ambient mix TrackList (3 from A + 1 from B + 2 from hiddenUnmixed) — MUST NOT leak into A!
+        val multiStationPlaylistTl = Rpf9RelParser.ParsedTrackList(
+            trackListHash = 0x61D65226,
+            categoryHash = Rpf9RelParser.CAT_MUSIC,
+            category = Rpf9RelParser.TrackCategory.MUSIC,
+            tracks = listOf(stATracks[0], stATracks[1], stATracks[2], stBTracks[0], hiddenUnmixedTracks[0], hiddenUnmixedTracks[1])
+        )
+        // Hidden unmixed TrackList (8 tracks, owned by hidden station) — MUST NOT cascade into A!
+        val hiddenUnmixedTl = Rpf9RelParser.ParsedTrackList(
+            trackListHash = 0x71000001,
+            categoryHash = Rpf9RelParser.CAT_MUSIC,
+            category = Rpf9RelParser.TrackCategory.MUSIC,
+            tracks = hiddenUnmixedTracks
+        )
+        // Hidden gang venue station mixing 3 Station B + 1 Station A + 1 untitled gang track — MUST NOT leak into B!
+        val gangVenueTl = Rpf9RelParser.ParsedTrackList(
+            trackListHash = 0x71000002,
+            categoryHash = Rpf9RelParser.CAT_MUSIC,
+            category = Rpf9RelParser.TrackCategory.MUSIC,
+            tracks = listOf(stBTracks[0], stBTracks[1], stBTracks[2], stATracks[0], ambientGangTrack)
+        )
+        // Genuine orphan unlockables TrackList for Station C (3 from C + 2 unlockables, NOT owned by any cid=16)
+        val genuineOrphanTl = Rpf9RelParser.ParsedTrackList(
+            trackListHash = 0x71000003,
+            categoryHash = Rpf9RelParser.CAT_MUSIC,
+            category = Rpf9RelParser.TrackCategory.MUSIC,
+            tracks = listOf(stCTracks[0], stCTracks[1], stCTracks[2], stCOrphanExtras[0], stCOrphanExtras[1])
+        )
+        // Hidden mirror station for Station C (all 4 C tracks + 1 TrackID-tagged hidden track + 1 club track)
+        val stCMirrorTl = Rpf9RelParser.ParsedTrackList(
+            trackListHash = 0x71000004,
+            categoryHash = Rpf9RelParser.CAT_MUSIC,
+            category = Rpf9RelParser.TrackCategory.MUSIC,
+            tracks = stCTracks + listOf(stCHiddenExtra, clubTrack)
+        )
+        val clubMixTl = Rpf9RelParser.ParsedTrackList(
+            trackListHash = Rpf9RelParser.CLUB_MIX_JOH_TRACKS_TL_HASH,
+            categoryHash = Rpf9RelParser.CAT_MUSIC,
+            category = Rpf9RelParser.TrackCategory.MUSIC,
+            tracks = listOf(clubTrack)
+        )
+
+        val stA = Rpf9RelParser.ParsedStation(0xA001, 0xA001, 1000, 0f, 0, listOf(
+            Rpf9RelParser.ParsedTrackList(0x1001, Rpf9RelParser.CAT_MUSIC, Rpf9RelParser.TrackCategory.MUSIC, stATracks)
+        ))
+        val stB = Rpf9RelParser.ParsedStation(0xB001, 0xB001, 2000, 0f, 0, listOf(
+            Rpf9RelParser.ParsedTrackList(0x1002, Rpf9RelParser.CAT_MUSIC, Rpf9RelParser.TrackCategory.MUSIC, stBTracks)
+        ))
+        val stC = Rpf9RelParser.ParsedStation(0xC001, 0xC001, 3000, 0f, 0, listOf(
+            Rpf9RelParser.ParsedTrackList(0x1003, Rpf9RelParser.CAT_MUSIC, Rpf9RelParser.TrackCategory.MUSIC, stCTracks)
+        ))
+        val hiddenUnmixedHost = Rpf9RelParser.ParsedStation(0xD001, 0xD001, 21000, 0f, 0x10, listOf(hiddenUnmixedTl))
+        val hiddenGangHost = Rpf9RelParser.ParsedStation(0xD002, 0xD002, 21000, 0f, 0x10, listOf(gangVenueTl))
+        val hiddenStCMirror = Rpf9RelParser.ParsedStation(0xD003, 0xD003, 21000, 0f, 0x10, listOf(stCMirrorTl))
+
+        val graph = Rpf9RelParser.ParsedMusicGraph(
+            broadcastStations = listOf(stA, stB, stC),
+            sharedAdverts = emptyList(),
+            sharedNews = emptyList(),
+            podcastShows = emptyList(),
+            standaloneMixTracks = emptyList(),
+            allSoundStreamsByHash = emptyMap(),
+            hiddenStations = listOf(hiddenUnmixedHost, hiddenGangHost, hiddenStCMirror),
+            allMusicTrackLists = listOf(
+                multiStationPlaylistTl,
+                hiddenUnmixedTl,
+                gangVenueTl,
+                genuineOrphanTl,
+                stCMirrorTl,
+                clubMixTl
+            ),
+            trackListsByHash = mapOf(clubMixTl.trackListHash to clubMixTl)
+        )
+
+        val adats = buildList {
+            for (id in 1..4) add(makeAdat(id, tid = 1000 + id))
+            for (id in 11..14) add(makeAdat(id, tid = 1100 + id))
+            for (id in 21..24) add(makeAdat(id, tid = 1200 + id))
+            for (id in 31..32) add(makeAdat(id, tid = 1520 + (id - 31)))
+            add(makeAdat(33, tid = 1578))
+            add(makeAdat(41, tid = 0))
+            for (id in 51..58) add(makeAdat(id, tid = 2200 + (id - 51)))
+            add(makeAdat(61, tid = 0))
+        }
+
+        val textBundle = Rpf9TextBundle(
+            displayNamesByHash = mapOf(
+                0xA001 to "Station Alpha",
+                0xB001 to "Station Beta",
+                0xC001 to "Station Gamma"
+            )
+        )
+
+        val idx = Rpf9ArchiveScanner.assembleSeriesIndex(
+            archiveId = "cascade_test",
+            audioRpfUri = null,
+            dataRpfUri = null,
+            sourceFiles = listOf("mem://test"),
+            sourceMode = Rpf9SourceMode.LOOSE_ADAT,
+            graph = graph,
+            textBundle = textBundle,
+            speechVoices = emptyMap(),
+            voiceWaveSets = emptyMap(),
+            streamedAdats = adats,
+            bankAdats = emptyList(),
+            packToRpfIdx = emptyMap(),
+            rpfIdxToPackName = emptyMap()
+        )
+
+        val resA = idx.getStationByHash(0xA001)!!
+        val resB = idx.getStationByHash(0xB001)!!
+        val resC = idx.getStationByHash(0xC001)!!
+
+        // Zero cascade into Station Alpha & Station Beta!
+        assertEquals(4, resA.trackLists.flatMap { it.clips }.distinctBy { it.locationKey }.size)
+        assertEquals(4, resB.trackLists.flatMap { it.clips }.distinctBy { it.locationKey }.size)
+        // Station Gamma recovers strictly 2 orphan + 1 TrackID-tagged hidden = 7 (zero club track leakage!)
+        val cClips = resC.trackLists.flatMap { it.clips }.distinctBy { it.locationKey }
+        assertEquals(7, cClips.size)
+        assertFalse("Club mix track must never leak into broadcast station", cClips.any { it.adatOffset == 41L * 0x10000L })
+        assertTrue(cClips.any { it.primaryTrackId == 1520 })
+        assertTrue(cClips.any { it.primaryTrackId == 1521 })
+        assertTrue(cClips.any { it.primaryTrackId == 1578 })
+    }
+
+    @Test
+    fun stationInfoGen4PrefixIsolationAndBlankDjHostSupport() {
+        StationInfoRepository.loadLinesForTest(
+            sequenceOf(
+                "station_key\tgenre\tdj_host\talt_schedule",
+                "flash_fm\t80s POP / NEW WAVE\tToni\t",
+                "gen4_rpf9:flash_fm\tPop\tRobyn\t",
+                "gen4_rpf9:symphony_fm\tClassical\t\t",
+                "gen4_rpf9:jazz_demo\tSmooth & Modern Jazz\tHost Day\tNIGHT=Host Night"
+            )
+        )
+
+        // Gen4 gets Gen4 host; legacy Gen1 keeps legacy host with zero collision
+        val gen4Flash = StationInfoRepository.lookupLoaded("Flash FM", era = SeriesEra.GEN4_RPF9)
+        assertNotNull(gen4Flash)
+        assertEquals("Pop", gen4Flash!!.genre)
+        assertEquals("Robyn", gen4Flash.djHost)
+
+        val legacyFlash = StationInfoRepository.lookupLoaded("Flash FM", era = null)
+        assertNotNull(legacyFlash)
+        assertEquals("Toni", legacyFlash!!.djHost)
+
+        // Uncredited Gen4 voice (blank dj_host) MUST still load its genre cleanly with empty djHost
+        val gen4Sym = StationInfoRepository.lookupLoaded("Symphony FM", era = SeriesEra.GEN4_RPF9)
+        assertNotNull(gen4Sym)
+        assertEquals("Classical", gen4Sym!!.genre)
+        assertEquals("", gen4Sym.djHost)
+
+        // Dual-DJ schedule switches cleanly at night
+        val dayJazz = StationInfoRepository.lookupLoaded(
+            rawName = "Jazz Demo",
+            era = SeriesEra.GEN4_RPF9,
+            timeBucket = com.sc.gtradio.media.TimeOfDayBucket.AFTERNOON
+        )
+        val nightJazz = StationInfoRepository.lookupLoaded(
+            rawName = "Jazz Demo",
+            era = SeriesEra.GEN4_RPF9,
+            timeBucket = com.sc.gtradio.media.TimeOfDayBucket.NIGHT
+        )
+        assertEquals("Host Day", dayJazz?.djHost)
+        assertEquals("Host Night", nightJazz?.djHost)
+
+        // Verify the real bundled station_info.tsv loads all 24 gen4_rpf9: rows without dropping blank-DJ stations
+        val tsvFile = listOf(
+            File("src/main/assets/metadata/station_info.tsv"),
+            File("common/src/main/assets/metadata/station_info.tsv")
+        ).firstOrNull { it.isFile }
+        assertNotNull("Bundled station_info.tsv must exist", tsvFile)
+        val lines = tsvFile!!.readLines()
+        val gen4RowCount = lines.count { it.startsWith("gen4_rpf9:") }
+        assertEquals(24, gen4RowCount)
+        StationInfoRepository.loadLinesForTest(lines.asSequence())
+        for (line in lines.filter { it.startsWith("gen4_rpf9:") }) {
+            val cols = line.split('\t')
+            val keyBody = cols[0].removePrefix("gen4_rpf9:").replace('_', ' ')
+            val resolved = StationInfoRepository.lookupLoaded(keyBody, era = SeriesEra.GEN4_RPF9)
+            assertNotNull("Missing gen4_rpf9 row for '$keyBody'", resolved)
+            assertEquals(cols[1].trim(), resolved!!.genre)
+        }
+    }
+
+    @Test
+    fun venueLabelRepositoryLookupAndDualChannelIconAliasBinding() {
+        // 1. Venue label resolution by pack name, cid=16 hex hash, and TrackID
+        Rpf9VenueLabelRepository.loadLinesForTest(
+            sequenceOf(
+                "pack_or_station_key\tdisplay_title\tgroup_category",
+                "sample_lobby\tSample Hotel Lobby\tvenue",
+                "0x1234abcd\tSample Hotel Lobby\tvenue",
+                "tid:4173\tSample Bar Jukebox\tvenue"
+            )
+        )
+        assertEquals("Sample Hotel Lobby", Rpf9VenueLabelRepository.resolveByPackName("core.radiostation.sample_lobby")?.displayTitle)
+        assertEquals("Sample Hotel Lobby", Rpf9VenueLabelRepository.resolveByStationHash(0x1234ABCD)?.displayTitle)
+        assertEquals("Sample Bar Jukebox", Rpf9VenueLabelRepository.resolveByTrackIds(listOf(4173))?.displayTitle)
+
+        // Verify the real bundled rpf9_venue_labels.tsv parses cleanly with all 27 ambient venue labels
+        val venueTsv = listOf(
+            File("src/main/assets/metadata/rpf9_venue_labels.tsv"),
+            File("common/src/main/assets/metadata/rpf9_venue_labels.tsv")
+        ).firstOrNull { it.isFile }
+        assertNotNull("Bundled rpf9_venue_labels.tsv must exist", venueTsv)
+        val venueLines = venueTsv!!.readLines()
+        val distinctTitles = venueLines.drop(1).mapNotNull { it.split('\t').getOrNull(1)?.trim()?.takeIf { t -> t.isNotEmpty() } }.toSet()
+        assertEquals(27, distinctTitles.size)
+
+        // 2. Dual icon alias binding: a single `<stem>_radio.png` OR `audio_mix_<stem>.png` binds BOTH station & mix
+        val tmpDir1 = File.createTempFile("rpf9_icon_alias1_", "").apply { delete(); mkdirs() }
+        val tmpDir2 = File.createTempFile("rpf9_icon_alias2_", "").apply { delete(); mkdirs() }
+        try {
+            val manifest = "radio_signal_club\tSignal Club Radio\naudio_mix_signal_club\tSignal Club\n"
+            val dummyPng = ByteArray(128) { 0x42 }
+
+            // Case A: user drops `signal_club_radio.png`
+            File(tmpDir1, "manifest.tsv").writeText(manifest)
+            val png1 = File(tmpDir1, "signal_club_radio.png").apply { writeBytes(dummyPng) }
+            val map1 = Rpf9TtpfIconLoader.loadCachedIconsFromDir(tmpDir1)
+            assertEquals(png1, Rpf9TtpfIconLoader.resolveFromLookupMap(map1, "Signal Club Radio"))
+            assertEquals(png1, Rpf9TtpfIconLoader.resolveFromLookupMap(map1, "Signal Club"))
+            assertEquals(png1, Rpf9TtpfIconLoader.resolveFromLookupMap(map1, "radio_signal_club"))
+            assertEquals(png1, Rpf9TtpfIconLoader.resolveFromLookupMap(map1, "audio_mix_signal_club"))
+
+            // Case B: user drops `audio_mix_signal_club.png`
+            File(tmpDir2, "manifest.tsv").writeText(manifest)
+            val png2 = File(tmpDir2, "audio_mix_signal_club.png").apply { writeBytes(dummyPng) }
+            val map2 = Rpf9TtpfIconLoader.loadCachedIconsFromDir(tmpDir2)
+            assertEquals(png2, Rpf9TtpfIconLoader.resolveFromLookupMap(map2, "Signal Club Radio"))
+            assertEquals(png2, Rpf9TtpfIconLoader.resolveFromLookupMap(map2, "Signal Club"))
+            assertEquals(png2, Rpf9TtpfIconLoader.resolveFromLookupMap(map2, "radio_signal_club"))
+            assertEquals(png2, Rpf9TtpfIconLoader.resolveFromLookupMap(map2, "audio_mix_signal_club"))
+        } finally {
+            tmpDir1.deleteRecursively()
+            tmpDir2.deleteRecursively()
+        }
     }
 }

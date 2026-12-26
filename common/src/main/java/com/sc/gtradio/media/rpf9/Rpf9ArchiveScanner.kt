@@ -576,7 +576,7 @@ object Rpf9StreamRegistry {
 object Rpf9ArchiveScanner {
 
     private const val CACHE_MAGIC = 0x58493952 // "R9IX" LE
-    const val CACHE_FORMAT_VERSION = 7
+    const val CACHE_FORMAT_VERSION = 8
 
     const val MIN_TALK_EPISODE_PART_MS = 60_000L
 
@@ -1530,6 +1530,7 @@ object Rpf9ArchiveScanner {
         source: Rpf9ArchiveSource
     ): Rpf9SeriesIndex? {
         val totalStart = SystemClock.uptimeMillis()
+        Rpf9VenueLabelRepository.ensureLoaded(context)
 
         val stepA: StepAResult
         val stepAMs: Long
@@ -1979,103 +1980,20 @@ object Rpf9ArchiveScanner {
             )
         }
 
-        // 3. Filename-agnostic recovery of skipped broadcast tracks (e.g. vcrr_unlockables TL 0xF00FF49C + vcrr_hidden)
-        fun mergeExtrasIntoStation(stIdx: Int, extras: List<Rpf9ClipEntry>) {
-            if (extras.isEmpty()) return
-            val ps = pendingStations[stIdx]
-            ps.trackLists.add(
-                Rpf9TrackListEntry(
-                    trackListHash = 0,
-                    category = Rpf9RelParser.TrackCategory.MUSIC,
-                    clips = extras
-                )
-            )
-            for (c in extras) {
-                markClaimed(c)
-                ps.musicLocKeys.add(c.locationKey)
-                clipLocToBroadcastIdx.putIfAbsent(c.locationKey, stIdx)
+        // Freeze base broadcast ownership & cid=16 TrackList ownership BEFORE any recovery so
+        // hidden-mix / club-mix / multi-station venue playlists can NEVER cascade into broadcast stations.
+        val baseClipLocToBroadcastIdx = HashMap<Rpf9FileOffsetKey, Int>(clipLocToBroadcastIdx)
+        val cid16OwnedTrackListHashes = HashSet<Int>(512).apply {
+            for (st in graph.broadcastStations) {
+                for (tl in st.trackLists) add(tl.trackListHash)
+            }
+            for (hs in graph.hiddenStations) {
+                for (tl in hs.trackLists) add(tl.trackListHash)
             }
         }
 
-        // 3a. Orphaned MUSIC TrackLists sharing >= 3 tracks (>= 50% of claimed) with one non-mix broadcast station
-        for (tl in graph.allMusicTrackLists) {
-            val resolved = tl.tracks.mapNotNull { resolveClip(it) }
-            if (resolved.size < 4) continue
-            val stationVotes = HashMap<Int, Int>()
-            var claimedCount = 0
-            val unclaimed = ArrayList<Rpf9ClipEntry>()
-            for (c in resolved) {
-                val owner = clipLocToBroadcastIdx[c.locationKey]
-                if (owner != null) {
-                    claimedCount++
-                    stationVotes[owner] = (stationVotes[owner] ?: 0) + 1
-                } else if (c.locationKey !in claimedNonAmbientKeys && c.durationMs in 20_000L..(20L * 60_000L)) {
-                    unclaimed.add(c)
-                }
-            }
-            if (unclaimed.isEmpty() || claimedCount < 3) continue
-            val top = stationVotes.maxByOrNull { it.value } ?: continue
-            if (top.value >= 3 && top.value * 2 >= claimedCount) {
-                // Only merge if unambiguous (second place has strictly fewer votes)
-                val secondVotes = stationVotes.entries.filter { it.key != top.key }.maxOfOrNull { it.value } ?: 0
-                if (top.value > secondVotes) {
-                    mergeExtrasIntoStation(top.key, unclaimed)
-                }
-            }
-        }
-
-        // 3b. Hidden cid=16 mirror stations sharing >= 4 music tracks (>= 75% of claimed) with one non-mix station
-        for (hs in graph.hiddenStations) {
-            val hsClips = LinkedHashMap<Rpf9FileOffsetKey, Rpf9ClipEntry>()
-            for (tl in hs.trackLists) {
-                if (tl.category != Rpf9RelParser.TrackCategory.MUSIC &&
-                    tl.category != Rpf9RelParser.TrackCategory.MUSIC_NIGHT
-                ) continue
-                for (tr in tl.tracks) {
-                    resolveClip(tr)?.let { hsClips.putIfAbsent(it.locationKey, it) }
-                }
-            }
-            if (hsClips.size < 5) continue
-            val stationVotes = HashMap<Int, Int>()
-            var claimedCount = 0
-            val unclaimed = ArrayList<Rpf9ClipEntry>()
-            for (c in hsClips.values) {
-                val owner = clipLocToBroadcastIdx[c.locationKey]
-                if (owner != null) {
-                    claimedCount++
-                    stationVotes[owner] = (stationVotes[owner] ?: 0) + 1
-                } else if (c.locationKey !in claimedNonAmbientKeys &&
-                    c.primaryTrackId > 1 &&
-                    c.durationMs in 20_000L..(20L * 60_000L)
-                ) {
-                    unclaimed.add(c)
-                }
-            }
-            if (unclaimed.isEmpty() || claimedCount < 4) continue
-            val top = stationVotes.maxByOrNull { it.value } ?: continue
-            if (top.value >= 4 && top.value * 4 >= claimedCount * 3) {
-                mergeExtrasIntoStation(top.key, unclaimed)
-            }
-        }
-
-        // 3c. Pack/folder-name fallback for companion *_unlockables & *_hidden packs (when names are present)
-        for ((stIdx, ps) in pendingStations.withIndex()) {
-            if (ps.isTalkStation || ps.isContinuousMix) continue
-            val primaryPack = ps.primaryPackName ?: continue
-            val extraClips = ArrayList<Rpf9ClipEntry>()
-            for (suffix in arrayOf("_unlockables", "_hidden")) {
-                val compRpfIdx = packToRpfIdx["$primaryPack$suffix"] ?: continue
-                val compAdats = adatsByRpfIdx[compRpfIdx] ?: continue
-                for (a in compAdats) {
-                    val loc = Rpf9FileOffsetKey(a.fileIndex, a.adatOffset)
-                    if (loc in claimedNonAmbientKeys || a.durationMs < 20_000.0) continue
-                    extraClips.add(resolveAdatSummaryWithRelHints(a))
-                }
-            }
-            mergeExtrasIntoStation(stIdx, extraClips)
-        }
-
-        // 4. Helper: find standalone unmixed *_hidden edition for any continuous mix purely by 0xBD TrackID overlap
+        // 3. Reserve standalone unmixed *_hidden editions, Podcasts, and Club / Venue Mixes FIRST
+        // so skipped-track recovery below never steals clips belonging to hidden mixes or club sets.
         val candidateUnmixedPools = ArrayList<List<Rpf9ClipEntry>>()
         for (tl in graph.allMusicTrackLists) {
             if (tl.tracks.size < 8) continue
@@ -2137,6 +2055,217 @@ object Rpf9ArchiveScanner {
             val mixClips = ps.trackLists.flatMap { it.clips }
             val hiddenPackHint = ps.primaryPackName?.let { "${it}_hidden" }
             ps.unmixedTracklistClips = findUnmixedEditionForMix(mixClips, hiddenPackHint)
+        }
+
+        // 3b. Resolve Podcasts (100% filename-independent via PODCAST_SHOW_TL_HASHES)
+        val podcasts = ArrayList<Rpf9PodcastShowEntry>(graph.podcastShows.size)
+        for (show in graph.podcastShows) {
+            val eps = show.episodes.mapNotNull { resolveClip(it) }
+            if (eps.isNotEmpty()) {
+                for (c in eps) {
+                    markClaimed(c)
+                    adatByLoc[c.locationKey]?.let { rpfIdxToPackName[it.rpfIndex] }?.let { consumedPackNames.add(it) }
+                }
+                val showTitle = textBundle.resolveDisplayName(Rpf9TextTableParser.joaat(show.channelId))
+                    ?: show.channelId
+                podcasts.add(Rpf9PodcastShowEntry(show.channelId, showTitle, eps))
+            }
+        }
+
+        // 3c. Resolve all 5 Club / Venue Mixes (100% filename-independent via music_common TrackLists + pack fallback)
+        data class MixSpec(
+            val channelId: String,
+            val tlHashes: IntArray,
+            val primaryPacks: List<String>,
+            val fallbackPacks: List<String> = emptyList(),
+            val hiddenUnmixedPack: String? = null
+        )
+        val mixSpecs = listOf(
+            MixSpec(
+                channelId = "audio_mix_haitian",
+                tlHashes = intArrayOf(Rpf9RelParser.CLUB_MIX_HAITIAN_TL_HASH),
+                primaryPacks = listOf("core.radiostation.haitian_mixtape"),
+                hiddenUnmixedPack = "core.radiostation.haitian_mixtape_hidden"
+            ),
+            MixSpec(
+                channelId = "audio_mix_the_vault",
+                tlHashes = intArrayOf(Rpf9RelParser.CLUB_MIX_THE_VAULT_TL_HASH),
+                primaryPacks = listOf("core.radiostation.the_vault"),
+                fallbackPacks = listOf("core.radiostation.dj_mixes_the_vault")
+            ),
+            MixSpec(
+                channelId = "audio_mix_joh_01",
+                tlHashes = intArrayOf(Rpf9RelParser.CLUB_MIX_JOH_BODEGA_TL_HASH, Rpf9RelParser.CLUB_MIX_JOH_TRACKS_TL_HASH),
+                primaryPacks = listOf("core.radiostation.club_joh_bodega", "core.radiostation.club_joh_tracks")
+            ),
+            MixSpec(
+                channelId = "audio_mix_vyb_01",
+                tlHashes = intArrayOf(Rpf9RelParser.CLUB_MIX_VYB_TL_HASH),
+                primaryPacks = listOf("core.radiostation.club_vyb_stevie_j")
+            ),
+            MixSpec(
+                channelId = "audio_mix_giorgios_apartment",
+                tlHashes = Rpf9RelParser.CLUB_MIX_GIORGIO_TL_HASHES,
+                primaryPacks = listOf("core.radiostation.dj_mixes_giorgios_apartment")
+            )
+        )
+        for (spec in mixSpecs) {
+            consumedPackNames.addAll(spec.primaryPacks)
+            consumedPackNames.addAll(spec.fallbackPacks)
+            spec.hiddenUnmixedPack?.let { consumedPackNames.add(it) }
+        }
+
+        val mixes = ArrayList<Rpf9MixEntry>(mixSpecs.size)
+        for (spec in mixSpecs) {
+            val seenLocs = HashSet<Rpf9FileOffsetKey>()
+            val clips = ArrayList<Rpf9ClipEntry>()
+
+            // Priority 1: Filename-independent resolution directly from music_common TrackLists
+            val prefRpfs = spec.primaryPacks.mapNotNull { packToRpfIdx[it] }.toSet().takeIf { it.isNotEmpty() }
+            for (tlh in spec.tlHashes) {
+                val tl = graph.trackListsByHash[tlh] ?: continue
+                for (tr in tl.tracks) {
+                    val c = resolveClip(tr, prefRpfs) ?: continue
+                    if (seenLocs.add(c.locationKey)) {
+                        clips.add(c)
+                        markClaimed(c)
+                    }
+                }
+            }
+
+            // Priority 2: Pack-name fallback if TrackList resolution yielded nothing
+            if (clips.isEmpty()) {
+                val primaryRpfs = spec.primaryPacks.mapNotNull { packToRpfIdx[it] }.toSet()
+                val targetRpfs = if (primaryRpfs.isNotEmpty()) {
+                    primaryRpfs
+                } else {
+                    spec.fallbackPacks.mapNotNull { packToRpfIdx[it] }.toSet()
+                }
+                for (rpfIdx in targetRpfs) {
+                    for (a in adatsByRpfIdx[rpfIdx].orEmpty()) {
+                        val loc = Rpf9FileOffsetKey(a.fileIndex, a.adatOffset)
+                        if (seenLocs.add(loc)) {
+                            val c = resolveAdatSummaryWithRelHints(a)
+                            clips.add(c)
+                            markClaimed(c)
+                        }
+                    }
+                }
+            }
+            if (clips.isEmpty()) continue
+            clips.sortWith(
+                compareByDescending<Rpf9ClipEntry> { it.durationMs >= 20L * 60_000L }
+                    .thenBy { it.fileIndex }
+                    .thenBy { it.adatOffset }
+            )
+
+            val unmixedClips = if (spec.hiddenUnmixedPack != null) {
+                findUnmixedEditionForMix(clips, spec.hiddenUnmixedPack)
+            } else {
+                emptyList()
+            }
+
+            val mixTitle = textBundle.resolveDisplayName(Rpf9TextTableParser.joaat(spec.channelId))
+                ?: formatMixFallbackTitle(spec.primaryPacks.first())
+            mixes.add(Rpf9MixEntry(spec.channelId, mixTitle, clips, unmixedClips))
+        }
+
+        // 4. Filename-agnostic recovery of skipped broadcast tracks (voting strictly against frozen base ownership)
+        fun mergeExtrasIntoStation(stIdx: Int, extras: List<Rpf9ClipEntry>) {
+            if (extras.isEmpty()) return
+            val ps = pendingStations[stIdx]
+            ps.trackLists.add(
+                Rpf9TrackListEntry(
+                    trackListHash = 0,
+                    category = Rpf9RelParser.TrackCategory.MUSIC,
+                    clips = extras
+                )
+            )
+            for (c in extras) {
+                markClaimed(c)
+                ps.musicLocKeys.add(c.locationKey)
+            }
+        }
+
+        // 4a. Genuine orphaned MUSIC TrackLists (NOT owned by any cid=16 station) whose claimed
+        // tracks belong 100% to a single base broadcast station (prevents multi-station cascade).
+        for (tl in graph.allMusicTrackLists) {
+            if (tl.trackListHash in cid16OwnedTrackListHashes) continue
+            val resolved = tl.tracks.mapNotNull { resolveClip(it) }
+            if (resolved.size < 4) continue
+            val stationVotes = HashMap<Int, Int>()
+            var claimedCount = 0
+            val unclaimed = ArrayList<Rpf9ClipEntry>()
+            val seenUnclaimed = HashSet<Rpf9FileOffsetKey>()
+            for (c in resolved) {
+                val owner = baseClipLocToBroadcastIdx[c.locationKey]
+                if (owner != null) {
+                    claimedCount++
+                    stationVotes[owner] = (stationVotes[owner] ?: 0) + 1
+                } else if (c.locationKey !in claimedNonAmbientKeys &&
+                    c.durationMs in 20_000L..(20L * 60_000L) &&
+                    seenUnclaimed.add(c.locationKey)
+                ) {
+                    unclaimed.add(c)
+                }
+            }
+            if (unclaimed.isEmpty() || claimedCount < 3 || stationVotes.size != 1) continue
+            val (ownerIdx, votes) = stationVotes.entries.first()
+            if (votes == claimedCount && votes >= 3) {
+                mergeExtrasIntoStation(ownerIdx, unclaimed)
+            }
+        }
+
+        // 4b. Hidden cid=16 mirror stations whose claimed tracks belong 100% to a single base broadcast
+        // station (recovers TrackID-tagged hidden broadcast cuts while excluding multi-station venue packs).
+        for (hs in graph.hiddenStations) {
+            val hsClips = LinkedHashMap<Rpf9FileOffsetKey, Rpf9ClipEntry>()
+            for (tl in hs.trackLists) {
+                if (tl.category != Rpf9RelParser.TrackCategory.MUSIC &&
+                    tl.category != Rpf9RelParser.TrackCategory.MUSIC_NIGHT
+                ) continue
+                for (tr in tl.tracks) {
+                    resolveClip(tr)?.let { hsClips.putIfAbsent(it.locationKey, it) }
+                }
+            }
+            if (hsClips.size < 5) continue
+            val stationVotes = HashMap<Int, Int>()
+            var claimedCount = 0
+            val unclaimed = ArrayList<Rpf9ClipEntry>()
+            for (c in hsClips.values) {
+                val owner = baseClipLocToBroadcastIdx[c.locationKey]
+                if (owner != null) {
+                    claimedCount++
+                    stationVotes[owner] = (stationVotes[owner] ?: 0) + 1
+                } else if (c.locationKey !in claimedNonAmbientKeys &&
+                    c.primaryTrackId > 1 &&
+                    c.durationMs in 20_000L..(20L * 60_000L)
+                ) {
+                    unclaimed.add(c)
+                }
+            }
+            if (unclaimed.isEmpty() || claimedCount < 4 || stationVotes.size != 1) continue
+            val (ownerIdx, votes) = stationVotes.entries.first()
+            if (votes == claimedCount && votes >= 4) {
+                mergeExtrasIntoStation(ownerIdx, unclaimed)
+            }
+        }
+
+        // 4c. Pack/folder-name fallback for companion *_unlockables & *_hidden packs (when names are present)
+        for ((stIdx, ps) in pendingStations.withIndex()) {
+            if (ps.isTalkStation || ps.isContinuousMix) continue
+            val primaryPack = ps.primaryPackName ?: continue
+            val extraClips = ArrayList<Rpf9ClipEntry>()
+            for (suffix in arrayOf("_unlockables", "_hidden")) {
+                val compRpfIdx = packToRpfIdx["$primaryPack$suffix"] ?: continue
+                val compAdats = adatsByRpfIdx[compRpfIdx] ?: continue
+                for (a in compAdats) {
+                    val loc = Rpf9FileOffsetKey(a.fileIndex, a.adatOffset)
+                    if (loc in claimedNonAmbientKeys || a.durationMs < 20_000.0) continue
+                    extraClips.add(resolveAdatSummaryWithRelHints(a))
+                }
+            }
+            mergeExtrasIntoStation(stIdx, extraClips)
         }
 
         // 5. Filename-agnostic binding of ALL 29 resident 0x76 DJ speech banks (20 base + 9 *_unlockables)
@@ -2255,120 +2384,7 @@ object Rpf9ArchiveScanner {
             )
         }
 
-        // 6. Resolve Podcasts (100% filename-independent via PODCAST_SHOW_TL_HASHES)
-        val podcasts = ArrayList<Rpf9PodcastShowEntry>(graph.podcastShows.size)
-        for (show in graph.podcastShows) {
-            val eps = show.episodes.mapNotNull { resolveClip(it) }
-            if (eps.isNotEmpty()) {
-                for (c in eps) {
-                    markClaimed(c)
-                    adatByLoc[c.locationKey]?.let { rpfIdxToPackName[it.rpfIndex] }?.let { consumedPackNames.add(it) }
-                }
-                val showTitle = textBundle.resolveDisplayName(Rpf9TextTableParser.joaat(show.channelId))
-                    ?: show.channelId
-                podcasts.add(Rpf9PodcastShowEntry(show.channelId, showTitle, eps))
-            }
-        }
-
-        // 7. Resolve all 5 Club / Venue Mixes (100% filename-independent via music_common TrackLists + pack fallback)
-        data class MixSpec(
-            val channelId: String,
-            val tlHashes: IntArray,
-            val primaryPacks: List<String>,
-            val fallbackPacks: List<String> = emptyList(),
-            val hiddenUnmixedPack: String? = null
-        )
-        val mixSpecs = listOf(
-            MixSpec(
-                channelId = "audio_mix_haitian",
-                tlHashes = intArrayOf(Rpf9RelParser.CLUB_MIX_HAITIAN_TL_HASH),
-                primaryPacks = listOf("core.radiostation.haitian_mixtape"),
-                hiddenUnmixedPack = "core.radiostation.haitian_mixtape_hidden"
-            ),
-            MixSpec(
-                channelId = "audio_mix_the_vault",
-                tlHashes = intArrayOf(Rpf9RelParser.CLUB_MIX_THE_VAULT_TL_HASH),
-                primaryPacks = listOf("core.radiostation.the_vault"),
-                fallbackPacks = listOf("core.radiostation.dj_mixes_the_vault")
-            ),
-            MixSpec(
-                channelId = "audio_mix_joh_01",
-                tlHashes = intArrayOf(Rpf9RelParser.CLUB_MIX_JOH_BODEGA_TL_HASH, Rpf9RelParser.CLUB_MIX_JOH_TRACKS_TL_HASH),
-                primaryPacks = listOf("core.radiostation.club_joh_bodega", "core.radiostation.club_joh_tracks")
-            ),
-            MixSpec(
-                channelId = "audio_mix_vyb_01",
-                tlHashes = intArrayOf(Rpf9RelParser.CLUB_MIX_VYB_TL_HASH),
-                primaryPacks = listOf("core.radiostation.club_vyb_stevie_j")
-            ),
-            MixSpec(
-                channelId = "audio_mix_giorgios_apartment",
-                tlHashes = Rpf9RelParser.CLUB_MIX_GIORGIO_TL_HASHES,
-                primaryPacks = listOf("core.radiostation.dj_mixes_giorgios_apartment")
-            )
-        )
-        for (spec in mixSpecs) {
-            consumedPackNames.addAll(spec.primaryPacks)
-            consumedPackNames.addAll(spec.fallbackPacks)
-            spec.hiddenUnmixedPack?.let { consumedPackNames.add(it) }
-        }
-
-        val mixes = ArrayList<Rpf9MixEntry>(mixSpecs.size)
-        for (spec in mixSpecs) {
-            val seenLocs = HashSet<Rpf9FileOffsetKey>()
-            val clips = ArrayList<Rpf9ClipEntry>()
-
-            // Priority 1: Filename-independent resolution directly from music_common TrackLists
-            val prefRpfs = spec.primaryPacks.mapNotNull { packToRpfIdx[it] }.toSet().takeIf { it.isNotEmpty() }
-            for (tlh in spec.tlHashes) {
-                val tl = graph.trackListsByHash[tlh] ?: continue
-                for (tr in tl.tracks) {
-                    val c = resolveClip(tr, prefRpfs) ?: continue
-                    if (seenLocs.add(c.locationKey)) {
-                        clips.add(c)
-                        markClaimed(c)
-                    }
-                }
-            }
-
-            // Priority 2: Pack-name fallback if TrackList resolution yielded nothing
-            if (clips.isEmpty()) {
-                val primaryRpfs = spec.primaryPacks.mapNotNull { packToRpfIdx[it] }.toSet()
-                val targetRpfs = if (primaryRpfs.isNotEmpty()) {
-                    primaryRpfs
-                } else {
-                    spec.fallbackPacks.mapNotNull { packToRpfIdx[it] }.toSet()
-                }
-                for (rpfIdx in targetRpfs) {
-                    for (a in adatsByRpfIdx[rpfIdx].orEmpty()) {
-                        val loc = Rpf9FileOffsetKey(a.fileIndex, a.adatOffset)
-                        if (seenLocs.add(loc)) {
-                            val c = resolveAdatSummaryWithRelHints(a)
-                            clips.add(c)
-                            markClaimed(c)
-                        }
-                    }
-                }
-            }
-            if (clips.isEmpty()) continue
-            clips.sortWith(
-                compareByDescending<Rpf9ClipEntry> { it.durationMs >= 20L * 60_000L }
-                    .thenBy { it.fileIndex }
-                    .thenBy { it.adatOffset }
-            )
-
-            val unmixedClips = if (spec.hiddenUnmixedPack != null) {
-                findUnmixedEditionForMix(clips, spec.hiddenUnmixedPack)
-            } else {
-                emptyList()
-            }
-
-            val mixTitle = textBundle.resolveDisplayName(Rpf9TextTableParser.joaat(spec.channelId))
-                ?: formatMixFallbackTitle(spec.primaryPacks.first())
-            mixes.add(Rpf9MixEntry(spec.channelId, mixTitle, clips, unmixedClips))
-        }
-
-        // 8. Auto-discover optional Ambient & Venue collections (supports both named packs/subfolders AND hex/flat files!)
+        // 6. Auto-discover optional Ambient & Venue collections (supports both named packs/subfolders AND hex/flat files!)
         val ambientCollections = ArrayList<Rpf9AmbientCollectionEntry>()
         val ambientGroupedByNamedPack = LinkedHashMap<String, ArrayList<Rpf9ClipEntry>>()
         val remainingUnnamedAdats = ArrayList<Rpf9AdatParser.AdatSummary>()
@@ -2376,7 +2392,7 @@ object Rpf9ArchiveScanner {
         for (a in streamedAdats) {
             val loc = Rpf9FileOffsetKey(a.fileIndex, a.adatOffset)
             if (loc in claimedNonAmbientKeys) continue
-            // Skip redundant multi-stem duplicates of already-claimed continuous mixes (e.g. 3-stem The Vault)
+            // Skip redundant multi-stem duplicates of already-claimed continuous mixes
             val approxSec = kotlin.math.round(a.durationMs / 1000.0).toLong()
             if (a.durationMs >= 20L * 60_000.0 &&
                 ((a.primaryStreamHash29 to approxSec) in claimedMixSignatures ||
@@ -2402,10 +2418,12 @@ object Rpf9ArchiveScanner {
         for ((packName, clips) in ambientGroupedByNamedPack) {
             if (clips.isEmpty()) continue
             clips.sortWith(compareBy<Rpf9ClipEntry>({ it.fileIndex }, { it.adatOffset }))
+            val resolvedVenue = Rpf9VenueLabelRepository.resolveByPackName(packName)
+                ?: Rpf9VenueLabelRepository.resolveByTrackIds(clips.flatMap { c -> c.trackMarkers.map { it.trackId } })
             ambientCollections.add(
                 Rpf9AmbientCollectionEntry(
                     collectionId = packName,
-                    displayName = formatAmbientPackTitle(packName),
+                    displayName = resolvedVenue?.displayTitle ?: formatAmbientPackTitle(packName),
                     clips = clips
                 )
             )
@@ -2417,7 +2435,8 @@ object Rpf9ArchiveScanner {
             val assignedRemaining = HashSet<Rpf9FileOffsetKey>()
             var unnamedCounter = 0
 
-            // First group by hidden cid=16 host stations in music_common
+            // Group by hidden cid=16 host stations, merging sibling hosts that map to the same venue label
+            val groupedByTitle = LinkedHashMap<String, Pair<String, ArrayList<Rpf9ClipEntry>>>()
             val sortedHidden = graph.hiddenStations.sortedBy { it.stationHash }
             for (hs in sortedHidden) {
                 val grp = ArrayList<Rpf9ClipEntry>()
@@ -2432,41 +2451,73 @@ object Rpf9ArchiveScanner {
                 }
                 if (grp.isNotEmpty()) {
                     for (c in grp) assignedRemaining.add(c.locationKey)
-                    unnamedCounter++
+                    val venueLabel = Rpf9VenueLabelRepository.resolveByStationHash(hs.stationHash)
                     val cid = String.format(Locale.ROOT, "ambient_host_%08x", hs.stationHash)
-                    val title = textBundle.resolveDisplayName(hs.displayNameHash)
-                        ?: String.format(Locale.ROOT, "Ambient Collection %02d", unnamedCounter)
-                    ambientCollections.add(Rpf9AmbientCollectionEntry(cid, title, grp))
+                    val title = venueLabel?.displayTitle
+                        ?: textBundle.resolveDisplayName(hs.displayNameHash)
+                        ?: run {
+                            unnamedCounter++
+                            String.format(Locale.ROOT, "Ambient Collection %02d", unnamedCounter)
+                        }
+                    val existing = groupedByTitle[title]
+                    if (existing != null) {
+                        existing.second.addAll(grp)
+                    } else {
+                        groupedByTitle[title] = cid to grp
+                    }
                 }
             }
+            for ((title, pair) in groupedByTitle) {
+                val (cid, clips) = pair
+                clips.sortWith(compareBy<Rpf9ClipEntry>({ it.fileIndex }, { it.adatOffset }))
+                ambientCollections.add(Rpf9AmbientCollectionEntry(cid, title, clips))
+            }
 
-            // Any leftover unclaimed clips (e.g. script/jukebox tracks with no cid=16 host): group by fileIndex if RPF, else single bucket
+            // Leftover unclaimed clips with no cid=16 host: first group any recognized by TrackID venue labels
             val leftovers = remainingUnnamedAdats.filter { Rpf9FileOffsetKey(it.fileIndex, it.adatOffset) !in assignedRemaining }
             if (leftovers.isNotEmpty()) {
-                val byRpf = leftovers.groupBy { it.rpfIndex }
-                if (sourceMode == Rpf9SourceMode.MODULAR_RPF9 && byRpf.size > 1) {
-                    for ((rIdx, list) in byRpf.entries.sortedBy { it.key }) {
-                        unnamedCounter++
-                        val clips = list.sortedBy { it.adatOffset }.map { resolveAdatSummaryWithRelHints(it) }
+                val labeledLeftovers = LinkedHashMap<String, ArrayList<Rpf9ClipEntry>>()
+                val unlabeledLeftovers = ArrayList<Rpf9AdatParser.AdatSummary>()
+                for (a in leftovers) {
+                    val vLabel = Rpf9VenueLabelRepository.resolveByTrackIds(a.trackMarkers.map { it.trackId })
+                    if (vLabel != null) {
+                        labeledLeftovers.getOrPut(vLabel.displayTitle) { ArrayList() }
+                            .add(resolveAdatSummaryWithRelHints(a))
+                    } else {
+                        unlabeledLeftovers.add(a)
+                    }
+                }
+                for ((title, clips) in labeledLeftovers) {
+                    clips.sortWith(compareBy<Rpf9ClipEntry>({ it.fileIndex }, { it.adatOffset }))
+                    val slug = NON_ALNUM_REGEX.replace(title.lowercase(Locale.ROOT), "_").trim('_')
+                    ambientCollections.add(Rpf9AmbientCollectionEntry("ambient_venue_$slug", title, clips))
+                }
+                if (unlabeledLeftovers.isNotEmpty()) {
+                    val byRpf = unlabeledLeftovers.groupBy { it.rpfIndex }
+                    if (sourceMode == Rpf9SourceMode.MODULAR_RPF9 && byRpf.size > 1) {
+                        for ((rIdx, list) in byRpf.entries.sortedBy { it.key }) {
+                            unnamedCounter++
+                            val clips = list.sortedBy { it.adatOffset }.map { resolveAdatSummaryWithRelHints(it) }
+                            ambientCollections.add(
+                                Rpf9AmbientCollectionEntry(
+                                    collectionId = "ambient_pack_$rIdx",
+                                    displayName = String.format(Locale.ROOT, "Ambient Pack %02d", unnamedCounter),
+                                    clips = clips
+                                )
+                            )
+                        }
+                    } else {
+                        val clips = unlabeledLeftovers
+                            .sortedWith(compareBy<Rpf9AdatParser.AdatSummary>({ it.fileIndex }, { it.adatOffset }))
+                            .map { resolveAdatSummaryWithRelHints(it) }
                         ambientCollections.add(
                             Rpf9AmbientCollectionEntry(
-                                collectionId = "ambient_pack_$rIdx",
-                                displayName = String.format(Locale.ROOT, "Ambient Pack %02d", unnamedCounter),
+                                collectionId = "ambient_misc",
+                                displayName = "Ambient & Venue Extras",
                                 clips = clips
                             )
                         )
                     }
-                } else {
-                    val clips = leftovers
-                        .sortedWith(compareBy<Rpf9AdatParser.AdatSummary>({ it.fileIndex }, { it.adatOffset }))
-                        .map { resolveAdatSummaryWithRelHints(it) }
-                    ambientCollections.add(
-                        Rpf9AmbientCollectionEntry(
-                            collectionId = "ambient_misc",
-                            displayName = "Ambient & Venue Extras",
-                            clips = clips
-                        )
-                    )
                 }
             }
         }
@@ -3120,7 +3171,7 @@ object Rpf9ArchiveScanner {
 
                 if (t0 > 0L) {
                     GTRadioLogger.log(
-                        "[RPF9] Binary index cache v6 HIT in ${SystemClock.uptimeMillis() - t0}ms (mode=$sourceMode): " +
+                        "[RPF9] Binary index cache v$CACHE_FORMAT_VERSION HIT in ${SystemClock.uptimeMillis() - t0}ms (mode=$sourceMode): " +
                             "${stations.size} stations, ${sourceFiles.size} file(s), ${adverts.size} adverts, " +
                             "${news.size} news, ${mixes.size} mixes, ${ambient.size} ambient"
                     )

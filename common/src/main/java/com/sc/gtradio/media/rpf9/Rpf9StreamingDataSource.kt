@@ -46,6 +46,13 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
     private var fullPos = 0
     private var fullRemaining = 0L
 
+    // Virtual zero-cache seekable state for > 24 MiB continuous mixes
+    private var virtualIndex: VirtualOggIndex? = null
+    private var virtualRemaining = 0L
+    private var virtualNextPageIdx = 0
+    private var lastRenderedVirtualPageIdx = -1
+    private var lastRenderedVirtualPageBytes: ByteArray = ByteArray(0)
+
     // Live page-by-page streaming state (leased from Rpf9StreamRegistry bounded 6-FD LRU)
     private var leasedChannel: Rpf9StreamRegistry.LeasedChannel? = null
     private var streamHeader: Rpf9AdatParser.AdatStreamHeader? = null
@@ -151,26 +158,46 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
         if (wantSeekable) {
             val cacheKey = "$archiveId:$fileIndex:${adatOffset.toString(16)}"
             var cached = synchronized(seekableOggCache) { seekableOggCache.get(cacheKey) }
-            if (cached == null) {
-                val lease = handle.acquireChannel(fileIndex)
-                    ?: throw IOException("Failed opening SAF channel (idx=$fileIndex) for RPF9 stream: $uri")
-                val synthesized = lease.use { leased ->
-                    val hdr = Rpf9AdatParser.readStreamHeader(leased.channel, adatOffset)
-                    if (hdr.dataSize <= MAX_SEEKABLE_DATA_BYTES) {
-                        synthesizeFullOggOpus(leased.channel, hdr, oggSerial)
-                    } else {
-                        null
-                    }
-                }
-                if (synthesized != null) {
-                    synchronized(seekableOggCache) {
-                        seekableOggCache.put(cacheKey, synthesized)
-                    }
-                    cached = synthesized
-                }
-            }
             if (cached != null) {
                 return serveInRamBytes(dataSpec, cached)
+            }
+            var vIndex = synchronized(virtualOggIndexCache) { virtualOggIndexCache.get(cacheKey) }
+            if (vIndex != null) {
+                val lease = handle.acquireChannel(fileIndex)
+                    ?: throw IOException("Failed opening SAF channel (idx=$fileIndex) for RPF9 virtual seek: $uri")
+                leasedChannel = lease
+                return serveVirtualSeekableMix(dataSpec, vIndex)
+            }
+
+            val lease = handle.acquireChannel(fileIndex)
+                ?: throw IOException("Failed opening SAF channel (idx=$fileIndex) for RPF9 stream: $uri")
+            val hdr = try {
+                Rpf9AdatParser.readStreamHeader(lease.channel, adatOffset)
+            } catch (t: Throwable) {
+                try { lease.close() } catch (_: Throwable) {}
+                throw if (t is IOException) t else IOException("Failed reading ADAT header", t)
+            }
+
+            if (hdr.dataSize <= MAX_SEEKABLE_DATA_BYTES) {
+                val synthesized = lease.use { leased ->
+                    synthesizeFullOggOpus(leased.channel, hdr, oggSerial)
+                }
+                synchronized(seekableOggCache) {
+                    seekableOggCache.put(cacheKey, synthesized)
+                }
+                return serveInRamBytes(dataSpec, synthesized)
+            } else {
+                vIndex = try {
+                    buildVirtualOggIndex(lease.channel, hdr, oggSerial)
+                } catch (t: Throwable) {
+                    try { lease.close() } catch (_: Throwable) {}
+                    throw if (t is IOException) t else IOException("Failed indexing large RPF9 mix", t)
+                }
+                synchronized(virtualOggIndexCache) {
+                    virtualOggIndexCache.put(cacheKey, vIndex)
+                }
+                leasedChannel = lease
+                return serveVirtualSeekableMix(dataSpec, vIndex)
             }
         }
 
@@ -266,6 +293,58 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
     }
 
     @Throws(IOException::class)
+    private fun serveVirtualSeekableMix(dataSpec: DataSpec, index: VirtualOggIndex): Long {
+        val totalLength = index.totalVirtualBytes
+        val startPos = dataSpec.position
+        if (startPos < 0L || startPos > totalLength) {
+            closeChannelQuietly()
+            throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
+        }
+        virtualIndex = index
+        virtualRemaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
+            minOf(dataSpec.length, totalLength - startPos).coerceAtLeast(0L)
+        } else {
+            totalLength - startPos
+        }
+
+        if (virtualRemaining == 0L) {
+            setOutputBuffer(ByteArray(0))
+            virtualNextPageIdx = index.totalPages
+        } else if (startPos < index.headerBytes.size.toLong()) {
+            outBuf = index.headerBytes
+            outPos = startPos.toInt()
+            outLen = index.headerBytes.size
+            virtualNextPageIdx = 0
+        } else {
+            val targetPageIdx = index.findAdatPageForByteOffset(startPos)
+            val pageBytes = loadVirtualOggPageBytes(index, targetPageIdx)
+            val relOffset = (startPos - index.pageOggStartOffset[targetPageIdx]).toInt()
+                .coerceIn(0, pageBytes.size)
+            outBuf = pageBytes
+            outPos = relOffset
+            outLen = pageBytes.size
+            virtualNextPageIdx = targetPageIdx + 1
+        }
+
+        opened = true
+        transferStarted(dataSpec)
+        return virtualRemaining
+    }
+
+    @Throws(IOException::class)
+    private fun loadVirtualOggPageBytes(index: VirtualOggIndex, pageIdx: Int): ByteArray {
+        if (lastRenderedVirtualPageIdx == pageIdx && lastRenderedVirtualPageBytes.isNotEmpty()) {
+            return lastRenderedVirtualPageBytes
+        }
+        val ch = leasedChannel?.channel
+            ?: throw IOException("Virtual seekable RPF9 channel closed unexpectedly")
+        val rendered = renderVirtualAdatPage(ch, index, pageIdx)
+        lastRenderedVirtualPageIdx = pageIdx
+        lastRenderedVirtualPageBytes = rendered
+        return rendered
+    }
+
+    @Throws(IOException::class)
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
 
@@ -277,6 +356,25 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
             System.arraycopy(full, fullPos, buffer, offset, toCopy)
             fullPos += toCopy
             fullRemaining -= toCopy
+            bytesTransferred(toCopy)
+            return toCopy
+        }
+
+        // Virtual zero-cache seekable path for > 24 MiB mixes
+        val vIdx = virtualIndex
+        if (vIdx != null) {
+            if (virtualRemaining <= 0L) return C.RESULT_END_OF_INPUT
+            while (outPos >= outLen) {
+                if (virtualNextPageIdx >= vIdx.totalPages) return C.RESULT_END_OF_INPUT
+                val pageBytes = loadVirtualOggPageBytes(vIdx, virtualNextPageIdx++)
+                setOutputBuffer(pageBytes)
+            }
+            val avail = outLen - outPos
+            val toCopy = minOf(minOf(length, avail).toLong(), virtualRemaining).toInt()
+            if (toCopy <= 0) return C.RESULT_END_OF_INPUT
+            System.arraycopy(outBuf, outPos, buffer, offset, toCopy)
+            outPos += toCopy
+            virtualRemaining -= toCopy
             bytesTransferred(toCopy)
             return toCopy
         }
@@ -398,6 +496,11 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
         oggGranule = 0L
         oggPageSeq = 0
         eosEmitted = false
+        virtualIndex = null
+        virtualRemaining = 0L
+        virtualNextPageIdx = 0
+        lastRenderedVirtualPageIdx = -1
+        lastRenderedVirtualPageBytes = ByteArray(0)
         outBuf = ByteArray(0)
         outPos = 0
         outLen = 0
@@ -441,6 +544,272 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
         // Bounded in-RAM LRU for instant Tracklist Ogg binary-search seeking (zero disk cache).
         private val seekableOggCache = object : LruCache<String, ByteArray>(28 * 1024 * 1024) {
             override fun sizeOf(key: String, value: ByteArray): Int = value.size
+        }
+
+        // Compact RAM index LRU for > 24 MiB continuous mixes (< 8 KiB per mix, zero disk cache).
+        private val virtualOggIndexCache = LruCache<String, VirtualOggIndex>(16)
+
+        /**
+         * Compact per-ADAT-page virtual Ogg Opus layout index for `> 24 MiB` continuous mixes.
+         * Allows O(log N) byte-offset lookup and on-demand single-page (`512 KiB`) synthesis that is
+         * byte-for-byte identical to [synthesizeFullOggOpus] with zero disk cache and `< 16 KiB` RAM.
+         */
+        internal class VirtualOggIndex(
+            val hdr: Rpf9AdatParser.AdatStreamHeader,
+            val serial: Int,
+            val totalPages: Int,
+            val headerBytes: ByteArray,
+            val pageOggStartOffset: LongArray, // size = totalPages + 1
+            val pageStartGranule: LongArray,   // size = totalPages
+            val pageStartOggSeq: IntArray      // size = totalPages
+        ) {
+            val totalVirtualBytes: Long get() = pageOggStartOffset[totalPages]
+
+            fun findAdatPageForByteOffset(bytePos: Long): Int {
+                var lo = 0
+                var hi = totalPages - 1
+                var best = 0
+                while (lo <= hi) {
+                    val mid = (lo + hi) ushr 1
+                    if (pageOggStartOffset[mid] <= bytePos) {
+                        best = mid
+                        lo = mid + 1
+                    } else {
+                        hi = mid - 1
+                    }
+                }
+                return best
+            }
+        }
+
+        /**
+         * Scans ADAT packet headers (one 512 KiB reusable buffer at a time, zero CRC/Ogg allocation)
+         * to build the exact deterministic [VirtualOggIndex] for any `0x48` streamed ADAT.
+         */
+        @Throws(IOException::class)
+        internal fun buildVirtualOggIndex(
+            channel: FileChannel,
+            hdr: Rpf9AdatParser.AdatStreamHeader,
+            serial: Int
+        ): VirtualOggIndex {
+            val totalPages = ((hdr.dataSize.toLong() + hdr.blockSize.toLong() - 1L) / hdr.blockSize.toLong()).toInt()
+                .coerceAtLeast(1)
+
+            val hdrOut = ByteArrayOutputStream(256)
+            var pageSeq = 0
+            writeOggPage(
+                out = hdrOut,
+                headerType = OGG_FLAG_BOS,
+                granulePos = 0L,
+                serial = serial,
+                pageSeq = pageSeq++,
+                packets = listOf(buildOpusHead(hdr.channels, hdr.sampleRate))
+            )
+            writeOggPage(
+                out = hdrOut,
+                headerType = 0,
+                granulePos = 0L,
+                serial = serial,
+                pageSeq = pageSeq++,
+                packets = listOf(buildOpusTags())
+            )
+            val headerBytes = hdrOut.toByteArray()
+
+            val pageOggStart = LongArray(totalPages + 1)
+            val pageGranuleStart = LongArray(totalPages)
+            val pageSeqStart = IntArray(totalPages)
+
+            var virtualByteCursor = headerBytes.size.toLong()
+            var granule = 0L
+
+            for (pageIdx in 0 until totalPages) {
+                pageOggStart[pageIdx] = virtualByteCursor
+                pageGranuleStart[pageIdx] = granule
+                pageSeqStart[pageIdx] = pageSeq
+
+                val isLastAdatPage = (pageIdx == totalPages - 1)
+                val relOff = pageIdx.toLong() * hdr.blockSize.toLong()
+                val pageLen = minOf(hdr.blockSize.toLong(), hdr.dataSize.toLong() - relOff).toInt()
+                val pageBytes = if (pageLen > 0) {
+                    Rpf9AdatParser.preadFully(channel, hdr.dataAbsOffset + relOff, pageLen)
+                } else {
+                    ByteArray(0)
+                }
+
+                var pendingCount = 0
+                var pendingSegs = 0
+                var pendingPayload = 0
+
+                fun accountFlush(isEos: Boolean) {
+                    if (pendingCount == 0) {
+                        if (isEos) {
+                            virtualByteCursor += 27L
+                            pageSeq++
+                        }
+                        return
+                    }
+                    virtualByteCursor += (27 + pendingSegs + pendingPayload).toLong()
+                    pageSeq++
+                    pendingCount = 0
+                    pendingSegs = 0
+                    pendingPayload = 0
+                }
+
+                if (pageBytes.isNotEmpty()) {
+                    extractStem0Packets(pageBytes) { pktBuf, pktOff, pktLen ->
+                        val segs = (pktLen / 255) + 1
+                        if (pendingCount >= PACKETS_PER_OGG_PAGE || pendingSegs + segs > 255) {
+                            accountFlush(isEos = false)
+                        }
+                        pendingCount++
+                        pendingSegs += segs
+                        pendingPayload += pktLen
+                        granule += Rpf9AdatParser.opusPacketFrames48k(pktBuf, pktOff, pktLen).toLong()
+                    }
+                }
+                if (isLastAdatPage) {
+                    accountFlush(isEos = true)
+                } else if (pendingCount > 0) {
+                    accountFlush(isEos = false)
+                }
+            }
+            pageOggStart[totalPages] = virtualByteCursor
+
+            return VirtualOggIndex(
+                hdr = hdr,
+                serial = serial,
+                totalPages = totalPages,
+                headerBytes = headerBytes,
+                pageOggStartOffset = pageOggStart,
+                pageStartGranule = pageGranuleStart,
+                pageStartOggSeq = pageSeqStart
+            )
+        }
+
+        /**
+         * Renders ONLY the single ADAT page [pageIdx] into RFC 7845 Ogg Opus pages matching the
+         * exact byte offsets, `granulePosition`s, `pageSeq`s, and CRC-32s indexed in [index].
+         */
+        @Throws(IOException::class)
+        internal fun renderVirtualAdatPage(
+            channel: FileChannel,
+            index: VirtualOggIndex,
+            pageIdx: Int
+        ): ByteArray {
+            val hdr = index.hdr
+            val isLastAdatPage = (pageIdx == index.totalPages - 1)
+            val expectedLen = (index.pageOggStartOffset[pageIdx + 1] - index.pageOggStartOffset[pageIdx])
+                .toInt()
+                .coerceAtLeast(64)
+            val out = ByteArrayOutputStream(expectedLen)
+
+            val relOff = pageIdx.toLong() * hdr.blockSize.toLong()
+            val pageLen = minOf(hdr.blockSize.toLong(), hdr.dataSize.toLong() - relOff).toInt()
+            val pageBytes = if (pageLen > 0) {
+                Rpf9AdatParser.preadFully(channel, hdr.dataAbsOffset + relOff, pageLen)
+            } else {
+                ByteArray(0)
+            }
+
+            var granule = index.pageStartGranule[pageIdx]
+            var lastWrittenGranule = granule
+            var pageSeq = index.pageStartOggSeq[pageIdx]
+            val pendingOffsets = IntArray(PACKETS_PER_OGG_PAGE)
+            val pendingLengths = IntArray(PACKETS_PER_OGG_PAGE)
+            var pendingCount = 0
+            var pendingSegs = 0
+
+            fun computeEosGranule(): Long {
+                val target = if (hdr.totalFrames > 0L) {
+                    minOf(granule, hdr.totalFrames + OPUS_PRE_SKIP.toLong())
+                } else {
+                    granule
+                }
+                return target.coerceAtLeast(lastWrittenGranule)
+            }
+
+            fun flushSlices(isEos: Boolean) {
+                if (pendingCount == 0) {
+                    if (isEos) {
+                        val fg = computeEosGranule()
+                        writeOggPage(out, OGG_FLAG_EOS, fg, index.serial, pageSeq++, emptyList())
+                        lastWrittenGranule = fg
+                    }
+                    return
+                }
+                val pg = if (isEos) computeEosGranule() else granule
+                writeOggPageFromSlices(
+                    out = out,
+                    headerType = if (isEos) OGG_FLAG_EOS else 0,
+                    granulePos = pg,
+                    serial = index.serial,
+                    pageSeq = pageSeq++,
+                    srcBuf = pageBytes,
+                    offsets = pendingOffsets,
+                    lengths = pendingLengths,
+                    count = pendingCount
+                )
+                lastWrittenGranule = pg
+                pendingCount = 0
+                pendingSegs = 0
+            }
+
+            if (pageBytes.isNotEmpty()) {
+                extractStem0Packets(pageBytes) { pktBuf, pktOff, pktLen ->
+                    val segs = (pktLen / 255) + 1
+                    if (pendingCount >= PACKETS_PER_OGG_PAGE || pendingSegs + segs > 255) {
+                        flushSlices(isEos = false)
+                    }
+                    pendingOffsets[pendingCount] = pktOff
+                    pendingLengths[pendingCount] = pktLen
+                    pendingCount++
+                    pendingSegs += segs
+                    granule += Rpf9AdatParser.opusPacketFrames48k(pktBuf, pktOff, pktLen).toLong()
+                }
+            }
+            if (isLastAdatPage) {
+                flushSlices(isEos = true)
+            } else if (pendingCount > 0) {
+                flushSlices(isEos = false)
+            }
+            return out.toByteArray()
+        }
+
+        /**
+         * Pure JVM-testable byte-range reader over a [VirtualOggIndex] + [FileChannel], mirroring
+         * [serveVirtualSeekableMix] + [read] without requiring Android `DataSpec`/`Uri` runtime state.
+         */
+        @Throws(IOException::class)
+        internal fun readVirtualRange(
+            channel: FileChannel,
+            index: VirtualOggIndex,
+            position: Long,
+            length: Int
+        ): ByteArray {
+            if (position < 0L || position > index.totalVirtualBytes || length <= 0) return ByteArray(0)
+            val toRead = minOf(length.toLong(), index.totalVirtualBytes - position).toInt()
+            val result = ByteArray(toRead)
+            var dst = 0
+            var curPos = position
+            while (dst < toRead) {
+                val srcBuf: ByteArray
+                val srcOff: Int
+                if (curPos < index.headerBytes.size.toLong()) {
+                    srcBuf = index.headerBytes
+                    srcOff = curPos.toInt()
+                } else {
+                    val pIdx = index.findAdatPageForByteOffset(curPos)
+                    srcBuf = renderVirtualAdatPage(channel, index, pIdx)
+                    srcOff = (curPos - index.pageOggStartOffset[pIdx]).toInt()
+                }
+                val avail = srcBuf.size - srcOff
+                if (avail <= 0) break
+                val copy = minOf(toRead - dst, avail)
+                System.arraycopy(srcBuf, srcOff, result, dst, copy)
+                dst += copy
+                curPos += copy.toLong()
+            }
+            return if (dst == toRead) result else result.copyOf(dst)
         }
 
         // Standard RFC 3533 Ogg CRC-32 lookup table (poly 0x04C11DB7, MSB-first)

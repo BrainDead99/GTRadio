@@ -899,8 +899,15 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
                 deck.skinClockStationInfo.visibility = View.VISIBLE
             }
             setMarqueeTextIfChanged(deck.skinClockGenre, stationInfo.genre)
-            val rolePrefix = if (lastTelemetry.isTalkStation) "HOST" else "DJ"
-            setMarqueeTextIfChanged(deck.skinClockDjHost, "$rolePrefix • ${stationInfo.djHost}")
+            if (stationInfo.djHost.isNotBlank()) {
+                if (deck.skinClockDjHost.visibility != View.VISIBLE) {
+                    deck.skinClockDjHost.visibility = View.VISIBLE
+                }
+                val rolePrefix = if (lastTelemetry.isTalkStation) "HOST" else "DJ"
+                setMarqueeTextIfChanged(deck.skinClockDjHost, "$rolePrefix • ${stationInfo.djHost}")
+            } else if (deck.skinClockDjHost.visibility != View.GONE) {
+                deck.skinClockDjHost.visibility = View.GONE
+            }
         } else {
             if (deck.skinClockStationInfo.visibility != View.GONE) {
                 deck.skinClockStationInfo.visibility = View.GONE
