@@ -230,19 +230,25 @@ class Rpf9RadioStation(
     override val metadata: MediaMetadata
         get() = currentMetadata
 
-    private fun resolveEffectiveLogoUri(): Uri? {
+    private fun resolveEffectiveLogoUri(allowIo: Boolean = true): Uri? {
+        val lookup: (String, String) -> Uri? = { series, station ->
+            if (allowIo) {
+                DynamicThemeManager.resolveStationIconUriForSeries(context, series, station)
+            } else {
+                DynamicThemeManager.resolveCachedStationIconUriForSeries(context, series, station)
+            }
+        }
         if (DynamicThemeManager.isDynamicThemeEnabled(context)) {
-            DynamicThemeManager.resolveStationIconUriForSeries(context, groupTitle, stationTitle)
-                ?.let { return it }
+            lookup(groupTitle, stationTitle)?.let { return it }
         }
         Rpf9TtpfIconLoader.getCachedIconUri(seriesIndex.archiveId, stationTitle)?.let { return it }
         mediaItem.mediaMetadata.artworkUri?.let { return it }
-        return DynamicThemeManager.resolveStationIconUriForSeries(context, groupTitle, stationTitle)
+        return lookup(groupTitle, stationTitle)
     }
 
     private fun getCachedStationLogoOnly(): Bitmap? {
         cachedStationLogo?.takeIf { !it.isRecycled }?.let { return it }
-        val uri = resolveEffectiveLogoUri() ?: return null
+        val uri = resolveEffectiveLogoUri(allowIo = false) ?: return null
         val bmp = DynamicThemeManager.getCachedBitmap(uri, 512)
         if (bmp != null) cachedStationLogo = bmp
         return bmp
@@ -251,7 +257,7 @@ class Rpf9RadioStation(
     private fun ensureStationLogoLoadedOnIo(): Bitmap? {
         getCachedStationLogoOnly()?.let { return it }
         Rpf9TtpfIconLoader.loadCachedIconsOnly(context, seriesIndex.archiveId)
-        val uri = resolveEffectiveLogoUri() ?: return null
+        val uri = resolveEffectiveLogoUri(allowIo = true) ?: return null
         val bmp = DynamicThemeManager.loadBitmap(context, uri, 512)
         if (bmp != null) cachedStationLogo = bmp
         return bmp
@@ -413,6 +419,12 @@ class Rpf9RadioStation(
             uri = Rpf9StreamRegistry.buildBankWaveUri(seriesIndex.archiveId, speechWave)
             audioChannels = speechWave.channels
             audioSampleRate = speechWave.sampleRate
+            val chLabel = if (speechWave.channels == 2) "stereo" else "mono"
+            GTRadioLogger.d(
+                "[RPF9-SPEECH] Playing STANDALONE on '$stationTitle': " +
+                    "cat=${speechWave.category}, dur=${speechWave.durationMs}ms, " +
+                    "$chLabel (${speechWave.channels}ch), waveIdx=${speechWave.waveIndex}, cue=${step.cueLabel}"
+            )
         } else if (clip != null) {
             uri = Rpf9StreamRegistry.buildStreamUri(
                 archiveId = seriesIndex.archiveId,
@@ -514,6 +526,13 @@ class Rpf9RadioStation(
                     delay(minOf(120L, (targetStart - posMs).coerceAtLeast(30L)))
                 }
                 if (isActive && playing && playGeneration.get() == expectedGen && !player.isTracklistMode) {
+                    step.introSpeechWave?.let { w ->
+                        val chLabel = if (w.channels == 2) "stereo" else "mono"
+                        GTRadioLogger.d(
+                            "[RPF9-SPEECH] Playing INTRO_OVERLAY on '$stationTitle': " +
+                                "cat=${w.category}, dur=${w.durationMs}ms, $chLabel (${w.channels}ch), waveIdx=${w.waveIndex}"
+                        )
+                    }
                     triggerDjOverlayUri(introUri, expectedGen)
                 }
             }
@@ -527,6 +546,13 @@ class Rpf9RadioStation(
                     delay(minOf(250L, (targetOutro - posMs).coerceAtLeast(50L)))
                 }
                 if (isActive && playing && playGeneration.get() == expectedGen && !player.isTracklistMode) {
+                    step.outroSpeechWave?.let { w ->
+                        val chLabel = if (w.channels == 2) "stereo" else "mono"
+                        GTRadioLogger.d(
+                            "[RPF9-SPEECH] Playing OUTRO_OVERLAY on '$stationTitle': " +
+                                "cat=${w.category}, dur=${w.durationMs}ms, $chLabel (${w.channels}ch), waveIdx=${w.waveIndex}"
+                        )
+                    }
                     triggerDjOverlayUri(outroUri, expectedGen)
                 }
             }

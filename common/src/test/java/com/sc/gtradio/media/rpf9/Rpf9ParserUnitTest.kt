@@ -4,6 +4,7 @@ import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import com.sc.gtradio.common.DynamicThemeManager
 import com.sc.gtradio.media.SeriesEra
+import com.sc.gtradio.media.artwork.AlbumArtDownloader
 import com.sc.gtradio.media.core.DjMarkerWindow
 import com.sc.gtradio.media.core.StationInfoRepository
 import com.sc.gtradio.media.core.TracklistContract
@@ -1220,9 +1221,11 @@ class Rpf9ParserUnitTest {
         val gameVoice1 = 0x77770001
         val gameVoice2 = 0x77770002
 
+        // Real cid=7 layout verified across 863/863 objects: +0x00=7, +0x01..+0x04=0xAAAAAAAA, +0x05=ASCII artist
         val artistBytes = ByteArray(0x4C).apply {
-            this[0] = 7; this[1] = 0xAA.toByte(); this[2] = 0xAA.toByte(); this[3] = 0xAA.toByte()
-            "SYNTHETIC_ARTIST".toByteArray(StandardCharsets.US_ASCII).copyInto(this, 0x04)
+            this[0] = 7
+            this[1] = 0xAA.toByte(); this[2] = 0xAA.toByte(); this[3] = 0xAA.toByte(); this[4] = 0xAA.toByte()
+            "SYNTHETIC_ARTIST".toByteArray(StandardCharsets.US_ASCII).copyInto(this, 0x05)
         }
         val metaBytes = ByteArray(0x78).apply {
             this[0] = 12
@@ -2144,5 +2147,339 @@ class Rpf9ParserUnitTest {
         assertEquals(0, pool.residentCount())
         assertEquals(0, pool.totalOpenCount())
         assertEquals(0, created.count { it.open })
+    }
+
+    // ── Stage 4D Regression Tests (data.rpf Step B, cid=7 +0x05, Art-Skip & Title Polish) ──
+
+    /**
+     * Builds a valid `0DRP` SIMD SwissTable binary (optionally splitting the UTF-8 string pool
+     * into a separate trailing byte array so `needsTrailingStringPool == true`).
+     */
+    private fun buildSynthetic0drpTable(
+        entries: List<Pair<Int, String>>,
+        minSelfContainedBytes: Int = 0,
+        splitTrailingStringPool: Boolean = false
+    ): Pair<ByteArray, ByteArray?> {
+        // Section 1: SwissSlots (0x101), Section 2: ValueNodes (16B each), Section 3: UTF-8 StringPool
+        val numGroups = ((entries.size + 15) / 16).coerceAtLeast(1)
+        val slotSize = numGroups * 0x110
+        val valNodeSize = entries.size * 16
+
+        val strOut = ByteArrayOutputStream()
+        val strRelOffsets = IntArray(entries.size)
+        for ((idx, pair) in entries.withIndex()) {
+            strRelOffsets[idx] = strOut.size()
+            strOut.write(pair.second.toByteArray(StandardCharsets.UTF_8))
+            strOut.write(0)
+        }
+        while (strOut.size() % 16 != 0) strOut.write(0)
+        val stringPoolBytes = strOut.toByteArray()
+
+        val hdrAndSecTblSize = 0x40 + 3 * 16 // 0x40 header + 3 section descriptors (0x70)
+        val slotBase = 0x80
+        val valBase = slotBase + slotSize
+        val rawStrBase = valBase + valNodeSize
+        val strBase = if (!splitTrailingStringPool && minSelfContainedBytes > rawStrBase + stringPoolBytes.size) {
+            minSelfContainedBytes - stringPoolBytes.size
+        } else {
+            rawStrBase
+        }
+
+        val indexBufSize = if (splitTrailingStringPool) rawStrBase else (strBase + stringPoolBytes.size)
+        val indexBytes = ByteArray(indexBufSize)
+        val bb = ByteBuffer.wrap(indexBytes).order(ByteOrder.LITTLE_ENDIAN)
+
+        // 0DRP header: +0x08 secEndOff, +0x10 "0DRP", +0x38 secTblOff
+        bb.putLong(0x08, 0x50000000L or hdrAndSecTblSize.toLong())
+        "0DRP".toByteArray(StandardCharsets.US_ASCII).copyInto(indexBytes, 0x10)
+        bb.putLong(0x38, 0x50000000L or 0x40L)
+
+        // Section 1: SwissSlots (type = 0x101)
+        bb.putInt(0x40, 0x00000101)
+        bb.putInt(0x44, slotSize)
+        bb.putLong(0x48, 0x50000000L or slotBase.toLong())
+
+        // Section 2: ValueNodes (type = 0x00000002)
+        bb.putInt(0x50, 0x00000002)
+        bb.putInt(0x54, valNodeSize)
+        bb.putLong(0x58, 0x50000000L or valBase.toLong())
+
+        // Section 3: StringPool (type = 0x00000003) — points at/past indexBytes.size when split!
+        bb.putInt(0x60, 0x00000003)
+        bb.putInt(0x64, stringPoolBytes.size)
+        bb.putLong(0x68, 0x50000000L or strBase.toLong())
+
+        // Initialize all control bytes to 0x80 (empty)
+        for (g in 0 until numGroups) {
+            val gOff = slotBase + g * 0x110
+            for (k in 0 until 16) indexBytes[gOff + k] = 0x80.toByte()
+        }
+
+        fun packPtr(secId: Int, byteOff: Int): Long =
+            (secId.toLong() and 0xFFFFFL) or (byteOff.toLong() shl 20)
+
+        for ((idx, pair) in entries.withIndex()) {
+            val g = idx / 16
+            val k = idx % 16
+            val gOff = slotBase + g * 0x110
+            indexBytes[gOff + k] = 0x01 // occupied slot (< 0x80)
+            val slotOff = gOff + 16 + k * 16
+            bb.putInt(slotOff, pair.first)
+            bb.putInt(slotOff + 4, 0)
+            bb.putLong(slotOff + 8, packPtr(2, idx * 16))
+
+            val valOff = valBase + idx * 16
+            bb.putLong(valOff, 0L)
+            bb.putLong(valOff + 8, packPtr(3, strRelOffsets[idx]))
+        }
+
+        return if (splitTrailingStringPool) {
+            indexBytes to stringPoolBytes
+        } else {
+            System.arraycopy(stringPoolBytes, 0, indexBytes, strBase, stringPoolBytes.size)
+            indexBytes to null
+        }
+    }
+
+    @Test
+    fun intactDataRpfCandidateRankingAndZlibTextExtraction() {
+        // 1. Verify DATA_RPF9 ranking NEVER picks tiny appdata0.rpf (8.8 KB) or common.rpf (6.6 MB) over data.rpf (481.5 MB)
+        val namedRootCandidates = listOf(
+            "appdata0.rpf" to 8_880L,
+            "common.rpf" to 6_642_192L,
+            "data.rpf" to 481_544_304L,
+            "world_assets.rpf" to 25_000_000_000L
+        )
+        assertEquals(2, Rpf9ArchiveScanner.selectBestDataRpfCandidate(namedRootCandidates))
+
+        // Verify filename-agnostic hex-renamed dump also ranks the ~481.5 MB data archive #1!
+        val hexRootCandidates = listOf(
+            "0x0001AAAA.rpf" to 8_880L,
+            "0x0002BBBB.rpf" to 6_642_192L,
+            "0x0003CCCC.rpf" to 481_544_304L,
+            "0x0004DDDD.rpf" to 25_000_000_000L
+        )
+        assertEquals(2, Rpf9ArchiveScanner.selectBestDataRpfCandidate(hexRootCandidates))
+
+        // 2. Build a synthetic intact 9FPR data.rpf containing zlib-compressed:
+        //    - RBF0 channel roster (2048B-aligned)
+        //    - english_main 0DRP (> 1 MB uncompressed, 2048B + 0x10 aligned)
+        //    - trackid_index 0DRP (< 1 MB) + 16B-aligned trailing trackid_strings zlib stream
+        fun zlibStream(raw: ByteArray): ByteArray {
+            val def = java.util.zip.Deflater()
+            def.setInput(raw)
+            def.finish()
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            while (!def.finished()) {
+                val n = def.deflate(buf)
+                if (n > 0) out.write(buf, 0, n)
+            }
+            def.end()
+            return out.toByteArray()
+        }
+
+        val rbf0Raw = (
+            "RBF0\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000" +
+                "radio_flash_fm\u0000radio_menu_feedback\u0000audio_mix_haitian\u0000audio_podcast_drunk_kings\u0000"
+            ).toByteArray(StandardCharsets.ISO_8859_1)
+
+        val (englishRaw, _) = buildSynthetic0drpTable(
+            entries = listOf(
+                Rpf9TextTableParser.joaat("radio_flash_fm") to "Flash FM",
+                Rpf9TextTableParser.joaat("audio_mix_haitian") to "The Sniper of La Perle",
+                Rpf9TextTableParser.joaat("audio_podcast_drunk_kings") to "Drunk Kings",
+                Rpf9TextTableParser.joaat("9001s") to "Fallback Main Song",
+                Rpf9TextTableParser.joaat("9001a") to "Fallback Main Artist"
+            ),
+            minSelfContainedBytes = 1_100_000,
+            splitTrailingStringPool = false
+        )
+
+        val (trackIdxRaw, trackStrRaw) = buildSynthetic0drpTable(
+            entries = listOf(
+                Rpf9TextTableParser.joaat("1302s") to "Symphony Movement",
+                Rpf9TextTableParser.joaat("1302a") to "Classical Ensemble",
+                Rpf9TextTableParser.joaat("7001s") to "Midnight Drive",
+                Rpf9TextTableParser.joaat("7001a") to "Synth Runner"
+            ),
+            splitTrailingStringPool = true
+        )
+        assertTrue(Rpf9TextTableParser.needsTrailingStringPool(trackIdxRaw))
+
+        val zRbf0 = zlibStream(rbf0Raw)
+        val zEng = zlibStream(englishRaw)
+        val zTrkIdx = zlibStream(trackIdxRaw)
+        val zTrkStr = zlibStream(trackStrRaw!!)
+
+        val archiveOut = ByteArrayOutputStream()
+        // Outer 9FPR header (sector 0: 0..2047)
+        val rpfHdr = ByteArray(2048).apply {
+            ByteBuffer.wrap(this).order(ByteOrder.LITTLE_ENDIAN).apply {
+                putInt(0, Rpf9AdatParser.MAGIC_RPF9)
+                putInt(4, 0x1000)
+                putInt(32, 0x10007)
+                putInt(36, 699)
+            }
+        }
+        archiveOut.write(rpfHdr)
+
+        fun padTo(align: Int) {
+            while (archiveOut.size() % align != 0) archiveOut.write(0)
+        }
+
+        // Write english_main at 2048B + 0x10 alignment (matching real data.rpf @ 0x19BE010)
+        padTo(2048)
+        archiveOut.write(ByteArray(0x10))
+        archiveOut.write(zEng)
+
+        // Write trackid_index at 2048B + 0x10 alignment + trackid_strings at next 16B alignment (matching 0x1C1C010 + 0x1C20800)
+        padTo(2048)
+        archiveOut.write(ByteArray(0x10))
+        archiveOut.write(zTrkIdx)
+        padTo(16)
+        archiveOut.write(zTrkStr)
+
+        // Write RBF0 at 2048B alignment (matching real data.rpf @ 0x11E93000)
+        padTo(2048)
+        archiveOut.write(zRbf0)
+        padTo(2048)
+
+        val tmpDataRpf = File.createTempFile("rpf9_synth_data_", ".rpf")
+        try {
+            tmpDataRpf.writeBytes(archiveOut.toByteArray())
+            RandomAccessFile(tmpDataRpf, "r").use { raf ->
+                val bundle = Rpf9ArchiveScanner.scanDataRpfChannelForText(raf.channel, raf.length())
+                assertEquals(
+                    listOf("audio_mix_haitian", "audio_podcast_drunk_kings", "radio_flash_fm"),
+                    bundle.channelRosterIds
+                )
+                assertEquals("Flash FM", bundle.resolveDisplayName(Rpf9TextTableParser.joaat("radio_flash_fm")))
+                assertEquals("Drunk Kings", bundle.resolveDisplayName(Rpf9TextTableParser.joaat("audio_podcast_drunk_kings")))
+                assertEquals("Symphony Movement", bundle.resolveTrackTitle(1302))
+                assertEquals("Classical Ensemble", bundle.resolveTrackArtist(1302))
+                assertEquals("Midnight Drive", bundle.resolveTrackTitle(7001))
+                assertEquals("Synth Runner", bundle.resolveTrackArtist(7001))
+                // Merged fallback from english_main
+                assertEquals("Fallback Main Song", bundle.resolveTrackTitle(9001))
+                assertEquals("Fallback Main Artist", bundle.resolveTrackArtist(9001))
+            }
+        } finally {
+            tmpDataRpf.delete()
+        }
+    }
+
+    @Test
+    fun cid7ExactFiveByteHeaderAndAsciiSanitizationPreventsLeadingGarbage() {
+        // Verify sanitizeRelAscii strips 0xAA (U+00AA), UTF-8 replacement (U+FFFD), and control bytes
+        assertEquals("ELTONJOHN", Rpf9RelParser.sanitizeRelAscii("\u00AAELTONJOHN"))
+        assertEquals("KODAKBLACK", Rpf9RelParser.sanitizeRelAscii("\uFFFDKODAKBLACK\u0000\u0007"))
+        assertEquals("PAWSA", Rpf9RelParser.sanitizeRelAscii("  \u00AA\uFFFDP\u0000AWSA  "))
+
+        // Verify exact binary cid=7 object header: [0x07, 0xAA, 0xAA, 0xAA, 0xAA, 'B','B','T','R','I','C','K','Z', 0x00...]
+        val rawCid7 = ByteArray(76).apply {
+            this[0] = 0x07
+            this[1] = 0xAA.toByte()
+            this[2] = 0xAA.toByte()
+            this[3] = 0xAA.toByte()
+            this[4] = 0xAA.toByte()
+            "BBTRICKZ".toByteArray(StandardCharsets.US_ASCII).copyInto(this, 5)
+        }
+        val relData = ByteArray(12 + rawCid7.size).apply {
+            System.arraycopy(rawCid7, 0, this, 12, rawCid7.size)
+        }
+        val cont = Rpf9RelParser.RelContainer(
+            version = Rpf9RelParser.REL_VERSION_MUSIC,
+            dataSize = 4 + rawCid7.size,
+            changelist = 0x045A88EA,
+            data = relData,
+            objOffsets = hashMapOf(0x1234 to ((12L shl 32) or rawCid7.size.toLong())),
+            extTargetHashes = IntArray(0),
+            extTargetFlags = IntArray(0),
+            patchOffsets = HashSet()
+        )
+        val parsed = Rpf9RelParser.sanitizeRelAscii(cont.readNullTerminatedAscii(12 + 0x05, 64))
+        assertEquals("BBTRICKZ", parsed)
+        assertFalse(parsed.contains('\uFFFD'))
+        assertFalse(parsed.contains('\u00AA'))
+    }
+
+    @Test
+    fun untitledCollectionTracksSkipAlbumArtAndPossessiveMixTitlePolished() {
+        // 1. Neutral possessive formatting for apartment/venue mix fallback label
+        assertEquals(
+            "Giorgio's Apartment",
+            Rpf9ArchiveScanner.formatMixFallbackTitle("core.radiostation.dj_mixes_giorgios_apartment")
+        )
+
+        val index = Rpf9SeriesIndex(
+            archiveId = "artskip",
+            audioRpfUri = null,
+            dataRpfUri = null,
+            stations = emptyList(),
+            sharedAdverts = emptyList(),
+            sharedNews = emptyList(),
+            podcasts = emptyList(),
+            mixes = emptyList(),
+            trackTitlesById = mapOf(8101 to "Real Jukebox Song", 8102 to "Unmixed Club Anthem"),
+            trackArtistsById = mapOf(8101 to "Jukebox Band", 8102 to "Resident Producer")
+        )
+
+        // 2. Ambient & Venue collection: 2 untitled loops + 1 titled jukebox song
+        val ambLoop1 = testClip(0x1000L, 90_000L, trackId = -1).copy(asciiHint = "", artistHint = "")
+        val ambLoop2 = testClip(0x2000L, 95_000L, trackId = -1).copy(asciiHint = "ELEVATOR_LOOP_02", artistHint = "")
+        val ambRealSong = testClip(0x3000L, 195_000L, trackId = 8101)
+
+        val ambStation = Rpf9CollectionTracklistStation.forAmbientCollection(
+            stationGroupId = "grp1",
+            virtualMediaId = "rpf9_ambient|grp1|ambient_demo",
+            seriesIndex = index,
+            collection = Rpf9AmbientCollectionEntry("ambient_demo", "Hotel Lobby", listOf(ambLoop1, ambLoop2, ambRealSong))
+        )
+        val ambTracks = ambStation.getCleanTracks()
+        assertEquals(3, ambTracks.size)
+        // Both untitled / artistless ambient loops MUST instant-skip online album art
+        assertTrue(ambTracks[0].skipAlbumArt)
+        assertTrue(AlbumArtDownloader.shouldSkip(ambTracks[0].artist, ambTracks[0].title))
+        assertTrue(ambTracks[1].skipAlbumArt)
+        assertTrue(AlbumArtDownloader.shouldSkip(ambTracks[1].artist, ambTracks[1].title))
+        // Titled jukebox song with real artist MUST still allow album art lookup
+        assertFalse(ambTracks[2].skipAlbumArt)
+        assertFalse(AlbumArtDownloader.shouldSkip(ambTracks[2].artist, ambTracks[2].title))
+
+        // 3. Club Mix collection: 2 untitled apartment stems + 1 untitled unmixed Track N + 1 titled unmixed song
+        val mixPart1 = testClip(0x4000L, 300_000L, trackId = -1).copy(asciiHint = "", artistHint = "")
+        val mixPart2 = testClip(0x5000L, 320_000L, trackId = -1).copy(asciiHint = "", artistHint = "")
+        val unmixedUntitled = testClip(0x6000L, 210_000L, trackId = -1).copy(asciiHint = "", artistHint = "")
+        val unmixedTitled = testClip(0x7000L, 225_000L, trackId = 8102)
+
+        val mixStation = Rpf9CollectionTracklistStation.forClubMix(
+            stationGroupId = "grp1",
+            virtualMediaId = "rpf9_mix|grp1|audio_mix_giorgios_apartment",
+            seriesIndex = index,
+            mix = Rpf9MixEntry(
+                channelId = "audio_mix_giorgios_apartment",
+                displayName = "Giorgio's Apartment",
+                clips = listOf(mixPart1, mixPart2),
+                unmixedClips = listOf(unmixedUntitled, unmixedTitled)
+            ),
+            iconUri = null
+        )
+        val mixTracks = mixStation.getCleanTracks()
+        assertEquals(4, mixTracks.size)
+
+        val part1 = mixTracks.first { it.title.contains("Part 1") }
+        val part2 = mixTracks.first { it.title.contains("Part 2") }
+        val untitledUnmixed = mixTracks.first { it.title == "Track 1" }
+        val titledUnmixed = mixTracks.first { it.title == "Unmixed Club Anthem" }
+
+        assertTrue(part1.skipAlbumArt && AlbumArtDownloader.shouldSkip(part1.artist, part1.title))
+        assertTrue(part2.skipAlbumArt && AlbumArtDownloader.shouldSkip(part2.artist, part2.title))
+        assertTrue(untitledUnmixed.skipAlbumArt && AlbumArtDownloader.shouldSkip(untitledUnmixed.artist, untitledUnmixed.title))
+        assertFalse(titledUnmixed.skipAlbumArt)
+        assertFalse(AlbumArtDownloader.shouldSkip(titledUnmixed.artist, titledUnmixed.title))
+
+        // Self-titled real studio songs must NEVER be false-positively skipped
+        assertFalse(AlbumArtDownloader.shouldSkip("Black Sabbath", "Black Sabbath"))
     }
 }

@@ -1,6 +1,7 @@
 package com.sc.gtradio.media.rpf9
 
 import android.content.Context
+import com.sc.gtradio.common.GTRadioLogger
 import com.sc.gtradio.media.BroadcastAtmosphereClock
 import com.sc.gtradio.media.SeriesEra
 import com.sc.gtradio.media.TimeOfDayBucket
@@ -351,7 +352,7 @@ class Rpf9RadioDirector(
 
         // 2. Drain any queued commercial/news/ident/DJ-lead-in break steps first
         if (pendingBreakSteps.isNotEmpty()) {
-            return pendingBreakSteps.removeFirst()
+            return pendingBreakSteps.removeFirst().also { logScheduledSpeech(it) }
         }
 
         // 3. Talk Radio stations: play ordered multi-part episode TrackLists separated from short bumpers
@@ -392,7 +393,7 @@ class Rpf9RadioDirector(
             queueBreakBlock(isTalk = false, nowMs = nowMs)
             if (pendingBreakSteps.isNotEmpty()) {
                 lastWasBreak = true
-                return pendingBreakSteps.removeFirst()
+                return pendingBreakSteps.removeFirst().also { logScheduledSpeech(it) }
             }
         }
 
@@ -402,13 +403,13 @@ class Rpf9RadioDirector(
             if (atmosStep != null) {
                 lastWasBreak = true
                 songsSinceAtmosphereSpeech = 0
-                return atmosStep
+                return atmosStep.also { logScheduledSpeech(it) }
             }
             if (rng.nextInt(100) < 30) {
                 val interstitial = drawInterstitialClip()
                 if (interstitial != null) {
                     lastWasBreak = true
-                    return interstitial
+                    return interstitial.also { logScheduledSpeech(it) }
                 }
             }
         }
@@ -467,7 +468,21 @@ class Rpf9RadioDirector(
             introSpeechWave = introSpeech,
             outroSpeechWave = outroSpeech,
             cueLabel = if (isNightWindow(nowMs) && nightMusicPicker.isNotEmpty()) "MUSIC_NIGHT" else "MUSIC"
-        )
+        ).also { logScheduledSpeech(it) }
+    }
+
+    private fun logScheduledSpeech(step: Rpf9BroadcastStep) {
+        fun logWave(role: String, w: Rpf9SpeechWaveEntry) {
+            val chLabel = if (w.channels == 2) "stereo" else "mono"
+            GTRadioLogger.d(
+                "[RPF9-SPEECH] Scheduled $role on '${station.displayName}': " +
+                    "cat=${w.category}, dur=${w.durationMs}ms, $chLabel (${w.channels}ch), " +
+                    "waveIdx=${w.waveIndex}, cue=${step.cueLabel}"
+            )
+        }
+        step.standaloneSpeechWave?.let { logWave("STANDALONE", it) }
+        step.introSpeechWave?.let { logWave("INTRO_OVERLAY", it) }
+        step.outroSpeechWave?.let { logWave("OUTRO_OVERLAY", it) }
     }
 
     private fun isNightWindow(nowMs: Long): Boolean {

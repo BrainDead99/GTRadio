@@ -107,6 +107,40 @@ class Rpf9CollectionTracklistStation private constructor(
     }
 
     companion object {
+        /**
+         * Returns true ONLY when [clip] carries genuine song + artist metadata (from `0xBD` TrackID
+         * localization or `cid=12` + `cid=7` hints) rather than an untitled club mix, `Part N` /
+         * `Track N` stem, or instrumental `Ambient & Venue` loop.
+         */
+        internal fun hasAuthenticCollectionSongMeta(
+            seriesIndex: Rpf9SeriesIndex,
+            clip: Rpf9ClipEntry,
+            collectionDisplayName: String
+        ): Boolean {
+            if (clip.durationMs >= 20L * 60_000L) return false
+            val tid = clip.primaryTrackId
+            val locTitle = if (tid > 1 && tid != Rpf9ClipEntry.SENTINEL_EMPTY_TRACKID) {
+                seriesIndex.trackTitlesById[tid]?.trim().orEmpty()
+            } else ""
+            val locArtist = if (tid > 1 && tid != Rpf9ClipEntry.SENTINEL_EMPTY_TRACKID) {
+                seriesIndex.trackArtistsById[tid]?.trim().orEmpty()
+            } else ""
+
+            val effectiveTitle = locTitle.ifBlank {
+                Rpf9MetadataRepository.formatAsciiHint(clip.asciiHint)
+            }
+            val effectiveArtist = locArtist.ifBlank {
+                Rpf9MetadataRepository.formatAsciiHint(clip.artistHint)
+            }
+            if (effectiveTitle.isBlank() || effectiveArtist.isBlank()) return false
+            if (effectiveTitle.equals(collectionDisplayName, ignoreCase = true) &&
+                effectiveArtist.equals(collectionDisplayName, ignoreCase = true)
+            ) {
+                return false
+            }
+            return true
+        }
+
         fun forClubMix(
             stationGroupId: String,
             virtualMediaId: String,
@@ -123,14 +157,28 @@ class Rpf9CollectionTracklistStation private constructor(
                 val id = clip.clipTrackId()
                 if (!seenIds.add(id.lowercase(Locale.ROOT))) continue
                 val isLongMix = clip.durationMs >= 20L * 60_000L
+                val hasAuthenticMeta = !isLongMix && hasAuthenticCollectionSongMeta(seriesIndex, clip, mix.displayName)
                 val resolved = Rpf9MetadataRepository.resolveClipMeta(seriesIndex, clip, mix.displayName)
+                val isUntitledPart: Boolean
                 val title = when {
-                    isLongMix && (mix.clips.size > 1 || mix.unmixedClips.isNotEmpty()) ->
+                    isLongMix && (mix.clips.size > 1 || mix.unmixedClips.isNotEmpty()) -> {
+                        isUntitledPart = true
                         "${mix.displayName} (Continuous Mix)"
-                    isLongMix -> mix.displayName
-                    resolved.title.isNotBlank() && resolved.title != mix.displayName -> resolved.title
-                    mix.clips.size == 1 && mix.unmixedClips.isEmpty() -> mix.displayName
+                    }
+                    isLongMix -> {
+                        isUntitledPart = true
+                        mix.displayName
+                    }
+                    resolved.title.isNotBlank() && resolved.title != mix.displayName -> {
+                        isUntitledPart = false
+                        resolved.title
+                    }
+                    mix.clips.size == 1 && mix.unmixedClips.isEmpty() -> {
+                        isUntitledPart = true
+                        mix.displayName
+                    }
                     else -> {
+                        isUntitledPart = true
                         partCounter++
                         "${mix.displayName} — Part $partCounter"
                     }
@@ -146,7 +194,8 @@ class Rpf9CollectionTracklistStation private constructor(
                         title = title,
                         artist = artist,
                         stationName = mix.displayName,
-                        maxYear = Rpf9MetadataRepository.ERA_MAX_YEAR
+                        maxYear = Rpf9MetadataRepository.ERA_MAX_YEAR,
+                        skipAlbumArt = isLongMix || isUntitledPart || !hasAuthenticMeta
                     ) to clip
                 )
             }
@@ -157,16 +206,18 @@ class Rpf9CollectionTracklistStation private constructor(
                 for ((idx, clip) in mix.unmixedClips.withIndex()) {
                     val id = clip.clipTrackId()
                     if (!seenIds.add(id.lowercase(Locale.ROOT))) continue
+                    val hasAuthenticMeta = hasAuthenticCollectionSongMeta(seriesIndex, clip, mix.displayName)
                     val resolved = Rpf9MetadataRepository.resolveClipMeta(seriesIndex, clip, mix.displayName)
-                    val title = resolved.title.takeIf { it.isNotBlank() && it != mix.displayName }
-                        ?: "Track ${idx + 1}"
+                    val realTitle = resolved.title.takeIf { it.isNotBlank() && it != mix.displayName }
+                    val title = realTitle ?: "Track ${idx + 1}"
                     unmixedPairs.add(
                         TracklistTrack(
                             id = id,
                             title = title,
                             artist = resolved.artist,
                             stationName = mix.displayName,
-                            maxYear = Rpf9MetadataRepository.ERA_MAX_YEAR
+                            maxYear = Rpf9MetadataRepository.ERA_MAX_YEAR,
+                            skipAlbumArt = (realTitle == null) || !hasAuthenticMeta
                         ) to clip
                     )
                 }
@@ -200,13 +251,16 @@ class Rpf9CollectionTracklistStation private constructor(
             for ((idx, clip) in collection.clips.withIndex()) {
                 val id = clip.clipTrackId()
                 if (!seenIds.add(id.lowercase(Locale.ROOT))) continue
+                val hasAuthenticMeta = hasAuthenticCollectionSongMeta(seriesIndex, clip, collection.displayName)
                 val resolved = Rpf9MetadataRepository.resolveClipMeta(seriesIndex, clip, collection.displayName)
+                val hasRealTitle = resolved.title.isNotBlank() && resolved.title != collection.displayName
                 val title = when {
-                    resolved.title.isNotBlank() && resolved.title != collection.displayName -> resolved.title
+                    hasRealTitle -> resolved.title
                     collection.clips.size == 1 -> collection.displayName
                     else -> "${collection.displayName} — Track ${idx + 1}"
                 }
-                val artist = if (resolved.artist.isNotBlank() && resolved.artist != collection.displayName) {
+                val hasRealArtist = resolved.artist.isNotBlank() && resolved.artist != collection.displayName
+                val artist = if (hasRealArtist) {
                     resolved.artist
                 } else {
                     "Ambient & Venue"
@@ -217,7 +271,8 @@ class Rpf9CollectionTracklistStation private constructor(
                         title = title,
                         artist = artist,
                         stationName = collection.displayName,
-                        maxYear = Rpf9MetadataRepository.ERA_MAX_YEAR
+                        maxYear = Rpf9MetadataRepository.ERA_MAX_YEAR,
+                        skipAlbumArt = !hasAuthenticMeta || !hasRealTitle || !hasRealArtist
                     ) to clip
                 )
             }

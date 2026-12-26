@@ -302,6 +302,31 @@ object Rpf9RelParser {
     )
 
     /**
+     * Strips leading/trailing or embedded non-printable bytes (including `0xAA` sentinel padding
+     * and UTF-8 replacement chars) from REL ASCII strings so corrupted characters never reach UI.
+     */
+    internal fun sanitizeRelAscii(raw: String): String {
+        if (raw.isEmpty()) return ""
+        val sb = StringBuilder(raw.length)
+        var lastWasSpace = true
+        for (i in raw.indices) {
+            val code = raw[i].code
+            if (code in 0x21..0x7E) {
+                sb.append(raw[i])
+                lastWasSpace = false
+            } else if (code == 0x20 && !lastWasSpace) {
+                sb.append(' ')
+                lastWasSpace = true
+            }
+        }
+        return if (sb.isNotEmpty() && sb[sb.length - 1] == ' ') {
+            sb.substring(0, sb.length - 1)
+        } else {
+            sb.toString()
+        }
+    }
+
+    /**
      * Parses `music_common` (v86) + `sounds_common` (v166) into the complete station,
      * TrackList, shared-pool, podcast, and mix metadata graph.
      */
@@ -400,7 +425,7 @@ object Rpf9RelParser {
                         val mOff = music.objectOffset(mBounds)
                         val mSize = music.objectSize(mBounds)
                         if (mSize >= 0x4C && music.readUByte(mOff) == MUSIC_CID_TRACK_METADATA) {
-                            asciiHint = music.readNullTerminatedAscii(mOff + 0x0C, 64)
+                            asciiHint = sanitizeRelAscii(music.readNullTerminatedAscii(mOff + 0x0C, 64))
                             for (artSlot in intArrayOf(0x64, 0x6C, 0x74)) {
                                 if (artSlot + 4 <= mSize) {
                                     val artHash = music.resolveExternalHash(mOff + artSlot) ?: continue
@@ -408,8 +433,11 @@ object Rpf9RelParser {
                                     if (aBounds >= 0L) {
                                         val aOff = music.objectOffset(aBounds)
                                         val aSize = music.objectSize(aBounds)
-                                        if (aSize >= 0x44 && music.readUByte(aOff) == MUSIC_CID_ARTIST) {
-                                            val name = music.readNullTerminatedAscii(aOff + 0x04, minOf(64, aSize - 4))
+                                        // cid=7 layout: +0x00 u8 cid(7), +0x01..+0x04 u32 sentinel(0xAAAAAAAA), +0x05 char[64] ASCII name
+                                        if (aSize > 5 && music.readUByte(aOff) == MUSIC_CID_ARTIST) {
+                                            val name = sanitizeRelAscii(
+                                                music.readNullTerminatedAscii(aOff + 0x05, minOf(64, aSize - 5))
+                                            )
                                             if (name.isNotBlank()) {
                                                 artistHint = name
                                                 break

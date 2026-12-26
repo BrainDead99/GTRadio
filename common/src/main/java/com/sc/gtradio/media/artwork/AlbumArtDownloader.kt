@@ -92,8 +92,17 @@ object AlbumArtDownloader {
         "talk show",
         "news",
         "(part ",
-        "episode "
+        "episode ",
+        "— part ",
+        "— track "
     )
+
+    private val SKIP_EXACT_ARTISTS = setOf(
+        "ambient & venue",
+        "club mix"
+    )
+
+    private val UNTITLED_NUMBERED_TRACK_REGEX = Regex("^(?:track|part)\\s+\\d+$")
 
     @Volatile
     private var lastItunesTime = 0L
@@ -119,12 +128,14 @@ object AlbumArtDownloader {
     private fun appendCacheKeyPart(sb: StringBuilder, text: String) {
         for (i in 0 until text.length) {
             val c = text[i]
-            val lower = if (c in 'A'..'Z') (c.code + 32).toChar() else if (c.code >= 128) c.lowercaseChar() else c
+            val lower = if (c in 'A'..'Z') (chToLowerAscii(c)) else if (c.code >= 128) c.lowercaseChar() else c
             if (lower == '_' || Character.isLetterOrDigit(lower)) {
                 sb.append(lower)
             }
         }
     }
+
+    private fun chToLowerAscii(c: Char): Char = (c.code + 32).toChar()
 
     private fun negativeCacheKey(artist: String, songTitle: String, preferredYear: Int, maxYear: Int): String {
         return "${normalizeText(artist)}|${normalizeText(songTitle)}|$preferredYear|$maxYear"
@@ -132,8 +143,10 @@ object AlbumArtDownloader {
 
     fun shouldSkip(artist: String, songTitle: String): Boolean {
         if (artist.isBlank() || songTitle.isBlank()) return true
-        val lowerTitle = songTitle.lowercase(Locale.ROOT)
-        val lowerArtist = artist.lowercase(Locale.ROOT)
+        val lowerTitle = songTitle.trim().lowercase(Locale.ROOT)
+        val lowerArtist = artist.trim().lowercase(Locale.ROOT)
+        if (lowerArtist in SKIP_EXACT_ARTISTS) return true
+        if (UNTITLED_NUMBERED_TRACK_REGEX.matches(lowerTitle)) return true
         for (phrase in SKIP_PHRASES) {
             if (lowerTitle.contains(phrase) || lowerArtist.contains(phrase)) return true
         }

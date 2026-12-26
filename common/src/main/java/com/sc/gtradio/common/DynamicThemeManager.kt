@@ -63,6 +63,7 @@ data class DynamicThemePack(
 
 object DynamicThemeManager {
     private val packCache = HashMap<String, DynamicThemePack>()
+    private val negativePackCache = HashSet<String>()
     private val iconCache = object : LruCache<String, Bitmap>(4 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
@@ -172,6 +173,7 @@ object DynamicThemeManager {
     fun invalidateCache() {
         synchronized(packCache) {
             packCache.clear()
+            negativePackCache.clear()
         }
         synchronized(iconCache) {
             iconCache.evictAll()
@@ -258,6 +260,17 @@ object DynamicThemeManager {
             .maxByOrNull { it.key.length }
             ?.value
     }
+
+    fun getCachedNoisePackForSeries(context: Context, seriesName: String?): DynamicThemePack? {
+        if (seriesName.isNullOrBlank() || !isDynamicThemeEnabled(context)) return null
+        val exact = getCachedThemeForSeries(seriesName)?.takeIf { it.hasThemeJson } ?: return null
+        if (!exact.sfxMode.equals("tuning_noise", ignoreCase = true) || exact.noiseSoundUris.isEmpty()) {
+            return null
+        }
+        return exact
+    }
+
+    fun isThemeScanWarm(): Boolean = scannedPacks != null
 
     fun findNoisePackForSeries(context: Context, seriesName: String?): DynamicThemePack? {
         if (seriesName.isNullOrBlank() || !isDynamicThemeEnabled(context)) return null
@@ -383,12 +396,15 @@ object DynamicThemeManager {
         if (seriesName.isBlank()) return null
         synchronized(packCache) {
             packCache[seriesName]?.let { return it }
+            if (seriesName in negativePackCache) return null
         }
         val packs = scannedPacks ?: return null
         val matched = findBestThemeMatch(packs, seriesName)
-        if (matched != null) {
-            synchronized(packCache) {
+        synchronized(packCache) {
+            if (matched != null) {
                 packCache[seriesName] = matched
+            } else {
+                negativePackCache.add(seriesName)
             }
         }
         return matched
@@ -438,6 +454,41 @@ object DynamicThemeManager {
         return null
     }
 
+    /**
+     * Zero-IO UI-thread-safe station icon lookup: consults only already-scanned [scannedPacks] and
+     * [packCache] in RAM (never triggering synchronous SAF directory scans on the Main thread).
+     */
+    fun resolveCachedStationIconUriForSeries(
+        @Suppress("UNUSED_PARAMETER") context: Context,
+        seriesName: String,
+        stationName: String
+    ): Uri? {
+        if (seriesName.isBlank() || stationName.isBlank()) return null
+        val pack = getCachedThemeForSeries(seriesName)
+        val direct = pack?.let {
+            resolveStationIconUri(it.stationIconUris, stationName)
+                ?: resolveStationIconUri(it.stationOffIconUris, stationName)
+        }
+        if (direct != null) return direct
+
+        val sourceFamily = resolveSiblingIconFamily(seriesName, pack?.matchAliases ?: emptyList())
+            ?: return null
+        val packs = scannedPacks ?: return null
+        val siblingCandidates = packs
+            .filter { candidate ->
+                candidate !== pack &&
+                    candidate.stationIconUris.isNotEmpty() &&
+                    resolveSiblingIconFamily(candidate.seriesName, candidate.matchAliases) == sourceFamily
+            }
+            .sortedByDescending { it.stationIconUris.size }
+        for (candidate in siblingCandidates) {
+            val found = resolveStationIconUri(candidate.stationIconUris, stationName)
+                ?: resolveStationIconUri(candidate.stationOffIconUris, stationName)
+            if (found != null) return found
+        }
+        return null
+    }
+
     fun resolveStationIconUriForSeries(context: Context, seriesName: String, stationName: String): Uri? {
         if (seriesName.isBlank() || stationName.isBlank()) return null
         val pack = findThemePackForIcons(context, seriesName)
@@ -482,13 +533,16 @@ object DynamicThemeManager {
 
         synchronized(packCache) {
             packCache[seriesName]?.let { return it }
+            if (scannedPacks != null && seriesName in negativePackCache) return null
         }
 
         val packs = scannedPacks ?: scanAllThemePacks(context, libraryRootDoc).also { scannedPacks = it }
         val matched = findBestThemeMatch(packs, seriesName)
-        if (matched != null) {
-            synchronized(packCache) {
+        synchronized(packCache) {
+            if (matched != null) {
                 packCache[seriesName] = matched
+            } else {
+                negativePackCache.add(seriesName)
             }
         }
         return matched
@@ -510,6 +564,7 @@ object DynamicThemeManager {
             scannedPacks = null
             synchronized(packCache) {
                 packCache.clear()
+                negativePackCache.clear()
             }
         } else if (scannedPacks != null && currentUriStr == lastScannedThemeUri) {
             return scannedPacks!!

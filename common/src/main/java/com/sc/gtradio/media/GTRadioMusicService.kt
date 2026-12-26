@@ -1001,10 +1001,12 @@ open class GTRadioMusicService : MediaLibraryService() {
             val trackId = payload.substringAfter("::")
 
             val group = getStationGroupContainingMedia(stationId)
-            if (group != null && group.isRpf9Group && group.rpf9SeriesIndex == null && !stationCache.containsKey(stationId)) {
+            if (group != null && group.isRpf9Group && !stationCache.containsKey(stationId)) {
                 val reqGen = tracklistRequestGen.incrementAndGet()
                 serviceScope.launch(Dispatchers.IO) {
-                    group.prewarmGen3Archives(applicationContext)
+                    if (group.rpf9SeriesIndex == null) {
+                        group.prewarmGen3Archives(applicationContext)
+                    }
                     val loadedStation = getRadioStation(group, stationId)
                     if (loadedStation != null) {
                         withContext(Dispatchers.Main.immediate) {
@@ -1073,7 +1075,7 @@ open class GTRadioMusicService : MediaLibraryService() {
 
             val group = getStationGroupContainingMedia(stationId) ?: return
             if (!isTalkSupportedGroup(group)) return
-            if ((group.isRpf9Group && group.rpf9SeriesIndex == null && !stationCache.containsKey(stationId)) ||
+            if ((group.isRpf9Group && !stationCache.containsKey(stationId)) ||
                 !TalkShowRepository.isLoaded()
             ) {
                 val reqGen = tracklistRequestGen.incrementAndGet()
@@ -1563,7 +1565,11 @@ open class GTRadioMusicService : MediaLibraryService() {
         playerReadyForCurrentSwitch = false
 
         val departingStation = activeStation
-        val noisePack = DynamicThemeManager.findNoisePackForSeries(applicationContext, group.groupName)
+        val noisePack = if (DynamicThemeManager.isThemeScanWarm()) {
+            DynamicThemeManager.getCachedNoisePackForSeries(applicationContext, group.groupName)
+        } else {
+            DynamicThemeManager.findNoisePackForSeries(applicationContext, group.groupName)
+        }
         val hasJson = noisePack?.hasThemeJson ?: false
         val soundCount = noisePack?.noiseSoundUris?.size ?: 0
         val isTuningNoiseMode = noisePack?.sfxMode.equals("tuning_noise", ignoreCase = true)
@@ -1774,7 +1780,12 @@ open class GTRadioMusicService : MediaLibraryService() {
         radioPlayer.setTransitionLoading(true)
         lastPublishedTracklistMetaKey = null
 
-        val cachedArt = AlbumArtDownloader.getMemoryCachedAlbumArt(track.artist, track.title)
+        val skipArtLookup = track.skipAlbumArt || AlbumArtDownloader.shouldSkip(track.artist, track.title)
+        val cachedArt = if (skipArtLookup) {
+            null
+        } else {
+            AlbumArtDownloader.getMemoryCachedAlbumArt(track.artist, track.title)
+        }
         publishTracklistMetadata(track, index, cachedArt, 0L)
 
         radioPlayer.stopInternal()
@@ -1790,7 +1801,9 @@ open class GTRadioMusicService : MediaLibraryService() {
 
         val expectedIndex = index
         val expectedTrackId = track.id
-        if (cachedArt == null) {
+        if (skipArtLookup) {
+            GTRadioLogger.log("[ART] Instant skip (internal/untitled): ${track.artist} - ${track.title}")
+        } else if (cachedArt == null) {
             serviceScope.launch(Dispatchers.IO) {
                 val diskArt = AlbumArtDownloader.getCachedAlbumArt(applicationContext, track.artist, track.title)
                 AlbumArtDownloader.getCachedAlbumName(applicationContext, track.artist, track.title)
@@ -2866,6 +2879,9 @@ open class GTRadioMusicService : MediaLibraryService() {
                 putInt(TracklistContract.EXTRA_TRACK_INDEX, idx)
                 putInt(TracklistContract.EXTRA_TRACK_COUNT, tracks.size)
                 putInt(TracklistContract.EXTRA_STATION_TRACK_COUNT, tracks.size)
+                if (track.skipAlbumArt) {
+                    putBoolean(TracklistContract.EXTRA_SKIP_ALBUM_ART, true)
+                }
             }
             val meta = MediaMetadata.Builder()
                 .setTitle(track.title)
@@ -2892,14 +2908,21 @@ open class GTRadioMusicService : MediaLibraryService() {
         mediaId: String,
         onReady: (RadioStation) -> Unit
     ) {
-        if (!group.isRpf9Group || group.rpf9SeriesIndex != null || stationCache.containsKey(mediaId)) {
+        if ((!group.isRpf9Group || stationCache.containsKey(mediaId)) &&
+            DynamicThemeManager.isThemeScanWarm()
+        ) {
             val st = getRadioStation(group, mediaId) ?: return
             onReady(st)
             return
         }
         val expectedToken = ++stationSwitchToken
         serviceScope.launch(Dispatchers.IO) {
-            group.prewarmGen3Archives(applicationContext)
+            if (!DynamicThemeManager.isThemeScanWarm()) {
+                DynamicThemeManager.findNoisePackForSeries(applicationContext, group.groupName)
+            }
+            if (group.isRpf9Group && group.rpf9SeriesIndex == null) {
+                group.prewarmGen3Archives(applicationContext)
+            }
             val st = getRadioStation(group, mediaId) ?: return@launch
             withContext(Dispatchers.Main.immediate) {
                 if (stationSwitchToken == expectedToken) {

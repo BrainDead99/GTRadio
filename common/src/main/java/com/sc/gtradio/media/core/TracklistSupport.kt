@@ -8,7 +8,8 @@ data class TracklistTrack(
     val title: String,
     val artist: String,
     val stationName: String,
-    val maxYear: Int
+    val maxYear: Int,
+    val skipAlbumArt: Boolean = false
 )
 
 interface TracklistCapableStation : RadioStation {
@@ -109,6 +110,7 @@ object TracklistContract {
     const val EXTRA_TRACK_INDEX = "gtradio_track_index"
     const val EXTRA_DURATION_MS = "duration_ms"
     const val EXTRA_STATION_GROUP_ID = "gtradio_station_group_id"
+    const val EXTRA_SKIP_ALBUM_ART = "gtradio_skip_album_art"
 
     /**
      * Resolves `(isTalkEpisode, isPodcastEpisode)` cleanly across `Podcast -> Talk Radio -> Music`

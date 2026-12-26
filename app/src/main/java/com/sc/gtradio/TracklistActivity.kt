@@ -1197,8 +1197,9 @@ class TracklistActivity : AppCompatActivity() {
 
                     val iconKey = item.mediaId
                     holder.binding.rowShowIcon.tag = iconKey
-                    val themeIconUri = if (DynamicThemeManager.isDynamicThemeEnabled(this@TracklistActivity)) {
-                        DynamicThemeManager.resolveStationIconUriForSeries(
+                    val dynamicEnabled = DynamicThemeManager.isDynamicThemeEnabled(this@TracklistActivity)
+                    val themeIconUri = if (dynamicEnabled) {
+                        DynamicThemeManager.resolveCachedStationIconUriForSeries(
                             this@TracklistActivity,
                             seriesTitle,
                             stationLabel
@@ -1206,14 +1207,14 @@ class TracklistActivity : AppCompatActivity() {
                     } else {
                         null
                     }
-                    val iconUri = themeIconUri
+                    val cachedIconUri = themeIconUri
                         ?: meta.artworkUri
-                        ?: DynamicThemeManager.resolveStationIconUriForSeries(
+                        ?: DynamicThemeManager.resolveCachedStationIconUriForSeries(
                             this@TracklistActivity,
                             seriesTitle,
                             stationLabel
                         )
-                    val memBmp = DynamicThemeManager.getCachedBitmap(iconUri, 256)
+                    val memBmp = DynamicThemeManager.getCachedBitmap(cachedIconUri, 256)
                     if (memBmp != null) {
                         ImageViewCompat.setImageTintList(holder.binding.rowShowIcon, null)
                         holder.binding.rowShowIcon.setImageBitmap(memBmp)
@@ -1226,9 +1227,23 @@ class TracklistActivity : AppCompatActivity() {
                         tokens?.let {
                             ImageViewCompat.setImageTintList(holder.binding.rowShowIcon, ColorStateList.valueOf(it.iconTint))
                         }
-                        if (iconUri != null) {
+                        if (cachedIconUri != null || !DynamicThemeManager.isThemeScanWarm()) {
                             lifecycleScope.launch(Dispatchers.IO) {
-                                val diskBmp = DynamicThemeManager.loadBitmap(this@TracklistActivity, iconUri, 256)
+                                val resolvedUri = cachedIconUri ?: run {
+                                    val ioTheme = if (dynamicEnabled) {
+                                        DynamicThemeManager.resolveStationIconUriForSeries(
+                                            this@TracklistActivity,
+                                            seriesTitle,
+                                            stationLabel
+                                        )
+                                    } else null
+                                    ioTheme ?: DynamicThemeManager.resolveStationIconUriForSeries(
+                                        this@TracklistActivity,
+                                        seriesTitle,
+                                        stationLabel
+                                    )
+                                } ?: return@launch
+                                val diskBmp = DynamicThemeManager.loadBitmap(this@TracklistActivity, resolvedUri, 256)
                                 if (diskBmp != null) {
                                     withContext(Dispatchers.Main.immediate) {
                                         if (holder.binding.rowShowIcon.tag == iconKey) {
@@ -1350,8 +1365,9 @@ class TracklistActivity : AppCompatActivity() {
                             val seriesName = currentGroupName ?: ""
                             val iconKey = item.mediaId
                             holder.binding.rowIcon.tag = iconKey
-                            val themeIconUri = if (DynamicThemeManager.isDynamicThemeEnabled(this@TracklistActivity)) {
-                                DynamicThemeManager.resolveStationIconUriForSeries(
+                            val dynamicEnabled = DynamicThemeManager.isDynamicThemeEnabled(this@TracklistActivity)
+                            val themeIconUri = if (dynamicEnabled) {
+                                DynamicThemeManager.resolveCachedStationIconUriForSeries(
                                     this@TracklistActivity,
                                     seriesName,
                                     stName
@@ -1359,22 +1375,36 @@ class TracklistActivity : AppCompatActivity() {
                             } else {
                                 null
                             }
-                            val iconUri = themeIconUri
+                            val cachedIconUri = themeIconUri
                                 ?: meta.artworkUri
-                                ?: DynamicThemeManager.resolveStationIconUriForSeries(
+                                ?: DynamicThemeManager.resolveCachedStationIconUriForSeries(
                                     this@TracklistActivity,
                                     seriesName,
                                     stName
                                 )
-                            val memBmp = DynamicThemeManager.getCachedBitmap(iconUri, 256)
+                            val memBmp = DynamicThemeManager.getCachedBitmap(cachedIconUri, 256)
                             if (memBmp != null) {
                                 ImageViewCompat.setImageTintList(holder.binding.rowIcon, null)
                                 holder.binding.rowIcon.setImageBitmap(memBmp)
                             } else {
                                 holder.binding.rowIcon.setImageResource(R.drawable.outline_radio_24)
-                                if (iconUri != null) {
+                                if (cachedIconUri != null || !DynamicThemeManager.isThemeScanWarm()) {
                                     lifecycleScope.launch(Dispatchers.IO) {
-                                        val diskBmp = DynamicThemeManager.loadBitmap(this@TracklistActivity, iconUri, 256)
+                                        val resolvedUri = cachedIconUri ?: run {
+                                            val ioTheme = if (dynamicEnabled) {
+                                                DynamicThemeManager.resolveStationIconUriForSeries(
+                                                    this@TracklistActivity,
+                                                    seriesName,
+                                                    stName
+                                                )
+                                            } else null
+                                            ioTheme ?: DynamicThemeManager.resolveStationIconUriForSeries(
+                                                this@TracklistActivity,
+                                                seriesName,
+                                                stName
+                                            )
+                                        } ?: return@launch
+                                        val diskBmp = DynamicThemeManager.loadBitmap(this@TracklistActivity, resolvedUri, 256)
                                         if (diskBmp != null) {
                                             withContext(Dispatchers.Main.immediate) {
                                                 if (holder.binding.rowIcon.tag == iconKey) {
@@ -1408,20 +1438,24 @@ class TracklistActivity : AppCompatActivity() {
                                 ?: meta.subtitle?.toString() ?: ""
                             val title = meta.extras?.getString(TracklistContract.EXTRA_TRACK_TITLE)
                                 ?: meta.title?.toString() ?: ""
+                            val skipArt = meta.extras?.getBoolean(TracklistContract.EXTRA_SKIP_ALBUM_ART, false) == true ||
+                                AlbumArtDownloader.shouldSkip(artist, title)
                             val key = "$artist - $title"
                             holder.binding.rowIcon.tag = key
 
-                            val memArt = AlbumArtDownloader.getMemoryCachedAlbumArt(artist, title)
+                            val memArt = if (skipArt) null else AlbumArtDownloader.getMemoryCachedAlbumArt(artist, title)
                             if (memArt != null) {
                                 holder.binding.rowIcon.setImageBitmap(memArt)
                             } else {
                                 holder.binding.rowIcon.setImageResource(R.drawable.music_note_24px)
-                                lifecycleScope.launch(Dispatchers.IO) {
-                                    val diskArt = AlbumArtDownloader.getCachedAlbumArt(this@TracklistActivity, artist, title)
-                                    if (diskArt != null) {
-                                        withContext(Dispatchers.Main.immediate) {
-                                            if (holder.binding.rowIcon.tag == key) {
-                                                holder.binding.rowIcon.setImageBitmap(diskArt)
+                                if (!skipArt) {
+                                    lifecycleScope.launch(Dispatchers.IO) {
+                                        val diskArt = AlbumArtDownloader.getCachedAlbumArt(this@TracklistActivity, artist, title)
+                                        if (diskArt != null) {
+                                            withContext(Dispatchers.Main.immediate) {
+                                                if (holder.binding.rowIcon.tag == key) {
+                                                    holder.binding.rowIcon.setImageBitmap(diskArt)
+                                                }
                                             }
                                         }
                                     }

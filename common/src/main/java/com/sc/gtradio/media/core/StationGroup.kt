@@ -1244,15 +1244,35 @@ init {
 
         var outerIntactFile: SimpleFileInfo? = null
         var configRpfFile: SimpleFileInfo? = null
-        var dataRpfFile: SimpleFileInfo? = null
+        val dataRpfCandidates = ArrayList<Pair<SimpleFileInfo, Long>>()
+        val seenDataUris = HashSet<Uri>()
         val audioEntries = ArrayList<Rpf9PackFile>()
         val seenAudioUris = HashSet<Uri>()
+
+        fun addDataRpfCandidate(file: SimpleFileInfo, sizeBytes: Long) {
+            if (seenDataUris.add(file.uri)) {
+                dataRpfCandidates.add(file to sizeBytes)
+            }
+        }
+
+        fun resolveRankedDataRpfs(): Pair<SimpleFileInfo?, List<Uri>> {
+            if (dataRpfCandidates.isEmpty()) return null to emptyList()
+            val order = Rpf9ArchiveScanner.orderDataRpfCandidates(
+                dataRpfCandidates.map { it.first.name to it.second }
+            )
+            val primary = order.firstOrNull()?.let { dataRpfCandidates[it].first }
+            val extras = order.drop(1)
+                .filter { dataRpfCandidates[it].second >= 1_048_576L }
+                .map { dataRpfCandidates[it].first.uri }
+            return primary to extras
+        }
 
         // Pass 1: Probe root `.rpf` files purely by binary content
         val rootRpfs = files.filter { !it.isDirectory && fileExtensionLower(it.name) == "rpf" }
             .sortedBy { it.name.lowercase(Locale.ROOT) }
         for (f in rootRpfs) {
-            when (Rpf9ArchiveScanner.probeUriRole(context, f.uri)) {
+            val (role, fSize) = Rpf9ArchiveScanner.probeUriRoleWithSize(context, f.uri)
+            when (role) {
                 Rpf9ArchiveScanner.Rpf9FileRole.LEGACY_RPF -> return null
                 Rpf9ArchiveScanner.Rpf9FileRole.OUTER_INTACT_RPF9 -> {
                     if (outerIntactFile == null) outerIntactFile = f
@@ -1261,7 +1281,7 @@ init {
                     if (configRpfFile == null) configRpfFile = f
                 }
                 Rpf9ArchiveScanner.Rpf9FileRole.DATA_RPF9 -> {
-                    if (dataRpfFile == null) dataRpfFile = f
+                    addDataRpfCandidate(f, fSize)
                 }
                 Rpf9ArchiveScanner.Rpf9FileRole.AUDIO_PACK_RPF9 -> {
                     if (seenAudioUris.add(f.uri)) {
@@ -1274,21 +1294,23 @@ init {
 
         // Mode 1 fast path: single intact outer `9FPR` archive (any filename)
         if (outerIntactFile != null) {
+            val (primaryDataFile, extraDataUris) = resolveRankedDataRpfs()
             claimedAuxUris.add(outerIntactFile.uri)
-            dataRpfFile?.let { claimedAuxUris.add(it.uri) }
+            for ((df, _) in dataRpfCandidates) claimedAuxUris.add(df.uri)
             val textBundle = detectOptionalRpf9TextBundle(files, getDirChildren, claimedAuxUris)
             GTRadioLogger.log(
                 "detectRpf9Archives: Detected gen4 Mode 1 (intact) in '${folderDoc.name}' " +
-                    "(dataRpf=${dataRpfFile != null}, textBundle=${textBundle != null})"
+                    "(dataRpf=${primaryDataFile?.name ?: "none"}, extraData=${extraDataUris.size}, textBundle=${textBundle != null})"
             )
             return Rpf9ArchiveSource(
                 configRpfUri = outerIntactFile.uri,
                 packFiles = listOf(Rpf9PackFile(outerIntactFile.name, outerIntactFile.uri, Rpf9EntryFileKind.RPF9_ARCHIVE)),
                 isModular = false,
-                dataRpfUri = dataRpfFile?.uri,
+                dataRpfUri = primaryDataFile?.uri,
                 textBundle = textBundle,
                 looseConfig = null,
-                sourceMode = Rpf9SourceMode.INTACT_RPF9
+                sourceMode = Rpf9SourceMode.INTACT_RPF9,
+                extraDataRpfUris = extraDataUris
             )
         }
 
@@ -1308,13 +1330,14 @@ init {
                 if (subRpfs.isEmpty()) continue
                 if (l != "config" && subRpfs.size > 16) continue
                 for (f in subRpfs) {
-                    when (Rpf9ArchiveScanner.probeUriRole(context, f.uri)) {
+                    val (role, fSize) = Rpf9ArchiveScanner.probeUriRoleWithSize(context, f.uri)
+                    when (role) {
                         Rpf9ArchiveScanner.Rpf9FileRole.LEGACY_RPF -> return null
                         Rpf9ArchiveScanner.Rpf9FileRole.STANDALONE_CONFIG_RPF9 -> {
                             if (configRpfFile == null) configRpfFile = f
                         }
                         Rpf9ArchiveScanner.Rpf9FileRole.DATA_RPF9 -> {
-                            if (dataRpfFile == null) dataRpfFile = f
+                            addDataRpfCandidate(f, fSize)
                         }
                         else -> Unit
                     }
@@ -1324,7 +1347,7 @@ init {
         }
 
         configRpfFile?.let { claimedAuxUris.add(it.uri) }
-        dataRpfFile?.let { claimedAuxUris.add(it.uri) }
+        for ((df, _) in dataRpfCandidates) claimedAuxUris.add(df.uri)
 
         // Pass 3: Fallback to loose decoded `audio_rel` files (`music_common` v86 + `sounds_common` v166)
         val looseConfig = if (configRpfFile == null) {
@@ -1372,7 +1395,8 @@ init {
                     }
                     continue
                 }
-                when (Rpf9ArchiveScanner.probeUriRole(context, f.uri)) {
+                val (role, fSize) = Rpf9ArchiveScanner.probeUriRoleWithSize(context, f.uri)
+                when (role) {
                     Rpf9ArchiveScanner.Rpf9FileRole.LEGACY_RPF -> {
                         foundLegacyRpf = true
                         return
@@ -1384,10 +1408,8 @@ init {
                         }
                     }
                     Rpf9ArchiveScanner.Rpf9FileRole.DATA_RPF9 -> {
-                        if (dataRpfFile == null) {
-                            dataRpfFile = f
-                            claimedAuxUris.add(f.uri)
-                        }
+                        addDataRpfCandidate(f, fSize)
+                        claimedAuxUris.add(f.uri)
                     }
                     else -> Unit
                 }
@@ -1525,21 +1547,23 @@ init {
                 { it.uri.toString() }
             )
         )
+        val (primaryDataFile, extraDataUris) = resolveRankedDataRpfs()
         val hasLooseAdat = sortedEntries.any { it.kind == Rpf9EntryFileKind.LOOSE_ADAT }
         val sourceMode = if (hasLooseAdat) Rpf9SourceMode.LOOSE_ADAT else Rpf9SourceMode.MODULAR_RPF9
         GTRadioLogger.log(
             "detectRpf9Archives: Detected gen4 $sourceMode in '${folderDoc.name}' " +
                 "(${sortedEntries.size} audio files, configRpf=${configRpfFile != null}, " +
-                "looseConfig=${looseConfig != null}, textBundle=${textBundle != null}, dataRpf=${dataRpfFile != null})"
+                "looseConfig=${looseConfig != null}, textBundle=${textBundle != null}, dataRpf=${primaryDataFile?.name ?: "none"})"
         )
         return Rpf9ArchiveSource(
             configRpfUri = configRpfFile?.uri,
             packFiles = sortedEntries,
             isModular = true,
-            dataRpfUri = dataRpfFile?.uri,
+            dataRpfUri = primaryDataFile?.uri,
             textBundle = textBundle,
             looseConfig = looseConfig,
-            sourceMode = sourceMode
+            sourceMode = sourceMode,
+            extraDataRpfUris = extraDataUris
         )
     }
 

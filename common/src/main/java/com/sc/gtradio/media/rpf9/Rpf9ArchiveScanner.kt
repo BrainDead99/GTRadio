@@ -96,7 +96,8 @@ data class Rpf9ArchiveSource(
     val dataRpfUri: Uri? = null,
     val textBundle: Rpf9TextBundleUris? = null,
     val looseConfig: Rpf9LooseConfigUris? = null,
-    val sourceMode: Rpf9SourceMode = if (isModular) Rpf9SourceMode.MODULAR_RPF9 else Rpf9SourceMode.INTACT_RPF9
+    val sourceMode: Rpf9SourceMode = if (isModular) Rpf9SourceMode.MODULAR_RPF9 else Rpf9SourceMode.INTACT_RPF9,
+    val extraDataRpfUris: List<Uri> = emptyList()
 ) {
     val anchorConfigUri: Uri
         get() = configRpfUri ?: looseConfig?.musicRelUri ?: packFiles.firstOrNull()?.uri ?: Uri.EMPTY
@@ -575,7 +576,7 @@ object Rpf9StreamRegistry {
 object Rpf9ArchiveScanner {
 
     private const val CACHE_MAGIC = 0x58493952 // "R9IX" LE
-    const val CACHE_FORMAT_VERSION = 6
+    const val CACHE_FORMAT_VERSION = 7
 
     const val MIN_TALK_EPISODE_PART_MS = 60_000L
 
@@ -716,17 +717,47 @@ object Rpf9ArchiveScanner {
         }
     }
 
-    fun probeUriRole(context: Context, uri: Uri): Rpf9FileRole {
+    fun probeUriRoleWithSize(context: Context, uri: Uri): Pair<Rpf9FileRole, Long> {
         return try {
             context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
                 FileInputStream(pfd.fileDescriptor).use { fis ->
-                    probeRpf9ChannelRole(fis.channel, fis.channel.size())
+                    val sz = fis.channel.size().takeIf { it > 0L } ?: pfd.statSize.coerceAtLeast(0L)
+                    probeRpf9ChannelRole(fis.channel, sz) to sz
                 }
-            } ?: Rpf9FileRole.NONE
+            } ?: (Rpf9FileRole.NONE to 0L)
         } catch (_: Exception) {
-            Rpf9FileRole.NONE
+            Rpf9FileRole.NONE to 0L
         }
     }
+
+    fun probeUriRole(context: Context, uri: Uri): Rpf9FileRole =
+        probeUriRoleWithSize(context, uri).first
+
+    /**
+     * Ranks candidate `DATA_RPF9` archives (`(fileName, fileSizeBytes)`) so tiny auxiliary
+     * `9FPR` archives (such as `8.8 KiB` `appdata0.rpf` or `6.6 MiB` `common.rpf`) NEVER shadow
+     * the real `~481 MiB` text/data archive in either named or hex-renamed dumps.
+     *
+     * Returns candidate indices ordered from highest priority to lowest priority.
+     */
+    fun orderDataRpfCandidates(candidates: List<Pair<String, Long>>): List<Int> {
+        if (candidates.isEmpty()) return emptyList()
+        fun tierOf(name: String, size: Long): Int = when {
+            name.equals("data.rpf", ignoreCase = true) && size >= 1_048_576L -> 4
+            size in (32L * 1024L * 1024L)..(4L * 1024L * 1024L * 1024L) -> 3
+            name.equals("data.rpf", ignoreCase = true) -> 2
+            size >= 1_048_576L -> 1
+            else -> 0
+        }
+        return candidates.indices.sortedWith(
+            compareByDescending<Int> { idx -> tierOf(candidates[idx].first, candidates[idx].second) }
+                .thenByDescending { idx -> candidates[idx].second }
+                .thenBy { idx -> idx }
+        )
+    }
+
+    fun selectBestDataRpfCandidate(candidates: List<Pair<String, Long>>): Int =
+        orderDataRpfCandidates(candidates).firstOrNull() ?: -1
 
     /**
      * Pure signature check: returns true iff [uri] starts with `9FPR` (`0x52504639` LE).
@@ -1195,13 +1226,18 @@ object Rpf9ArchiveScanner {
 
     /**
      * Step B: Loads pre-extracted `text_bundle/` / `text/` loose binaries when present, falling back
-     * gracefully to any `9FPR` data archive sliding-window discovery.
+     * gracefully to `9FPR` data archive sliding-window discovery across ranked `DATA_RPF9` candidates.
      */
     private fun runStepBTextResolution(
         context: Context,
         textBundleUris: Rpf9TextBundleUris?,
-        dataRpfUri: Uri?
+        dataRpfUri: Uri?,
+        extraDataRpfUris: List<Uri> = emptyList()
     ): Rpf9TextBundle {
+        val candidateUris = LinkedHashSet<Uri>()
+        dataRpfUri?.let { candidateUris.add(it) }
+        for (u in extraDataRpfUris) candidateUris.add(u)
+
         if (textBundleUris != null && textBundleUris.hasAny()) {
             val loaded = Rpf9TextTableParser.loadTextBundleFromRawBytes(
                 channelRosterBytes = readUriBytes(context, textBundleUris.channelRosterUri),
@@ -1209,11 +1245,20 @@ object Rpf9ArchiveScanner {
                 trackIdIndexBytes = readUriBytes(context, textBundleUris.trackIdIndexUri),
                 trackIdStringsBytes = readUriBytes(context, textBundleUris.trackIdStringsUri)
             )
-            if (loaded.displayNamesByHash.isNotEmpty() || loaded.trackTitlesById.isNotEmpty() || dataRpfUri == null) {
+            if (loaded.displayNamesByHash.isNotEmpty() || loaded.trackTitlesById.isNotEmpty() || candidateUris.isEmpty()) {
                 return loaded
             }
         }
-        return runStepBDataDiscovery(context, dataRpfUri)
+        for (candUri in candidateUris) {
+            val discovered = runStepBDataDiscovery(context, candUri)
+            if (discovered.displayNamesByHash.isNotEmpty() ||
+                discovered.trackTitlesById.isNotEmpty() ||
+                discovered.channelRosterIds.isNotEmpty()
+            ) {
+                return discovered
+            }
+        }
+        return Rpf9TextBundle()
     }
 
     private fun runStepBDataDiscovery(context: Context, dataRpfUri: Uri?): Rpf9TextBundle {
@@ -1226,146 +1271,153 @@ object Rpf9ArchiveScanner {
 
         return pfd.use { fd ->
             FileInputStream(fd.fileDescriptor).use { fis ->
-                val ch = fis.channel
-                val fSize = ch.size()
-                val chunkBytes = 8 * 1024 * 1024
-                val minAvail = 2 * 1024 * 1024
-
-                var channelRosterIds: List<String>? = null
-                var displayNames: Map<Int, String>? = null
-                var trackTitles: Map<Int, String>? = null
-                var trackArtists: Map<Int, String>? = null
-
-                var bufBase = 0L
-                var buf = ByteArray(0)
-                var pos = SECTOR_ALIGN
-
-                fun ensureWindow() {
-                    val rel = (pos - bufBase).toInt()
-                    val remaining = buf.size - rel
-                    if (rel < 0 || rel >= buf.size || (remaining < minAvail && bufBase + buf.size < fSize)) {
-                        val keepLen = if (rel in 0 until buf.size) buf.size - rel else 0
-                        val readStart = pos + keepLen.toLong()
-                        val toRead = minOf(chunkBytes.toLong(), (fSize - readStart).coerceAtLeast(0L)).toInt()
-                        val nextBuf = ByteArray(keepLen + toRead)
-                        if (keepLen > 0) {
-                            System.arraycopy(buf, rel, nextBuf, 0, keepLen)
-                        }
-                        if (toRead > 0) {
-                            val fresh = Rpf9AdatParser.preadFully(ch, readStart, toRead)
-                            System.arraycopy(fresh, 0, nextBuf, keepLen, fresh.size)
-                            buf = if (fresh.size == toRead) nextBuf else nextBuf.copyOf(keepLen + fresh.size)
-                        } else {
-                            buf = nextBuf
-                        }
-                        bufBase = pos
-                    }
-                }
-
-                val deltas = intArrayOf(0, 0x10)
-                while (pos < fSize) {
-                    if (channelRosterIds != null && displayNames != null && trackTitles != null) break
-                    ensureWindow()
-                    val relBase = (pos - bufBase).toInt()
-                    if (relBase < 0 || relBase >= buf.size) break
-
-                    var matched = false
-                    for (delta in deltas) {
-                        val rp = relBase + delta
-                        if (!isZlibHeader(buf, rp)) continue
-                        val peekRes = inflateOneStream(buf, rp, minOf(512, buf.size - rp), peekLimit = 64) ?: continue
-                        val peek = peekRes.first
-
-                        if (channelRosterIds == null &&
-                            peek.size >= 4 &&
-                            peek[0] == 'R'.code.toByte() &&
-                            peek[1] == 'B'.code.toByte() &&
-                            peek[2] == 'F'.code.toByte() &&
-                            peek[3] == '0'.code.toByte()
-                        ) {
-                            val fullRes = inflateOneStream(buf, rp, minOf(2 * 1024 * 1024, buf.size - rp))
-                            if (fullRes != null) {
-                                if (Rpf9TextTableParser.containsAscii(fullRes.first, "radio_flash_fm")) {
-                                    channelRosterIds = Rpf9TextTableParser.parseChannelRosterRbf0(fullRes.first)
-                                }
-                                pos = alignUp(pos + delta.toLong() + fullRes.second.toLong(), SECTOR_ALIGN)
-                                matched = true
-                                break
-                            }
-                        } else if ((displayNames == null || trackTitles == null) &&
-                            Rpf9TextTableParser.is0drpHeader(peek)
-                        ) {
-                            val fullRes = inflateOneStream(buf, rp, minOf(4 * 1024 * 1024, buf.size - rp))
-                            if (fullRes != null) {
-                                val full = fullRes.first
-                                var advanceBytes = fullRes.second.toLong()
-
-                                if (displayNames == null &&
-                                    full.size > 1_000_000 &&
-                                    Rpf9TextTableParser.containsIntLe(full, HASH_FLASH_FM)
-                                ) {
-                                    val tbl = Rpf9TextTableParser.parse0drpSwissTable(full)
-                                    if (tbl[HASH_FLASH_FM] == "Flash FM" &&
-                                        tbl[HASH_MIX_VERIFY] == "The Sniper of La Perle"
-                                    ) {
-                                        displayNames = tbl
-                                    }
-                                } else if (trackTitles == null &&
-                                    full.size < 1_000_000 &&
-                                    Rpf9TextTableParser.containsIntLe(full, HASH_TRACK_1302S)
-                                ) {
-                                    var combined = full
-                                    if (Rpf9TextTableParser.needsTrailingStringPool(full)) {
-                                        val cands = intArrayOf(
-                                            alignUpInt(rp + fullRes.second, 16),
-                                            alignUpInt(rp + fullRes.second, SECTOR_ALIGN.toInt()),
-                                            alignUpInt(rp + fullRes.second, SECTOR_ALIGN.toInt()) + 0x10
-                                        )
-                                        for (cand in cands) {
-                                            if (cand < buf.size && isZlibHeader(buf, cand)) {
-                                                val sRes = inflateOneStream(buf, cand, minOf(512 * 1024, buf.size - cand))
-                                                if (sRes != null) {
-                                                    combined = ByteArray(full.size + sRes.first.size).also {
-                                                        System.arraycopy(full, 0, it, 0, full.size)
-                                                        System.arraycopy(sRes.first, 0, it, full.size, sRes.first.size)
-                                                    }
-                                                    advanceBytes = (cand + sRes.second - rp).toLong()
-                                                    break
-                                                }
-                                            }
-                                        }
-                                    }
-                                    val tbl = Rpf9TextTableParser.parse0drpSwissTable(combined)
-                                    if (tbl.containsKey(HASH_TRACK_1302S)) {
-                                        val (tMap, aMap) = Rpf9TextTableParser.extractTrackIdMaps(tbl)
-                                        trackTitles = tMap
-                                        trackArtists = aMap
-                                    }
-                                }
-                                pos = alignUp(pos + delta.toLong() + advanceBytes.coerceAtLeast(1L), SECTOR_ALIGN)
-                                matched = true
-                                break
-                            }
-                        }
-                    }
-                    if (!matched) {
-                        pos += SECTOR_ALIGN
-                    }
-                }
-
-                val (mergedTitles, mergedArtists) = Rpf9TextTableParser.mergeMissingTrackIdEntries(
-                    primaryTitles = trackTitles.orEmpty(),
-                    primaryArtists = trackArtists.orEmpty(),
-                    fallbackTable = displayNames.orEmpty()
-                )
-                Rpf9TextBundle(
-                    channelRosterIds = channelRosterIds.orEmpty(),
-                    displayNamesByHash = displayNames.orEmpty(),
-                    trackTitlesById = mergedTitles,
-                    trackArtistsById = mergedArtists
-                )
+                scanDataRpfChannelForText(fis.channel, fis.channel.size())
             }
         }
+    }
+
+    /**
+     * Pure JVM-testable sliding-window scanner extracting `RBF0` channel roster, `english_main`
+     * (`0DRP`), and `trackid_index` + trailing `trackid_strings` (`0DRP`) from any `9FPR` data archive.
+     */
+    internal fun scanDataRpfChannelForText(ch: FileChannel, fSize: Long): Rpf9TextBundle {
+        if (fSize <= SECTOR_ALIGN) return Rpf9TextBundle()
+        val chunkBytes = 8 * 1024 * 1024
+        val minAvail = 2 * 1024 * 1024
+
+        var channelRosterIds: List<String>? = null
+        var displayNames: Map<Int, String>? = null
+        var trackTitles: Map<Int, String>? = null
+        var trackArtists: Map<Int, String>? = null
+
+        var bufBase = 0L
+        var buf = ByteArray(0)
+        var pos = SECTOR_ALIGN
+
+        fun ensureWindow() {
+            val rel = (pos - bufBase).toInt()
+            val remaining = buf.size - rel
+            if (rel < 0 || rel >= buf.size || (remaining < minAvail && bufBase + buf.size < fSize)) {
+                val keepLen = if (rel in 0 until buf.size) buf.size - rel else 0
+                val readStart = pos + keepLen.toLong()
+                val toRead = minOf(chunkBytes.toLong(), (fSize - readStart).coerceAtLeast(0L)).toInt()
+                val nextBuf = ByteArray(keepLen + toRead)
+                if (keepLen > 0) {
+                    System.arraycopy(buf, rel, nextBuf, 0, keepLen)
+                }
+                if (toRead > 0) {
+                    val fresh = Rpf9AdatParser.preadFully(ch, readStart, toRead)
+                    System.arraycopy(fresh, 0, nextBuf, keepLen, fresh.size)
+                    buf = if (fresh.size == toRead) nextBuf else nextBuf.copyOf(keepLen + fresh.size)
+                } else {
+                    buf = nextBuf
+                }
+                bufBase = pos
+            }
+        }
+
+        val deltas = intArrayOf(0, 0x10)
+        while (pos < fSize) {
+            if (channelRosterIds != null && displayNames != null && trackTitles != null) break
+            ensureWindow()
+            val relBase = (pos - bufBase).toInt()
+            if (relBase < 0 || relBase >= buf.size) break
+
+            var matched = false
+            for (delta in deltas) {
+                val rp = relBase + delta
+                if (!isZlibHeader(buf, rp)) continue
+                val peekRes = inflateOneStream(buf, rp, minOf(512, buf.size - rp), peekLimit = 64) ?: continue
+                val peek = peekRes.first
+
+                if (channelRosterIds == null &&
+                    peek.size >= 4 &&
+                    peek[0] == 'R'.code.toByte() &&
+                    peek[1] == 'B'.code.toByte() &&
+                    peek[2] == 'F'.code.toByte() &&
+                    peek[3] == '0'.code.toByte()
+                ) {
+                    val fullRes = inflateOneStream(buf, rp, minOf(2 * 1024 * 1024, buf.size - rp))
+                    if (fullRes != null) {
+                        if (Rpf9TextTableParser.containsAscii(fullRes.first, "radio_flash_fm")) {
+                            channelRosterIds = Rpf9TextTableParser.parseChannelRosterRbf0(fullRes.first)
+                        }
+                        pos = alignUp(pos + delta.toLong() + fullRes.second.toLong(), SECTOR_ALIGN)
+                        matched = true
+                        break
+                    }
+                } else if ((displayNames == null || trackTitles == null) &&
+                    Rpf9TextTableParser.is0drpHeader(peek)
+                ) {
+                    val fullRes = inflateOneStream(buf, rp, minOf(4 * 1024 * 1024, buf.size - rp))
+                    if (fullRes != null) {
+                        val full = fullRes.first
+                        var advanceBytes = fullRes.second.toLong()
+
+                        if (displayNames == null &&
+                            full.size > 1_000_000 &&
+                            Rpf9TextTableParser.containsIntLe(full, HASH_FLASH_FM)
+                        ) {
+                            val tbl = Rpf9TextTableParser.parse0drpSwissTable(full)
+                            if (tbl[HASH_FLASH_FM] == "Flash FM" &&
+                                tbl[HASH_MIX_VERIFY] == "The Sniper of La Perle"
+                            ) {
+                                displayNames = tbl
+                            }
+                        } else if (trackTitles == null &&
+                            full.size < 1_000_000 &&
+                            Rpf9TextTableParser.containsIntLe(full, HASH_TRACK_1302S)
+                        ) {
+                            var combined = full
+                            if (Rpf9TextTableParser.needsTrailingStringPool(full)) {
+                                val cands = intArrayOf(
+                                    alignUpInt(rp + fullRes.second, 16),
+                                    alignUpInt(rp + fullRes.second, SECTOR_ALIGN.toInt()),
+                                    alignUpInt(rp + fullRes.second, SECTOR_ALIGN.toInt()) + 0x10
+                                )
+                                for (cand in cands) {
+                                    if (cand < buf.size && isZlibHeader(buf, cand)) {
+                                        val sRes = inflateOneStream(buf, cand, minOf(512 * 1024, buf.size - cand))
+                                        if (sRes != null) {
+                                            combined = ByteArray(full.size + sRes.first.size).also {
+                                                System.arraycopy(full, 0, it, 0, full.size)
+                                                System.arraycopy(sRes.first, 0, it, full.size, sRes.first.size)
+                                            }
+                                            advanceBytes = (cand + sRes.second - rp).toLong()
+                                            break
+                                        }
+                                    }
+                                }
+                            }
+                            val tbl = Rpf9TextTableParser.parse0drpSwissTable(combined)
+                            if (tbl.containsKey(HASH_TRACK_1302S)) {
+                                val (tMap, aMap) = Rpf9TextTableParser.extractTrackIdMaps(tbl)
+                                trackTitles = tMap
+                                trackArtists = aMap
+                            }
+                        }
+                        pos = alignUp(pos + delta.toLong() + advanceBytes.coerceAtLeast(1L), SECTOR_ALIGN)
+                        matched = true
+                        break
+                    }
+                }
+            }
+            if (!matched) {
+                pos += SECTOR_ALIGN
+            }
+        }
+
+        val (mergedTitles, mergedArtists) = Rpf9TextTableParser.mergeMissingTrackIdEntries(
+            primaryTitles = trackTitles.orEmpty(),
+            primaryArtists = trackArtists.orEmpty(),
+            fallbackTable = displayNames.orEmpty()
+        )
+        return Rpf9TextBundle(
+            channelRosterIds = channelRosterIds.orEmpty(),
+            displayNamesByHash = displayNames.orEmpty(),
+            trackTitlesById = mergedTitles,
+            trackArtistsById = mergedArtists
+        )
     }
 
     /**
@@ -1617,7 +1669,12 @@ object Rpf9ArchiveScanner {
         }
 
         val tB = SystemClock.uptimeMillis()
-        val textBundle = runStepBTextResolution(context, source.textBundle, source.dataRpfUri)
+        val textBundle = runStepBTextResolution(
+            context = context,
+            textBundleUris = source.textBundle,
+            dataRpfUri = source.dataRpfUri,
+            extraDataRpfUris = source.extraDataRpfUris
+        )
         val stepBMs = SystemClock.uptimeMillis() - tB
 
         val musicRel = Rpf9RelParser.parseRelContainer(stepA.musicRelBytes) ?: return null
@@ -2458,13 +2515,17 @@ object Rpf9ArchiveScanner {
         "config", "audio_rel", "text_bundle", "text", "icons", "sfx"
     )
 
+    private val POSSESSIVE_VENUE_REGEX =
+        Regex("\\b([A-Z][a-z]{2,}o)s\\s+(Apartment|Place|Club|Lounge|Penthouse)\\b")
+
     internal fun formatMixFallbackTitle(packName: String): String {
         val stem = packName.lowercase(Locale.ROOT)
             .removePrefix("core.radiostation.")
             .removePrefix("dj_mixes_")
             .removePrefix("club_vyb_")
             .removePrefix("club_joh_")
-        return Rpf9MetadataRepository.formatAsciiHint(stem).ifBlank { packName }
+        val formatted = Rpf9MetadataRepository.formatAsciiHint(stem).ifBlank { packName }
+        return POSSESSIVE_VENUE_REGEX.replace(formatted, "$1's $2")
     }
 
     internal fun formatAmbientPackTitle(packName: String): String {
