@@ -586,6 +586,7 @@ open class GTRadioMusicService : MediaLibraryService() {
             val sharedPref = PreferenceManager.getDefaultSharedPreferences(applicationContext)
             sharedPref.registerOnSharedPreferenceChangeListener(sharedPrefListener)
             TalkShowRepository.ensureLoaded(applicationContext)
+            BroadcastAtmosphereClock.ensureEraRegionsLoaded(applicationContext)
             val currentUri = sharedPref.getString(getString(R.string.radio_folders_uri_key), "") ?: ""
             val themeUri = sharedPref.getString(getString(R.string.dynamic_theme_uri_key), null)
             val resolvedThemeUri = if (currentUri.isNotBlank()) {
@@ -1134,6 +1135,7 @@ open class GTRadioMusicService : MediaLibraryService() {
                 val reqGen = tracklistRequestGen.incrementAndGet()
                 serviceScope.launch(Dispatchers.IO) {
                     TalkShowRepository.ensureLoaded(applicationContext)
+            BroadcastAtmosphereClock.ensureEraRegionsLoaded(applicationContext)
                     if (group.isRpf9Group && group.rpf9SeriesIndex == null) {
                         group.prewarmGen3Archives(applicationContext)
                     }
@@ -1221,6 +1223,7 @@ open class GTRadioMusicService : MediaLibraryService() {
                 val reqGen = tracklistRequestGen.incrementAndGet()
                 serviceScope.launch(Dispatchers.IO) {
                     TalkShowRepository.ensureLoaded(applicationContext)
+            BroadcastAtmosphereClock.ensureEraRegionsLoaded(applicationContext)
                     if (group.rpf9SeriesIndex == null) {
                         group.prewarmGen3Archives(applicationContext)
                     }

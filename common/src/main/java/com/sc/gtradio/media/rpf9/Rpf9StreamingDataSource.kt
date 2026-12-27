@@ -16,6 +16,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Zero-disk-cache Media3 [BaseDataSource] that streams raw RFC 6716 Opus packets directly
@@ -61,6 +62,7 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
     private var currentFrameCursor = 0L
     private var targetStartFrame = 0L
     private var oggGranule = 0L
+    private var lastWrittenGranule = 0L
     private var oggPageSeq = 0
     private var oggSerial = 0x52504639
     private var eosEmitted = false
@@ -113,8 +115,7 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
 
         transferInitializing(dataSpec)
         currentUri = uri
-        oggSerial = ((adatOffset xor (adatOffset ushr 32)).toInt() xor
-            (fileIndex * 0x9E3779B9.toInt()) xor dataRelOffset xor 0x42414E4B)
+        oggSerial = allocateUniqueOggSerial()
 
         val c55Bytes = handle.acquireChannel(fileIndex)?.use { leased ->
             Rpf9AdatParser.preadFully(leased.channel, adatOffset + dataRelOffset.toLong(), dataSize)
@@ -152,8 +153,7 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
 
         transferInitializing(dataSpec)
         currentUri = uri
-        oggSerial = ((adatOffset xor (adatOffset ushr 32)).toInt() xor
-            (fileIndex * 0x9E3779B9.toInt()) xor 0x52504639)
+        oggSerial = allocateUniqueOggSerial()
 
         if (wantSeekable) {
             val cacheKey = "$archiveId:$fileIndex:${adatOffset.toString(16)}"
@@ -245,6 +245,7 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
         nextPageIdx = startPage
         currentFrameCursor = pageStartFrame
         oggGranule = 0L
+        lastWrittenGranule = 0L
         oggPageSeq = 0
         eosEmitted = false
 
@@ -411,25 +412,43 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
         fun flushPackets(isEos: Boolean) {
             if (pendingPackets.isEmpty()) {
                 if (isEos) {
+                    val fg = computeMonotonicEosGranule(
+                        granule = oggGranule,
+                        totalFrames = hdr.totalFrames,
+                        lastWrittenGranule = lastWrittenGranule,
+                        startFrameOffset = targetStartFrame
+                    )
                     writeOggPage(
                         out = pageOut,
                         headerType = OGG_FLAG_EOS,
-                        granulePos = oggGranule,
+                        granulePos = fg,
                         serial = oggSerial,
                         pageSeq = oggPageSeq++,
                         packets = emptyList()
                     )
+                    lastWrittenGranule = fg
                 }
                 return
+            }
+            val pageGranule = if (isEos) {
+                computeMonotonicEosGranule(
+                    granule = oggGranule,
+                    totalFrames = hdr.totalFrames,
+                    lastWrittenGranule = lastWrittenGranule,
+                    startFrameOffset = targetStartFrame
+                )
+            } else {
+                oggGranule
             }
             writeOggPage(
                 out = pageOut,
                 headerType = if (isEos) OGG_FLAG_EOS else 0,
-                granulePos = oggGranule,
+                granulePos = pageGranule,
                 serial = oggSerial,
                 pageSeq = oggPageSeq++,
                 packets = pendingPackets
             )
+            lastWrittenGranule = pageGranule
             pendingPackets.clear()
             pendingSegments = 0
         }
@@ -494,6 +513,7 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
         currentFrameCursor = 0L
         targetStartFrame = 0L
         oggGranule = 0L
+        lastWrittenGranule = 0L
         oggPageSeq = 0
         eosEmitted = false
         virtualIndex = null
@@ -540,6 +560,56 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
         private const val PACKETS_PER_OGG_PAGE = 25
         private const val MAX_SEEKABLE_DATA_BYTES = 24 * 1024 * 1024
         private const val MAX_BANK_WAVE_BYTES = 8 * 1024 * 1024
+
+        private val nextOggSerial = AtomicInteger(0x52504639)
+
+        /**
+         * Allocates a monotonically unique RFC 3533 Ogg bitstream serial number per stream open,
+         * preventing serial collisions across queued or back-to-back ExoPlayer playlist items.
+         */
+        internal fun allocateUniqueOggSerial(): Int = nextOggSerial.getAndIncrement()
+
+        /**
+         * Computes an exact, monotonic RFC 7845 EOS granule position clamped to the stream's
+         * declared frame length (plus Opus pre-skip) when starting from 0, and never less than
+         * [lastWrittenGranule].
+         */
+        internal fun computeMonotonicEosGranule(
+            granule: Long,
+            totalFrames: Long,
+            lastWrittenGranule: Long,
+            startFrameOffset: Long = 0L
+        ): Long {
+            val target = if (totalFrames > 0L) {
+                val remainingFrames = (totalFrames - startFrameOffset).coerceAtLeast(0L)
+                minOf(granule, remainingFrames + OPUS_PRE_SKIP.toLong())
+            } else {
+                granule
+            }
+            return target.coerceAtLeast(lastWrittenGranule)
+        }
+
+        /**
+         * Pre-opens the SAF `FileChannel` into the bounded 6-FD LRU pool on an IO thread and
+         * validates the ADAT stream header (when [adatOffset] >= 0) so subsequent ExoPlayer
+         * `open()` calls hit an already-hot FD without stalling station switchovers.
+         */
+        internal fun warmChannelHeaderOnIo(
+            archiveId: String,
+            fileIndex: Int,
+            adatOffset: Long = -1L
+        ) {
+            val handle = Rpf9StreamRegistry.get(archiveId) ?: return
+            try {
+                handle.acquireChannel(fileIndex)?.use { leased ->
+                    if (adatOffset >= 0L) {
+                        Rpf9AdatParser.readStreamHeader(leased.channel, adatOffset)
+                    }
+                }
+            } catch (_: Throwable) {
+                // Best-effort warmup; actual ExoPlayer open() will handle any real IO error
+            }
+        }
 
         // Bounded in-RAM LRU for instant Tracklist Ogg binary-search seeking (zero disk cache).
         private val seekableOggCache = object : LruCache<String, ByteArray>(28 * 1024 * 1024) {

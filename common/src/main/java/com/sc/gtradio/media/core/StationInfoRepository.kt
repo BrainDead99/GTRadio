@@ -217,7 +217,13 @@ object StationInfoRepository {
         }
         if (isTalkStation && !trackArtist.isNullOrBlank()) {
             val cleaned = trackArtist.trim()
-            if (!cleaned.equals("WCTR", ignoreCase = true) && !cleaned.equals("WCTR Talk Radio", ignoreCase = true)) {
+            val matchesTitle = !trackTitle.isNullOrBlank() && cleaned.equals(trackTitle.trim(), ignoreCase = true)
+            val stationBody = entry.stationKey.substringAfter(':').replace('_', ' ').trim()
+            val matchesStation = stationBody.isNotEmpty() && cleaned.equals(stationBody, ignoreCase = true)
+            if (!matchesTitle && !matchesStation &&
+                !cleaned.equals("WCTR", ignoreCase = true) &&
+                !cleaned.equals("WCTR Talk Radio", ignoreCase = true)
+            ) {
                 return cleaned
             }
         }

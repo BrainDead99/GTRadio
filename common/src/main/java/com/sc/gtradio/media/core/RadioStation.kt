@@ -88,8 +88,23 @@ fun getNeutralRadioPlaceholderJpeg(): ByteArray {
     return bytes
 }
 
+private val compressedArtworkCache =
+    object : LinkedHashMap<Long, Pair<java.lang.ref.WeakReference<Bitmap>, ByteArray>>(32, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<Long, Pair<java.lang.ref.WeakReference<Bitmap>, ByteArray>>?
+        ): Boolean = size > 32
+    }
+
 fun compressArtworkToJpeg(bitmap: Bitmap?, maxDim: Int = 300, quality: Int = 85): ByteArray? {
     if (bitmap == null || bitmap.isRecycled) return null
+    val cacheKey = (System.identityHashCode(bitmap).toLong() shl 32) xor
+        ((maxDim.toLong() shl 16) xor quality.toLong())
+    synchronized(compressedArtworkCache) {
+        val hit = compressedArtworkCache[cacheKey]
+        if (hit != null && hit.first.get() === bitmap) {
+            return hit.second
+        }
+    }
     return try {
         val scaled = if (bitmap.width > maxDim || bitmap.height > maxDim) {
             val scale = maxDim.toFloat() / maxOf(bitmap.width, bitmap.height)
@@ -109,6 +124,9 @@ fun compressArtworkToJpeg(bitmap: Bitmap?, maxDim: Int = 300, quality: Int = 85)
         }
         if (scaled != bitmap && !scaled.isRecycled) {
             scaled.recycle()
+        }
+        synchronized(compressedArtworkCache) {
+            compressedArtworkCache[cacheKey] = java.lang.ref.WeakReference(bitmap) to bytes
         }
         bytes
     } catch (_: Exception) {

@@ -24,7 +24,10 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
+import androidx.lifecycle.lifecycleScope
 import androidx.navigation.findNavController
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import androidx.navigation.ui.AppBarConfiguration
 import androidx.navigation.ui.navigateUp
 import androidx.navigation.ui.setupActionBarWithNavController
@@ -61,9 +64,11 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        try {
-            File("/sdcard/GTRadio/Dynamic Theme").mkdirs()
-        } catch (_: Exception) {}
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                File("/sdcard/GTRadio/Dynamic Theme").mkdirs()
+            } catch (_: Exception) {}
+        }
 
         volumeControlStream = AudioManager.STREAM_MUSIC
         WindowCompat.setDecorFitsSystemWindows(window, false)

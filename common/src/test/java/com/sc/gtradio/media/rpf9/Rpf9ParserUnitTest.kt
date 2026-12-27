@@ -3150,4 +3150,134 @@ class Rpf9ParserUnitTest {
         assertEquals(expectedFirst.artist, tracks[0].artist)
         assertTrue("Ambient & Venue tracks MUST keep skipAlbumArt=true", tracks.all { it.skipAlbumArt })
     }
+
+    @Test
+    fun gaplessQueueControllerPreventsDoubleStartAndAllocatesDistinctOggSerialsAndMonotonicEos() {
+        val controller = Rpf9GaplessQueueController()
+        controller.reset(activeId = 10L, lookaheadId = 11L)
+        assertEquals(10L, controller.currentActiveStepId())
+        assertEquals(2, controller.queuedCount())
+
+        // Initial playlist-changed callback for already-active step must NOT re-trigger activation
+        assertFalse(controller.tryActivateTransition(10L))
+        // Unrelated/stale step IDs must NOT activate
+        assertFalse(controller.tryActivateTransition(999L))
+
+        // Auto transition to queued lookahead step activates exactly once
+        assertTrue(controller.tryActivateTransition(11L))
+        assertEquals(11L, controller.currentActiveStepId())
+        // Re-firing for the same stepId is blocked
+        assertFalse(controller.tryActivateTransition(11L))
+
+        // Trimming consumed item and queueing next lookahead step advances cleanly
+        controller.removeQueued(10L)
+        controller.enqueueLookahead(12L)
+        assertEquals(2, controller.queuedCount())
+        assertTrue(controller.tryActivateTransition(12L))
+        assertEquals(12L, controller.currentActiveStepId())
+
+        // Distinct non-colliding OggS bitstream serials per stream open
+        val serials = HashSet<Int>()
+        repeat(64) {
+            serials.add(Rpf9StreamingDataSource.allocateUniqueOggSerial())
+        }
+        assertEquals("Expected 64 distinct OggS serial numbers", 64, serials.size)
+
+        // Monotonic EOS granule clamping (never exceeds totalFrames + preSkip and never regresses)
+        assertEquals(
+            48_312L,
+            Rpf9StreamingDataSource.computeMonotonicEosGranule(
+                granule = 49_920L,
+                totalFrames = 48_000L,
+                lastWrittenGranule = 24_000L,
+                startFrameOffset = 0L
+            )
+        )
+        assertEquals(
+            48_500L,
+            Rpf9StreamingDataSource.computeMonotonicEosGranule(
+                granule = 49_920L,
+                totalFrames = 48_000L,
+                lastWrittenGranule = 48_500L,
+                startFrameOffset = 0L
+            )
+        )
+        assertEquals(
+            24_312L,
+            Rpf9StreamingDataSource.computeMonotonicEosGranule(
+                granule = 26_880L,
+                totalFrames = 48_000L,
+                lastWrittenGranule = 12_000L,
+                startFrameOffset = 24_000L
+            )
+        )
+    }
+
+    @Test
+    fun broadcastAtmosphereClockResolvesGen4ShortRegionHeaderFromNeutralAsset() {
+        val regionFile = listOf(
+            File("src/main/assets/metadata/era_regions.tsv"),
+            File("common/src/main/assets/metadata/era_regions.tsv")
+        ).firstOrNull { it.isFile }
+        assertNotNull("Expected bundled era_regions.tsv", regionFile)
+
+        val expectedByEra = HashMap<String, String>()
+        regionFile!!.readLines(Charsets.UTF_8).forEach { raw ->
+            val line = raw.trim()
+            if (line.isNotEmpty() && !line.startsWith("#") && !line.startsWith("era_key\t")) {
+                val cols = line.split('\t')
+                if (cols.size >= 2) expectedByEra[cols[0].trim()] = cols[1].trim()
+            }
+        }
+        val expectedGen4Region = expectedByEra["gen4_rpf9"]
+        assertNotNull("Expected gen4_rpf9 row in era_regions.tsv", expectedGen4Region)
+        assertTrue(expectedGen4Region!!.isNotBlank() && expectedGen4Region.length <= 12)
+
+        regionFile.bufferedReader(Charsets.UTF_8).use { reader ->
+            com.sc.gtradio.media.BroadcastAtmosphereClock.loadEraRegionsForTest(reader)
+        }
+        try {
+            // Portrait simulated mode -> short region name without "WEATHER IN " prefix
+            assertEquals(
+                expectedGen4Region,
+                com.sc.gtradio.media.BroadcastAtmosphereClock.formatWeatherHeader(
+                    context = null,
+                    era = SeriesEra.GEN4_RPF9,
+                    isLandscape = false,
+                    isSimulated = true
+                )
+            )
+            // Landscape simulated mode -> "WEATHER IN <region>"
+            assertEquals(
+                "WEATHER IN $expectedGen4Region",
+                com.sc.gtradio.media.BroadcastAtmosphereClock.formatWeatherHeader(
+                    context = null,
+                    era = SeriesEra.GEN4_RPF9,
+                    isLandscape = true,
+                    isSimulated = true
+                )
+            )
+            // Device-local mode keeps LOCAL / LOCAL WEATHER cleanly
+            assertEquals(
+                "LOCAL",
+                com.sc.gtradio.media.BroadcastAtmosphereClock.formatWeatherHeader(
+                    context = null,
+                    era = SeriesEra.GEN4_RPF9,
+                    isLandscape = false,
+                    isSimulated = false
+                )
+            )
+            assertEquals(
+                "LOCAL WEATHER",
+                com.sc.gtradio.media.BroadcastAtmosphereClock.formatWeatherHeader(
+                    context = null,
+                    era = SeriesEra.GEN4_RPF9,
+                    isLandscape = true,
+                    isSimulated = false
+                )
+            )
+        } finally {
+            com.sc.gtradio.media.BroadcastAtmosphereClock.clearEraRegionsForTest()
+        }
+    }
 }

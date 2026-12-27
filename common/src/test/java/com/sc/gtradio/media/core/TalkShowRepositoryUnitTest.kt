@@ -76,6 +76,14 @@ class TalkShowRepositoryUnitTest {
         assertEquals("Dr. Nita", drNita?.host)
         assertEquals(4, drNita?.episodes?.size)
 
+        val assetsShow = TalkShowRepository.getShowById("rpf9_talk_3402")
+        assertEquals("Tish", assetsShow?.host)
+        assertEquals(4, assetsShow?.episodes?.size)
+
+        val otroLado = TalkShowRepository.getShowById("rpf9_talk_3403")
+        assertEquals("Enrique \"El Enigma\" Romero", otroLado?.host)
+        assertEquals(3, otroLado?.episodes?.size)
+
         val safeTrap = TalkShowRepository.getShowById("rpf9_podcast_audio_podcast_the_safe_trap")
         assertEquals("Freddie", safeTrap?.host)
         assertEquals(3, safeTrap?.episodes?.size)
@@ -88,9 +96,7 @@ class TalkShowRepositoryUnitTest {
         val drunkKings = TalkShowRepository.getShowById("rpf9_podcast_audio_podcast_drunk_kings")
         assertEquals("N.O.R.E. & DJ EFN", drunkKings?.host)
 
-        // Unconfirmed/blank hosts remain blank so UI omits "Host: "
-        assertEquals("", TalkShowRepository.getShowById("rpf9_talk_3402")?.host)
-        assertEquals("", TalkShowRepository.getShowById("rpf9_talk_3403")?.host)
+        // Unconfirmed/blank podcast hosts remain blank so UI omits "Host: "
         assertEquals("", TalkShowRepository.getShowById("rpf9_podcast_audio_podcast_final_act")?.host)
         assertEquals("", TalkShowRepository.getShowById("rpf9_podcast_audio_podcast_fmm")?.host)
 
@@ -193,5 +199,82 @@ class TalkShowRepositoryUnitTest {
         )
         assertEquals("", TracklistContract.formatTalkEpisodeGuestsLine(""))
         assertEquals("", TracklistContract.formatTalkEpisodeGuestsLine("   "))
+    }
+
+    @Test
+    fun talkStationPerShowHostsNeverDuplicateShowTitle() {
+        val stationInfoFile = listOf(
+            File("src/main/assets/metadata/station_info.tsv"),
+            File("common/src/main/assets/metadata/station_info.tsv")
+        ).first { it.isFile }
+        StationInfoRepository.loadLinesForTest(stationInfoFile.readLines(Charsets.UTF_8).asSequence())
+
+        // The Wipe per-show host resolution (even if raw trackArtist mistakenly repeats show title)
+        val wipeShows = listOf(
+            Triple(3401, "ASK DR. NITA", "Dr. Nita"),
+            Triple(3402, "SHE GOT ASSETS", "Tish"),
+            Triple(3403, "EL OTRO LADO", "Enrique \"El Enigma\" Romero")
+        )
+        for ((tid, showTitle, expectedHost) in wipeShows) {
+            val info = StationInfoRepository.lookupLoaded(
+                rawName = "The Wipe",
+                era = com.sc.gtradio.media.SeriesEra.GEN4_RPF9,
+                currentTrackTitle = showTitle,
+                currentTrackArtist = showTitle,
+                isTalkStation = true
+            )
+            assertNotNull("Expected station_info row for The Wipe", info)
+            assertEquals("Wrong host for $showTitle", expectedHost, info?.djHost)
+            assertFalse("Host must never equal show title", info?.djHost.equals(showTitle, ignoreCase = true))
+
+            val resolvedHost = com.sc.gtradio.media.rpf9.Rpf9MetadataRepository.resolveTalkShowHost(
+                trackId = tid,
+                showTitle = showTitle,
+                rawArtist = showTitle,
+                stationFallback = "The Wipe"
+            )
+            assertEquals("Wrong Rpf9MetadataRepository host for tid=$tid", expectedHost, resolvedHost)
+        }
+
+        // WKTT per-show hosts
+        val bastionInfo = StationInfoRepository.lookupLoaded(
+            rawName = "WKTT",
+            era = com.sc.gtradio.media.SeriesEra.GEN4_RPF9,
+            currentTrackTitle = "THE RICHARD BASTION SHOW",
+            currentTrackArtist = "THE RICHARD BASTION SHOW",
+            isTalkStation = true
+        )
+        assertEquals("Richard Bastion", bastionInfo?.djHost)
+
+        val brickInfo = StationInfoRepository.lookupLoaded(
+            rawName = "WKTT",
+            era = com.sc.gtradio.media.SeriesEra.GEN4_RPF9,
+            currentTrackTitle = "HIT THE BRICKS",
+            currentTrackArtist = "HIT THE BRICKS",
+            isTalkStation = true
+        )
+        assertEquals("Dominic \"The Brick\" Brizzolato", brickInfo?.djHost)
+
+        // Unknown talk show where raw trackArtist == showTitle must NOT fall back to duplicating showTitle as host
+        val unknownInfo = StationInfoRepository.lookupLoaded(
+            rawName = "The Wipe",
+            era = com.sc.gtradio.media.SeriesEra.GEN4_RPF9,
+            currentTrackTitle = "MYSTERY SHOW",
+            currentTrackArtist = "MYSTERY SHOW",
+            isTalkStation = true
+        )
+        assertFalse(
+            "Fallback must never repeat show title as host",
+            unknownInfo?.djHost.equals("MYSTERY SHOW", ignoreCase = true)
+        )
+        assertEquals(
+            "",
+            com.sc.gtradio.media.rpf9.Rpf9MetadataRepository.resolveTalkShowHost(
+                trackId = 99999,
+                showTitle = "MYSTERY SHOW",
+                rawArtist = "MYSTERY SHOW",
+                stationFallback = "The Wipe"
+            )
+        )
     }
 }

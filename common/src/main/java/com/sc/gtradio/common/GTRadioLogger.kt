@@ -92,12 +92,15 @@ object GTRadioLogger {
             }
         }
 
-        loadPreviousSessionLog(ctx)
-        try {
-            isVerboseCached = PreferenceManager.getDefaultSharedPreferences(ctx).getBoolean(PREF_VERBOSE_LOGGING, false)
-        } catch (_: Exception) {}
-        syncMainThreadWatchdog()
-        checkHistoricalExitReasons(ctx)
+        sessionLogExecutor.execute {
+            loadPreviousSessionLog(ctx)
+            try {
+                isVerboseCached = PreferenceManager.getDefaultSharedPreferences(ctx)
+                    .getBoolean(PREF_VERBOSE_LOGGING, false)
+            } catch (_: Exception) {}
+            syncMainThreadWatchdog()
+            checkHistoricalExitReasons(ctx)
+        }
     }
 
     private fun loadPreviousSessionLog(ctx: Context) {

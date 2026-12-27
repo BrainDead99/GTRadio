@@ -943,17 +943,12 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
             val weather = lastTelemetry.plannedWeatherState
                 ?: BroadcastAtmosphereClock.getWeather(ctx, era, log = false)
             val isNight = clock.bucket == TimeOfDayBucket.NIGHT
-            val cityHeader = when (era) {
-                com.sc.gtradio.media.SeriesEra.GEN2 -> "WEATHER IN SAN ANDREAS"
-                com.sc.gtradio.media.SeriesEra.GEN3_RPF3 -> "WEATHER IN LIBERTY CITY"
-                com.sc.gtradio.media.SeriesEra.GEN3_RPF7 -> "WEATHER IN LOS SANTOS"
-                com.sc.gtradio.media.SeriesEra.GEN4_RPF9 -> "LOCAL WEATHER"
-            }
-            val displayWeatherHeader = if (!isLandscapeLayout) {
-                cityHeader.removePrefix("WEATHER IN ").trim()
-            } else {
-                cityHeader
-            }
+            val displayWeatherHeader = BroadcastAtmosphereClock.formatWeatherHeader(
+                context = ctx,
+                era = era,
+                isLandscape = isLandscapeLayout,
+                isSimulated = clock.isSimulated
+            )
             setMarqueeTextIfChanged(deck.skinWeatherHeader, displayWeatherHeader)
 
             val isDayUi = currentTokens.isDayMode

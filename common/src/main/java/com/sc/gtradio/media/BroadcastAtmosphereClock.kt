@@ -3,7 +3,10 @@ package com.sc.gtradio.media
 import android.content.Context
 import androidx.preference.PreferenceManager
 import com.sc.gtradio.common.GTRadioLogger
+import java.io.BufferedReader
+import java.io.InputStreamReader
 import java.util.Calendar
+import java.util.Locale
 
 enum class SeriesEra {
     GEN2,
@@ -420,5 +423,86 @@ object BroadcastAtmosphereClock {
         var z = (seed xor (seed ushr 30)) * -0x61c8864680b583ebL
         z = (z xor (z ushr 27)) * -0x6b2fb644f55e5cbfL
         return z xor (z ushr 31)
+    }
+
+    private const val ERA_REGIONS_ASSET_PATH = "metadata/era_regions.tsv"
+
+    @Volatile
+    private var eraRegionsLoaded = false
+    private val eraRegionMap = HashMap<String, String>(8)
+    private val eraRegionLock = Any()
+
+    private fun eraAssetKey(era: SeriesEra): String = era.name.lowercase(Locale.ROOT)
+
+    fun ensureEraRegionsLoaded(context: Context) {
+        if (eraRegionsLoaded) return
+        synchronized(eraRegionLock) {
+            if (eraRegionsLoaded) return
+            try {
+                context.applicationContext.assets.open(ERA_REGIONS_ASSET_PATH).use { stream ->
+                    BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+                        parseEraRegionsLocked(reader)
+                    }
+                }
+            } catch (e: Exception) {
+                GTRadioLogger.log("BroadcastAtmosphereClock: Failed loading $ERA_REGIONS_ASSET_PATH", e)
+            }
+            eraRegionsLoaded = true
+        }
+    }
+
+    internal fun loadEraRegionsForTest(reader: BufferedReader) {
+        synchronized(eraRegionLock) {
+            eraRegionMap.clear()
+            parseEraRegionsLocked(reader)
+            eraRegionsLoaded = true
+        }
+    }
+
+    internal fun clearEraRegionsForTest() {
+        synchronized(eraRegionLock) {
+            eraRegionMap.clear()
+            eraRegionsLoaded = false
+        }
+    }
+
+    private fun parseEraRegionsLocked(reader: BufferedReader) {
+        reader.forEachLine { raw ->
+            val line = raw.trim()
+            if (line.isEmpty() || line.startsWith("#") || line.startsWith("era_key\t")) return@forEachLine
+            val cols = line.split('\t')
+            if (cols.size >= 2) {
+                val key = cols[0].trim().lowercase(Locale.ROOT)
+                val label = cols[1].trim()
+                if (key.isNotEmpty() && label.isNotEmpty()) {
+                    eraRegionMap[key] = label
+                }
+            }
+        }
+    }
+
+    fun getShortRegionName(context: Context?, era: SeriesEra): String? {
+        if (context != null) {
+            ensureEraRegionsLoaded(context)
+        }
+        return synchronized(eraRegionLock) {
+            eraRegionMap[eraAssetKey(era)]
+        }
+    }
+
+    fun formatWeatherHeader(
+        context: Context?,
+        era: SeriesEra,
+        isLandscape: Boolean,
+        isSimulated: Boolean
+    ): String {
+        if (!isSimulated) {
+            return if (isLandscape) "LOCAL WEATHER" else "LOCAL"
+        }
+        val shortRegion = getShortRegionName(context, era)
+        if (shortRegion.isNullOrBlank()) {
+            return if (isLandscape) "LOCAL WEATHER" else "LOCAL"
+        }
+        return if (isLandscape) "WEATHER IN $shortRegion" else shortRegion
     }
 }

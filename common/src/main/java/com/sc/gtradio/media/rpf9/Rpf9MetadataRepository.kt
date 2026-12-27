@@ -3,6 +3,7 @@ package com.sc.gtradio.media.rpf9
 import android.content.Context
 import android.graphics.Bitmap
 import com.sc.gtradio.media.artwork.AlbumArtDownloader
+import com.sc.gtradio.media.core.TalkShowRepository
 import java.util.Locale
 
 data class Rpf9TrackDisplayMeta(
@@ -61,6 +62,29 @@ object Rpf9MetadataRepository {
             fallbackArtistHint = clip.artistHint,
             stationFallback = stationFallback
         )
+    }
+
+    /**
+     * Resolves the clean display host for a gen4-rpf9 talk show segment.
+     * Prioritizes bundled [TalkShowRepository] metadata by `rpf9_talk_<trackId>` and never
+     * falls back to duplicating [showTitle] or [stationFallback] in the host/artist slot.
+     */
+    fun resolveTalkShowHost(
+        trackId: Int,
+        showTitle: String,
+        rawArtist: String,
+        stationFallback: String
+    ): String {
+        if (trackId > 1) {
+            val show = TalkShowRepository.getCachedShowById(TalkShowRepository.rpf9TalkShowId(trackId))
+            val repoHost = show?.host?.trim().orEmpty()
+            if (repoHost.isNotEmpty()) return repoHost
+        }
+        val cleaned = rawArtist.trim()
+        if (cleaned.isEmpty()) return ""
+        if (showTitle.isNotBlank() && cleaned.equals(showTitle.trim(), ignoreCase = true)) return ""
+        if (stationFallback.isNotBlank() && cleaned.equals(stationFallback.trim(), ignoreCase = true)) return ""
+        return cleaned
     }
 
     /**
