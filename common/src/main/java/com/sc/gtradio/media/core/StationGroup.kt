@@ -33,14 +33,21 @@ import java.io.InputStreamReader
 class StationGroup private constructor(
     val folderDoc: DocumentFile,
     private val context: Context,
-    private val skipScan: Boolean
+    private val skipScan: Boolean,
+    private val deferColdRpf9: Boolean = false
 ) {
-    constructor(folderDoc: DocumentFile, context: Context) : this(folderDoc, context, false)
+    constructor(folderDoc: DocumentFile, context: Context) : this(folderDoc, context, false, false)
 
     lateinit var mediaItem: MediaItem
     var stationList: ArrayList<MediaItem> = ArrayList()
     var generation: Int = -1
     var groupName: String = ""
+
+    @Volatile var isIndexing: Boolean = false
+        internal set
+    @Volatile internal var rpf9IndexDeferred: Deferred<Rpf9SeriesIndex?>? = null
+    private var pendingRpf9ScanFiles: Array<SimpleFileInfo>? = null
+    private val rpf9IndexingLock = Any()
 
     var isGen1RawGroup: Boolean = false
         internal set
@@ -394,6 +401,161 @@ class StationGroup private constructor(
             "SONGS", "DJ CHATTER", "ANNOUNCER", "IDS", "ADVERTS", "WEATHER",
             "MORNING", "EVENING", "NIGHT", "OTHER", "FOG", "RAIN", "STORM", "SUN"
         )
+
+        private fun isGroupDiscoverable(candidate: StationGroup): Boolean {
+            return candidate.generation in 1..4 && (candidate.stationList.isNotEmpty() || candidate.isIndexing)
+        }
+
+        /**
+         * Non-blocking progressive root scan used on fresh install / cache miss.
+         * Runs lightweight folder signature detection in parallel (`limitedParallelism(3)`),
+         * emits fast series immediately via [onGroupDiscovered], and emits a placeholder card
+         * for uncached RPF9 archives while indexing them asynchronously via [onGroupUpdated].
+         */
+        @OptIn(ExperimentalCoroutinesApi::class)
+        suspend fun scanRootDirectoryProgressive(
+            rootDoc: DocumentFile?,
+            context: Context,
+            scope: CoroutineScope,
+            onGroupDiscovered: suspend (StationGroup) -> Unit,
+            onGroupUpdated: suspend (StationGroup) -> Unit
+        ): ArrayList<StationGroup> {
+            GTRadioLogger.init(context)
+            val scanStart = System.currentTimeMillis()
+            val results = ArrayList<StationGroup>()
+            if (rootDoc == null || !rootDoc.isDirectory) {
+                GTRadioLogger.log("scanRootDirectoryProgressive: rootDoc is null or not a directory (${rootDoc?.uri})")
+                return results
+            }
+
+            GTRadioLogger.log("scanRootDirectoryProgressive: Starting progressive scan at '${rootDoc.name}'")
+
+            val rootChildren = withContext(Dispatchers.IO) {
+                try {
+                    rootDoc.listFiles().filter { it.isDirectory }
+                } catch (e: Exception) {
+                    GTRadioLogger.log("scanRootDirectoryProgressive: Failed listing children of '${rootDoc.name}'", e)
+                    emptyList()
+                }
+            }
+
+            val audioDir = rootChildren.firstOrNull { it.name.equals("Audio", ignoreCase = true) }
+            val candidatesToScan: List<DocumentFile>
+            val recursiveFallback: Boolean
+            if (audioDir != null) {
+                GTRadioLogger.log("scanRootDirectoryProgressive: Found direct 'Audio' directory, scanning children in parallel")
+                candidatesToScan = withContext(Dispatchers.IO) {
+                    try {
+                        audioDir.listFiles().filter { child ->
+                            if (!child.isDirectory) return@filter false
+                            val cName = (child.name ?: "").uppercase(Locale.ROOT)
+                            !cName.startsWith(".") && cName !in SKIP_DIRS
+                        }
+                    } catch (e: Exception) {
+                        GTRadioLogger.log("scanRootDirectoryProgressive: Failed listing Audio children", e)
+                        emptyList()
+                    }
+                }
+                recursiveFallback = false
+            } else {
+                val rootCandidate = withContext(Dispatchers.IO) {
+                    StationGroup(rootDoc, context, skipScan = false, deferColdRpf9 = true)
+                }
+                if (isGroupDiscoverable(rootCandidate)) {
+                    results.add(rootCandidate)
+                    onGroupDiscovered(rootCandidate)
+                    if (rootCandidate.isIndexing) {
+                        rootCandidate.startRpf9IndexingAsync(scope, onGroupUpdated)
+                    }
+                    GTRadioLogger.log("scanRootDirectoryProgressive: Root itself is valid group '${rootCandidate.groupName}' in ${System.currentTimeMillis() - scanStart}ms")
+                    return results
+                }
+                candidatesToScan = rootChildren.filter { child ->
+                    val cName = (child.name ?: "").uppercase(Locale.ROOT)
+                    !cName.startsWith(".") && cName !in SKIP_DIRS
+                }
+                recursiveFallback = true
+            }
+
+            val resultsLock = Any()
+            val scanDispatcher = Dispatchers.IO.limitedParallelism(3)
+            coroutineScope {
+                val jobs = candidatesToScan.map { child ->
+                    async(scanDispatcher) {
+                        val found = ArrayList<StationGroup>()
+                        val direct = StationGroup(child, context, skipScan = false, deferColdRpf9 = true)
+                        if (isGroupDiscoverable(direct)) {
+                            found.add(direct)
+                        } else if (!recursiveFallback) {
+                            val subDirs = try {
+                                child.listFiles().filter { it.isDirectory }
+                            } catch (_: Exception) {
+                                emptyList()
+                            }
+                            val hasAudioOrStreams = subDirs.any {
+                                val sName = it.name?.uppercase(Locale.ROOT) ?: ""
+                                sName == "AUDIO" || sName == "STREAMS"
+                            }
+                            if (hasAudioOrStreams) {
+                                for (sub in subDirs) {
+                                    val sName = (sub.name ?: "").uppercase(Locale.ROOT)
+                                    if (sName.startsWith(".") || sName in SKIP_DIRS) continue
+                                    if (sName == "AUDIO" || sName == "STREAMS") {
+                                        val subCand = StationGroup(sub, context, skipScan = false, deferColdRpf9 = true)
+                                        if (isGroupDiscoverable(subCand)) {
+                                            found.add(subCand)
+                                        } else if (sName == "AUDIO") {
+                                            val subStreams = try {
+                                                sub.listFiles().find { it.isDirectory && it.name?.equals("streams", ignoreCase = true) == true }
+                                            } catch (_: Exception) { null }
+                                            if (subStreams != null) {
+                                                val streamsCand = StationGroup(subStreams, context, skipScan = false, deferColdRpf9 = true)
+                                                if (isGroupDiscoverable(streamsCand)) {
+                                                    found.add(streamsCand)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            // Depth 2 fallback for non-Audio root layouts
+                            val subDirs = try {
+                                child.listFiles().filter { it.isDirectory }
+                            } catch (_: Exception) {
+                                emptyList()
+                            }
+                            for (sub in subDirs) {
+                                val sName = (sub.name ?: "").uppercase(Locale.ROOT)
+                                if (sName.startsWith(".") || sName in SKIP_DIRS) continue
+                                val subCand = StationGroup(sub, context, skipScan = false, deferColdRpf9 = true)
+                                if (isGroupDiscoverable(subCand)) {
+                                    found.add(subCand)
+                                }
+                            }
+                        }
+
+                        for (g in found) {
+                            synchronized(resultsLock) {
+                                results.add(g)
+                            }
+                            onGroupDiscovered(g)
+                            if (g.isIndexing) {
+                                g.startRpf9IndexingAsync(scope, onGroupUpdated)
+                            }
+                        }
+                    }
+                }
+                jobs.awaitAll()
+            }
+
+            results.sortBy { it.groupName }
+            GTRadioLogger.log(
+                "scanRootDirectoryProgressive: Initial discovery finished in ${System.currentTimeMillis() - scanStart}ms, " +
+                    "found ${results.size} group(s) (indexing=${results.count { it.isIndexing }})"
+            )
+            return results
+        }
 
         fun scanRootDirectory(rootDoc: DocumentFile?, context: Context): ArrayList<StationGroup> {
             GTRadioLogger.init(context)
@@ -955,14 +1117,27 @@ init {
             } catch (e: Exception) {
                 emptyArray()
             }
-            val detectedRpf9Source = detectRpf9Archives(rpfScanFiles)
-            val detectedRpf7Files = if (detectedRpf9Source == null) detectRpf7Rpfs(rpfScanFiles) else emptyList()
-            val detectedRpf7Dlc = if (detectedRpf9Source == null) detectRpf7DlcStations(rpfScanFiles) else emptyList()
+            // Run RPF7 / RPF3 detection ONCE to avoid redundant legacy guard passes inside detectRpf9Archives
+            val detectedRpf7Files = detectRpf7Rpfs(rpfScanFiles)
+            val detectedRpf7Dlc = detectRpf7DlcStations(rpfScanFiles)
             val hasRpf7 = detectedRpf7Files.isNotEmpty() || detectedRpf7Dlc.isNotEmpty()
-            val detectedRpfFiles = if (detectedRpf9Source == null && !hasRpf7) detectRpf3Rpfs(rpfScanFiles) else emptyList()
-            val detectedGen1Pair = if (detectedRpf9Source == null && !hasRpf7 && detectedRpfFiles.isEmpty()) detectGen1RawFiles(rpfScanFiles) else null
+            val detectedRpfFiles = if (!hasRpf7) detectRpf3Rpfs(rpfScanFiles) else emptyList()
+            val detectedRpf9Source = if (!hasRpf7 && detectedRpfFiles.isEmpty()) {
+                detectRpf9Archives(rpfScanFiles, skipLegacyGuard = true)
+            } else {
+                null
+            }
+            val detectedGen1Pair = if (!hasRpf7 && detectedRpfFiles.isEmpty() && detectedRpf9Source == null) {
+                detectGen1RawFiles(rpfScanFiles)
+            } else {
+                null
+            }
             if (detectedRpf9Source != null) {
-                setupRpf9Group(rpfScanFiles, detectedRpf9Source)
+                if (deferColdRpf9 && !Rpf9ArchiveScanner.hasWarmCache(context, detectedRpf9Source)) {
+                    setupPendingRpf9Group(rpfScanFiles, detectedRpf9Source)
+                } else {
+                    setupRpf9Group(rpfScanFiles, detectedRpf9Source)
+                }
             } else if (hasRpf7) {
                 setupRpf7Group(rpfScanFiles, detectedRpf7Files, detectedRpf7Dlc)
             } else if (detectedRpfFiles.isNotEmpty()) {
@@ -971,17 +1146,12 @@ init {
                 setupGen1RawGroup(rpfScanFiles, detectedGen1Pair.first, detectedGen1Pair.second)
             } else {
 
-            val simpleFiles = try {
-                folderDoc.listSimpleFiles(context)
-            } catch (e: Exception) {
-                GTRadioLogger.log("StationGroup.init: listSimpleFiles failed on '${folderDoc.name}', falling back to listFiles()", e)
-                try {
-                    folderDoc.listFiles().map {
-                        SimpleFileInfo(it.uri, it.name ?: "", it.uri.lastPathSegment ?: "", it.isDirectory)
-                    }.toTypedArray()
-                } catch (_: Exception) {
-                    emptyArray()
-                }
+            val simpleFiles = if (rpfScanFiles.isNotEmpty()) rpfScanFiles else try {
+                folderDoc.listFiles().map {
+                    SimpleFileInfo(it.uri, it.name ?: "", it.uri.lastPathSegment ?: "", it.isDirectory)
+                }.toTypedArray()
+            } catch (_: Exception) {
+                emptyArray()
             }
 
             if (!detectGen2RawStreams(simpleFiles)) {
@@ -1227,11 +1397,16 @@ init {
      * 2 subfolders deep, with a strict RPF7/RPF3 isolation guard so legacy archive/AWC folders
      * can NEVER be misclassified as Gen4.
      */
-    private fun detectRpf9Archives(files: Array<SimpleFileInfo>): Rpf9ArchiveSource? {
+    private fun detectRpf9Archives(
+        files: Array<SimpleFileInfo>,
+        skipLegacyGuard: Boolean = false
+    ): Rpf9ArchiveSource? {
         // Strict RPF7 / RPF3 Isolation Guard FIRST
-        if (detectRpf7Rpfs(files).isNotEmpty() ||
-            detectRpf7DlcStations(files).isNotEmpty() ||
-            detectRpf3Rpfs(files).isNotEmpty()
+        if (!skipLegacyGuard && (
+            detectRpf7Rpfs(files).isNotEmpty() ||
+                detectRpf7DlcStations(files).isNotEmpty() ||
+                detectRpf3Rpfs(files).isNotEmpty()
+            )
         ) {
             return null
         }
@@ -1567,6 +1742,86 @@ init {
         )
     }
 
+    private fun setupPendingRpf9Group(
+        allFiles: Array<SimpleFileInfo>,
+        source: Rpf9ArchiveSource
+    ) {
+        isRpf9Group = true
+        generation = 4
+        rpf9ArchiveSource = source
+        rpf9AudioUri = source.configRpfUri ?: source.anchorConfigUri
+        rpf9DataUri = source.dataRpfUri
+        pendingRpf9ScanFiles = allFiles
+        cachedFolderFingerprint = computeFolderFingerprint(folderDoc, context, allFiles) ?: ""
+        groupName = folderDoc.name?.takeIf { it.isNotBlank() } ?: "RPF9 Radio"
+        val archiveId = Rpf9StreamRegistry.registerSource(
+            context.applicationContext,
+            source.anchorConfigUri,
+            source.packFiles.map { it.uri }
+        )
+        mediaId = "rpf9_$archiveId"
+        isIndexing = true
+        isValid = true
+
+        val themePack = DynamicThemeManager.getCachedThemeForSeries(groupName)
+        val logoUri = allFiles.find { !it.isDirectory && it.name.uppercase(Locale.ROOT).contains("LOGO") }?.uri
+            ?: themePack?.groupLogoUri
+        val groupMeta = MediaMetadata.Builder()
+            .setTitle(groupName)
+            .setDisplayTitle(groupName)
+            .setSubtitle("Indexing audio archive...")
+            .setIsPlayable(false)
+            .setIsBrowsable(true)
+            .apply {
+                if (logoUri != null) setArtworkUri(logoUri)
+            }
+            .setExtras(Bundle().apply {
+                putString("media_id", mediaId)
+                putBoolean("is_indexing", true)
+            })
+            .build()
+        mediaItem = MediaItem.Builder().setMediaId(mediaId).setMediaMetadata(groupMeta).build()
+        GTRadioLogger.log("[SCAN] Emitted live indexing card for Gen4 group '$groupName' ($mediaId)")
+    }
+
+    internal fun startRpf9IndexingAsync(
+        scope: CoroutineScope,
+        onCompleted: suspend (StationGroup) -> Unit
+    ): Deferred<Rpf9SeriesIndex?> {
+        rpf9IndexDeferred?.let { return it }
+        synchronized(rpf9IndexingLock) {
+            rpf9IndexDeferred?.let { return it }
+            val deferred = scope.async(Dispatchers.IO) {
+                val idx = completeRpf9IndexingSync()
+                onCompleted(this@StationGroup)
+                idx
+            }
+            rpf9IndexDeferred = deferred
+            return deferred
+        }
+    }
+
+    private fun completeRpf9IndexingSync(): Rpf9SeriesIndex? {
+        val source = rpf9ArchiveSource ?: return null
+        val files = pendingRpf9ScanFiles ?: try {
+            folderDoc.listSimpleFiles(context)
+        } catch (_: Exception) {
+            emptyArray()
+        }
+        val index = Rpf9ArchiveScanner.loadOrScan(context, source)
+        if (index == null || index.stations.isEmpty()) {
+            GTRadioLogger.w("completeRpf9IndexingSync: Scan produced 0 stations for '$groupName'")
+            isIndexing = false
+            isValid = false
+            pendingRpf9ScanFiles = null
+            return null
+        }
+        populateRpf9FromIndex(files, source, index)
+        isIndexing = false
+        pendingRpf9ScanFiles = null
+        return index
+    }
+
     private fun setupRpf9Group(
         allFiles: Array<SimpleFileInfo>,
         source: Rpf9ArchiveSource
@@ -1577,14 +1832,23 @@ init {
             isValid = false
             return
         }
+        populateRpf9FromIndex(allFiles, source, index)
+    }
 
+    private fun populateRpf9FromIndex(
+        allFiles: Array<SimpleFileInfo>,
+        source: Rpf9ArchiveSource,
+        index: Rpf9SeriesIndex
+    ) {
         isRpf9Group = true
         generation = 4
         rpf9ArchiveSource = source
         rpf9AudioUri = source.configRpfUri ?: source.anchorConfigUri
         rpf9DataUri = source.dataRpfUri
         rpf9SeriesIndex = index
-        cachedFolderFingerprint = computeFolderFingerprint(folderDoc, context, allFiles) ?: ""
+        if (cachedFolderFingerprint.isBlank()) {
+            cachedFolderFingerprint = computeFolderFingerprint(folderDoc, context, allFiles) ?: ""
+        }
         groupName = folderDoc.name?.takeIf { it.isNotBlank() } ?: "RPF9 Radio"
         mediaId = "rpf9_${index.archiveId}"
 
@@ -1592,9 +1856,12 @@ init {
         Rpf9TtpfIconLoader.extractOrLoadIcons(context, index.archiveId, allFiles, index, folderDoc)
 
         val dynamicThemeEnabled = DynamicThemeManager.isDynamicThemeEnabled(context)
-        val themePack = DynamicThemeManager.findThemePackForIcons(context, groupName)
+        val themePack = DynamicThemeManager.getCachedThemeForSeries(groupName)
         val logoUri = allFiles.find { !it.isDirectory && it.name.uppercase(Locale.ROOT).contains("LOGO") }?.uri
             ?: themePack?.groupLogoUri
+
+        val rebuiltStations = ArrayList<MediaItem>(index.stations.size)
+        val rebuiltHashes = HashMap<String, Int>(index.stations.size * 2)
 
         for (st in index.stations) {
             val hashHex = String.format(Locale.ROOT, "%08x", st.stationHash)
@@ -1626,10 +1893,14 @@ init {
                 })
                 .build()
 
-            stationList.add(MediaItem.Builder().setMediaId(stMediaId).setMediaMetadata(meta).build())
-            rpf9StationHashes[stMediaId] = st.stationHash
-            rpf9StationHashes[st.displayName] = st.stationHash
+            rebuiltStations.add(MediaItem.Builder().setMediaId(stMediaId).setMediaMetadata(meta).build())
+            rebuiltHashes[stMediaId] = st.stationHash
+            rebuiltHashes[st.displayName] = st.stationHash
         }
+
+        stationList = rebuiltStations
+        rpf9StationHashes.clear()
+        rpf9StationHashes.putAll(rebuiltHashes)
 
         if (stationList.isNotEmpty()) {
             val groupMeta = MediaMetadata.Builder()
@@ -1642,11 +1913,53 @@ init {
                 }
                 .setExtras(Bundle().apply {
                     putString("media_id", mediaId)
+                    putBoolean("is_indexing", false)
                 })
                 .build()
             mediaItem = MediaItem.Builder().setMediaId(mediaId).setMediaMetadata(groupMeta).build()
             isValid = true
         }
+    }
+
+    /**
+     * Patches group logo & station icons from the already-warmed [DynamicThemeManager] cache
+     * without performing any SAF I/O. Returns `true` if any artwork URI changed.
+     */
+    fun applyThemeArtworkFromCache(ctx: Context): Boolean {
+        val pack = DynamicThemeManager.getCachedThemeForSeries(groupName) ?: return false
+        var changed = false
+        val dynamicEnabled = DynamicThemeManager.isDynamicThemeEnabled(ctx)
+        if (::mediaItem.isInitialized && mediaItem.mediaMetadata.artworkUri == null && pack.groupLogoUri != null) {
+            val curMeta = mediaItem.mediaMetadata
+            val updatedMeta = curMeta.buildUpon().setArtworkUri(pack.groupLogoUri).build()
+            mediaItem = mediaItem.buildUpon().setMediaMetadata(updatedMeta).build()
+            changed = true
+        }
+        val rpf9ArchiveId = rpf9SeriesIndex?.archiveId
+        val updatedList = ArrayList<MediaItem>(stationList.size)
+        for (st in stationList) {
+            val curUri = st.mediaMetadata.artworkUri
+            val title = st.mediaMetadata.title?.toString().orEmpty()
+            val themeIconUri = DynamicThemeManager.resolveStationIconUri(pack.stationIconUris, title)
+            val preferredUri = if (isRpf9Group && rpf9ArchiveId != null) {
+                val nativeIconUri = Rpf9TtpfIconLoader.getCachedIconUri(rpf9ArchiveId, title)
+                if (dynamicEnabled) themeIconUri ?: nativeIconUri ?: curUri
+                else nativeIconUri ?: themeIconUri ?: curUri
+            } else {
+                curUri ?: themeIconUri
+            }
+            if (preferredUri != null && preferredUri != curUri) {
+                val newMeta = st.mediaMetadata.buildUpon().setArtworkUri(preferredUri).build()
+                updatedList.add(st.buildUpon().setMediaMetadata(newMeta).build())
+                changed = true
+            } else {
+                updatedList.add(st)
+            }
+        }
+        if (changed) {
+            stationList = updatedList
+        }
+        return changed
     }
 
     fun ensureRpf9SeriesIndex(ctx: Context): Rpf9SeriesIndex? {
@@ -1747,7 +2060,7 @@ init {
         }
         mediaId = UUID.randomUUID().toString()
 
-        val themePack = DynamicThemeManager.findThemeForSeries(context, groupName)
+        val themePack = DynamicThemeManager.getCachedThemeForSeries(groupName)
         val logoUri = allFiles.find { !it.isDirectory && it.name.uppercase().contains("LOGO") }?.uri
             ?: themePack?.groupLogoUri
 
@@ -1937,11 +2250,9 @@ init {
         groupName = if (isEflc) "GTA: Episodes from Liberty City (PC)" else "GTA IV (PC)"
         mediaId = UUID.randomUUID().toString()
 
-        val themePack = DynamicThemeManager.findThemeForSeries(context, groupName)
+        val themePack = DynamicThemeManager.getCachedThemeForSeries(groupName)
         val logoUri = allFiles.find { !it.isDirectory && it.name.uppercase().contains("LOGO") }?.uri
             ?: themePack?.groupLogoUri
-        val logoBitmap = DynamicThemeManager.loadBitmap(context, logoUri, 512)
-            ?: FileUtils.getBitmapFromUri(context.contentResolver, logoUri)
 
         data class PendingRpfStation(val stationKey: String, val displayName: String, val archive: Rpf3Archive)
         val pendingStations = ArrayList<PendingRpfStation>()
@@ -2271,11 +2582,9 @@ init {
             tryAutoImportKeys()
         }
 
-        val themePack = DynamicThemeManager.findThemeForSeries(context, groupName)
+        val themePack = DynamicThemeManager.getCachedThemeForSeries(groupName)
         val logoUri = allFiles.find { !it.isDirectory && it.name.uppercase().contains("LOGO") }?.uri
             ?: themePack?.groupLogoUri
-        val logoBitmap = DynamicThemeManager.loadBitmap(context, logoUri, 512)
-            ?: FileUtils.getBitmapFromUri(context.contentResolver, logoUri)
 
         for (f in allFiles) {
             if (f.isDirectory) continue
@@ -2591,12 +2900,12 @@ init {
     private fun getGen2RawStationsList(): ArrayList<MediaItem> {
         val list = ArrayList<MediaItem>()
 
+        val themePack = DynamicThemeManager.getCachedThemeForSeries(groupName)
         for ((code, _) in rawStreamUris) {
             if (code == "ADVERTS") continue
             val stName = Gen2MetadataRepository.defaultStations[code]?.first ?: code
             val mediaId = "${folderDoc.uri}#SA_RAW#$code"
 
-            val themePack = DynamicThemeManager.findThemeForSeries(context, groupName)
             val iconUri = themePack?.let { DynamicThemeManager.resolveStationIconUri(it.stationIconUris, stName) }
             val metadata = MediaMetadata.Builder()
                 .setTitle(stName)
@@ -2621,7 +2930,7 @@ init {
     }
 
     private fun getMediaItem(folderDoc: DocumentFile, simpleFiles: Array<SimpleFileInfo>, groupName: String): MediaItem {
-        val themePack = DynamicThemeManager.findThemeForSeries(context, groupName)
+        val themePack = DynamicThemeManager.getCachedThemeForSeries(groupName)
         val logoUri = simpleFiles.find { x -> !x.isDirectory && x.name.uppercase().contains("LOGO") }?.uri ?: themePack?.groupLogoUri
 
         val metadata = MediaMetadata.Builder()
@@ -2737,17 +3046,19 @@ init {
             val all = (shared + stations).distinct()
             if (all.isEmpty()) return
 
-            GTRadioLogger.log("[SCAN] Pre-warming ${all.size} RPF7 TOC(s) for '$groupName'...")
+            GTRadioLogger.log("[SCAN] Pre-warming ${all.size} RPF7 TOC(s) for '$groupName' (playback-priority gated)...")
             withContext(StationDispatchers.prewarmDispatcher) {
                 Rpf7MetadataRepository.ensureLoaded(context)
-                coroutineScope {
-                    for (arch in all) {
-                        if (!isActive) break
-                        launch {
-                            if (isActive && !arch.isIndexed) {
-                                arch.ensureIndexed()
-                            }
-                        }
+                for (arch in all) {
+                    if (!isActive) break
+                    if (arch.isIndexed) continue
+                    RadioTelemetryBridge.awaitPrewarmSlot(allowSettledPlayback = true)
+                    if (!isActive) break
+                    arch.ensureIndexed()
+                    if (RadioTelemetryBridge.isPlaybackOrTuneActive.get()) {
+                        delay(150L)
+                    } else {
+                        yield()
                     }
                 }
             }
@@ -2770,17 +3081,19 @@ init {
             val all = (shared + stations).distinct()
             if (all.isEmpty()) return
 
-            GTRadioLogger.log("[SCAN] Pre-warming ${all.size} RPF3 TOC(s) for '$groupName'...")
+            GTRadioLogger.log("[SCAN] Pre-warming ${all.size} RPF3 TOC(s) for '$groupName' (playback-priority gated)...")
             withContext(StationDispatchers.prewarmDispatcher) {
                 Rpf3MetadataRepository.ensureLoaded(context)
-                coroutineScope {
-                    for (arch in all) {
-                        if (!isActive) break
-                        launch {
-                            if (isActive && !arch.isIndexed) {
-                                arch.ensureIndexed()
-                            }
-                        }
+                for (arch in all) {
+                    if (!isActive) break
+                    if (arch.isIndexed) continue
+                    RadioTelemetryBridge.awaitPrewarmSlot(allowSettledPlayback = true)
+                    if (!isActive) break
+                    arch.ensureIndexed()
+                    if (RadioTelemetryBridge.isPlaybackOrTuneActive.get()) {
+                        delay(150L)
+                    } else {
+                        yield()
                     }
                 }
             }

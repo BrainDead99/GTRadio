@@ -261,6 +261,10 @@ class Rpf3Archive(
 
     private val indexLock = Any()
 
+    private val tocCacheId: String by lazy {
+        Rpf3TocCache.buildCacheId(rpfName, sourceUri)
+    }
+
     fun ensureIndexed() {
         if (indexed) return
         synchronized(indexLock) {
@@ -271,6 +275,31 @@ class Rpf3Archive(
     private fun ensureIndexedLocked() {
         if (indexed) return
         Rpf3MetadataRepository.ensureLoaded(context)
+
+        val keysUnlocked = Rpf3KeyManager.isUnlocked(context)
+        val fingerprint = if (keysUnlocked) {
+            Rpf3TocCache.buildFingerprint(context, rpfName, sourceUri)
+        } else {
+            null
+        }
+
+        if (keysUnlocked && fingerprint != null) {
+            Rpf3TocCache.read(context, tocCacheId, fingerprint)?.let { cached ->
+                entries.clear()
+                bankSubTracks.clear()
+                for ((k, e) in cached.entries) {
+                    entries[k] = e
+                }
+                for (rec in cached.bankSubTracks) {
+                    bankSubTracks[rec.mapKey] = rec.subTrack
+                }
+                if (entries.isNotEmpty() || bankSubTracks.isNotEmpty()) {
+                    indexed = true
+                    return
+                }
+            }
+        }
+
         try {
             entries.clear()
             bankSubTracks.clear()
@@ -280,9 +309,17 @@ class Rpf3Archive(
                     ok = indexRpf(ch)
                 }
             }
-            if (ok) {
+            if (ok && (entries.isNotEmpty() || bankSubTracks.isNotEmpty())) {
                 indexed = true
                 GTRadioLogger.log("Rpf3Archive[$rpfName]: Indexed ${entries.size} entries and ${bankSubTracks.size} bank sub-tracks")
+                if (Rpf3KeyManager.isUnlocked(context)) {
+                    val fp = fingerprint ?: Rpf3TocCache.buildFingerprint(context, rpfName, sourceUri)
+                    val payload = Rpf3TocCache.CachePayload(
+                        entries = entries.entries.map { it.key to it.value },
+                        bankSubTracks = bankSubTracks.entries.map { Rpf3TocCache.CachedSubTrackRecord(it.key, it.value) }
+                    )
+                    Rpf3TocCache.write(context, tocCacheId, fp, payload)
+                }
             } else {
                 entries.clear()
                 bankSubTracks.clear()

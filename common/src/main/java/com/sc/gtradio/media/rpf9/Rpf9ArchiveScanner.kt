@@ -829,6 +829,30 @@ object Rpf9ArchiveScanner {
     }
 
     /**
+     * Fast O(1) warm-cache probe used by progressive folder discovery to decide whether this
+     * RPF9 folder can hydrate immediately (`< 50 ms`) or should emit a live placeholder card
+     * while the cold archive scan runs asynchronously on [Dispatchers.IO].
+     */
+    fun hasWarmCache(context: Context, source: Rpf9ArchiveSource): Boolean {
+        val appCtx = context.applicationContext
+        val packUris = source.packFiles.map { it.uri }
+        val archiveId = Rpf9StreamRegistry.registerSource(appCtx, source.anchorConfigUri, packUris)
+        if (memoryCache.containsKey(archiveId)) return true
+        val file = cacheFile(appCtx, archiveId)
+        if (!file.isFile || file.length() < 16L) return false
+        val expectedKey = buildSourceCacheKey(appCtx, archiveId, source)
+        return try {
+            DataInputStream(BufferedInputStream(FileInputStream(file), 1024)).use { dis ->
+                dis.readInt() == CACHE_MAGIC &&
+                    dis.readInt() == CACHE_FORMAT_VERSION &&
+                    dis.readUTF() == expectedKey
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
      * Universal entry point (Modes 1, 2 & 3): loads the [Rpf9SeriesIndex] from in-memory cache,
      * persistent binary cache v6 (`< 50 ms`), or executes the zero-decryption scan.
      */

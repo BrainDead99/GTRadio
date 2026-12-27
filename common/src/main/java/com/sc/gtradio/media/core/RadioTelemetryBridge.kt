@@ -3,10 +3,13 @@ package com.sc.gtradio.media.core
 import android.os.SystemClock
 import com.sc.gtradio.media.SeriesEra
 import com.sc.gtradio.media.WeatherState
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 data class RadioHardwareTelemetry(
@@ -39,6 +42,83 @@ object RadioTelemetryBridge {
 
     fun setLibraryScanning(scanning: Boolean) {
         _isLibraryScanning.value = scanning
+    }
+
+    // Cooperative playback-priority gate so background archive pre-warming immediately yields
+    // whenever a station is preparing, switching, buffering, or actively playing audio.
+    private val _isPlaybackOrTuneActive = MutableStateFlow(false)
+    val isPlaybackOrTuneActiveFlow: StateFlow<Boolean> = _isPlaybackOrTuneActive.asStateFlow()
+    val isPlaybackOrTuneActive = AtomicBoolean(false)
+
+    @Volatile
+    private var tuningOrPreparingFlag = false
+
+    @Volatile
+    private var activePlaybackFlag = false
+
+    @Volatile
+    private var playbackStartedAtMs = 0L
+
+    private const val PLAYBACK_SETTLE_GRACE_MS = 10_000L
+
+    private fun refreshPlaybackPriorityGate() {
+        val active = tuningOrPreparingFlag || activePlaybackFlag
+        isPlaybackOrTuneActive.set(active)
+        _isPlaybackOrTuneActive.value = active
+    }
+
+    fun setTuningOrPreparing(active: Boolean) {
+        tuningOrPreparingFlag = active
+        if (active) {
+            playbackStartedAtMs = safeElapsedMs()
+        }
+        refreshPlaybackPriorityGate()
+    }
+
+    fun setPlaybackActive(active: Boolean) {
+        if (active && !activePlaybackFlag) {
+            playbackStartedAtMs = safeElapsedMs()
+        }
+        activePlaybackFlag = active
+        refreshPlaybackPriorityGate()
+    }
+
+    fun shouldYieldBackgroundPrewarm(): Boolean {
+        if (tuningOrPreparingFlag) return true
+        if (activePlaybackFlag) return true
+        val started = playbackStartedAtMs
+        if (started > 0L && (safeElapsedMs() - started) < 1_500L) return true
+        return false
+    }
+
+    /**
+     * Suspends background archive TOC pre-warming while playback or station tuning is active.
+     * Resumes gently once playback pauses/stops (or after playback settles if [allowSettledPlayback]
+     * is true) with small cooperative pauses so audio decode and SAF I/O are never starved.
+     */
+    suspend fun awaitPrewarmSlot(allowSettledPlayback: Boolean = false) {
+        while (true) {
+            if (!tuningOrPreparingFlag) {
+                if (!activePlaybackFlag) return
+                if (allowSettledPlayback) {
+                    val elapsed = safeElapsedMs() - playbackStartedAtMs
+                    if (elapsed >= PLAYBACK_SETTLE_GRACE_MS) {
+                        return
+                    }
+                    delay((PLAYBACK_SETTLE_GRACE_MS - elapsed).coerceIn(250L, 1_000L))
+                    continue
+                }
+            }
+            // Wait reactively until playback/tuning clears rather than busy-spinning
+            _isPlaybackOrTuneActive.first { !it }
+            delay(250L)
+        }
+    }
+
+    private fun safeElapsedMs(): Long = try {
+        SystemClock.elapsedRealtime()
+    } catch (_: Throwable) {
+        System.currentTimeMillis()
     }
 
     private val consumerCount = AtomicInteger(0)

@@ -2,6 +2,7 @@ package com.sc.gtradio.media.artwork
 
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -252,5 +253,73 @@ class AlbumHintRepositoryUnitTest {
         assertNotNull(noArtHit)
         assertEquals(2026, noArtHit?.year)
         assertEquals("NO_ART", noArtHit?.status)
+    }
+
+    @Test
+    fun pureAsciiFastPathMatchesNfdAndRunsQuickly() {
+        fun referenceNfdLower(s: String): String {
+            val nfd = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD)
+            val sb = StringBuilder(nfd.length)
+            for (c in nfd) {
+                val t = Character.getType(c)
+                if (t != Character.NON_SPACING_MARK.toInt() &&
+                    t != Character.COMBINING_SPACING_MARK.toInt() &&
+                    t != Character.ENCLOSING_MARK.toInt()
+                ) {
+                    sb.append(c.lowercaseChar())
+                }
+            }
+            return sb.toString()
+        }
+
+        val asciiSamples = listOf(
+            "Hall & Oates",
+            "The Cure",
+            "Runnin' Down a Dream",
+            "A\$AP Rocky",
+            "F**k Tha Police",
+            "Out of Touch (Club Remix)"
+        )
+        val unicodeSamples = listOf(
+            "BAÑO MARÍA",
+            "RÓISÍN MURPHY",
+            "ÂME",
+            "ROSALÍA & Arca",
+            "Beyoncé",
+            "Motörhead"
+        )
+
+        for (sample in asciiSamples) {
+            assertTrue("Expected pure ASCII for '$sample'", AlbumHintRepository.isPureAscii(sample))
+            assertEquals(
+                referenceNfdLower(sample),
+                AlbumHintRepository.foldToLowerAsciiOrStripDiacritics(sample)
+            )
+        }
+        for (sample in unicodeSamples) {
+            assertFalse("Expected non-ASCII for '$sample'", AlbumHintRepository.isPureAscii(sample))
+            assertEquals(
+                referenceNfdLower(sample),
+                AlbumHintRepository.foldToLowerAsciiOrStripDiacritics(sample)
+            )
+        }
+
+        assertEquals("bano maria", AlbumHintRepository.normalizeKey("BAÑO MARÍA"))
+        assertEquals("roisin murphy", AlbumHintRepository.normalizeKey("RÓISÍN MURPHY"))
+        assertEquals("ame", AlbumHintRepository.normalizeKey("ÂME"))
+
+        // Speed sanity check for pure-ASCII fast path (pre-allocated inputs + JIT warmup)
+        val benchInputs = Array(2_500) { i -> "Artist Name $i - Track Title $i" }
+        repeat(200) { idx ->
+            AlbumHintRepository.foldToLowerAsciiOrStripDiacritics(benchInputs[idx])
+        }
+        val startNs = System.nanoTime()
+        var totalLen = 0
+        for (s in benchInputs) {
+            totalLen += AlbumHintRepository.foldToLowerAsciiOrStripDiacritics(s).length
+        }
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+        assertTrue(totalLen > 0)
+        assertTrue("Expected 2,500 pure-ASCII fast-path folds in <500ms, took ${elapsedMs}ms", elapsedMs < 500L)
     }
 }

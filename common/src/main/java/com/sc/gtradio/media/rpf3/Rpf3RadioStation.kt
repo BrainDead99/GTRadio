@@ -179,6 +179,8 @@ private val RPF3_INTRO_ALIASES = mapOf(
     private val nightDjList = ArrayList<Rpf3ClipRef>()
 
     private val allSongItems = ArrayList<Rpf3SongItem>()
+    @Volatile private var tracklistIndexed = false
+    private val tracklistSongItems = ArrayList<Rpf3SongItem>()
     private val stationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var activeDecodeJob: Job? = null
     private var seamlessPrepareJob: Job? = null
@@ -347,6 +349,101 @@ private val RPF3_INTRO_ALIASES = mapOf(
         ep2SfxArchive?.materializeAudioUri(keyOrScoped)?.let { return it }
         extraTracksArchive?.materializeAudioUri(keyOrScoped)?.let { return it }
         return null
+    }
+
+    /**
+     * Lightweight Tracklist-only indexing path: indexes ONLY this station's music/talk entries
+     * and never touches `RADIO_ADVERTS.rpf`, `RADIO_NEWS.rpf`, `RADIO_WEATHER.rpf`, or DJ voice banks.
+     */
+    @Synchronized
+    private fun ensureTracklistIndexed() {
+        if (initialized || tracklistIndexed) return
+        Rpf3MetadataRepository.ensureLoaded(context)
+        tracklistSongItems.clear()
+
+        val keyLower = stationKey.lowercase(Locale.ROOT)
+        val isDedicatedStationRpf = !stationArchive.rpfName.uppercase(Locale.ROOT).startsWith("EP")
+        if (isDedicatedStationRpf) {
+            for (entry in stationArchive.getFileEntries()) {
+                if (entry.isWaveBank) continue
+                val eName = entry.name.uppercase(Locale.ROOT)
+                if (eName in setOf("TIME", "GENERAL", "INTRO", "TO", "NULLTRACK")) continue
+                if (eName.startsWith("ID_") ||
+                    eName.startsWith("SOLO_") ||
+                    eName.startsWith("MORNING_") ||
+                    eName.startsWith("AFTERNOON_") ||
+                    eName.startsWith("EVENING_") ||
+                    eName.startsWith("NIGHT_") ||
+                    eName.startsWith("TO_AD") ||
+                    eName.startsWith("TO_NEWS") ||
+                    eName.startsWith("TO_WEATHER")
+                ) {
+                    continue
+                }
+                tracklistSongItems.add(Rpf3SongItem(stationArchive, eName, emptyList()))
+            }
+        }
+
+        if (extraTracksArchive != null) {
+            val extraSet = when {
+                keyLower.contains("beat_95") -> Rpf3MetadataRepository.beatExtraTracks
+                keyLower.contains("bobby_konders") -> Rpf3MetadataRepository.massiveBExtraTracks
+                keyLower.contains("dance_mix") -> Rpf3MetadataRepository.electroChocExtraTracks
+                keyLower.contains("ramjam") -> Rpf3MetadataRepository.ramJamExtraTracks
+                else -> emptySet()
+            }
+            if (extraSet.isNotEmpty()) {
+                for (extraName in extraSet) {
+                    if (extraTracksArchive.hasEntry(extraName)) {
+                        tracklistSongItems.add(Rpf3SongItem(extraTracksArchive, extraName, emptyList()))
+                    }
+                }
+            }
+        }
+
+        if (ep1SfxArchive != null) {
+            val ep1Set = when {
+                keyLower.contains("liberty_rock") -> Rpf3MetadataRepository.eflcLibertyRockEp1Tracks
+                keyLower.contains("dance_rock") -> Rpf3MetadataRepository.eflcRadioBrokerEp1Tracks
+                keyLower.contains("hardcore") || keyLower == "eflc_lchc" -> Rpf3MetadataRepository.eflcLchcEp1Tracks
+                keyLower.contains("beat_95") || keyLower == "eflc_beat" -> Rpf3MetadataRepository.eflcBeatEp1Tracks
+                keyLower.contains("wktt") -> Rpf3MetadataRepository.eflcWkttEp1Tracks
+                else -> emptySet()
+            }
+            if (ep1Set.isNotEmpty()) {
+                for (tName in ep1Set) {
+                    if (ep1SfxArchive.hasEntry(tName)) {
+                        tracklistSongItems.add(Rpf3SongItem(ep1SfxArchive, tName, emptyList()))
+                    }
+                }
+            }
+        }
+
+        if (ep2SfxArchive != null) {
+            val ep2Set = when {
+                keyLower.contains("k109") -> Rpf3MetadataRepository.eflcK109Ep2Tracks
+                keyLower.contains("dance_mix") || keyLower == "eflc_electro_choc" -> Rpf3MetadataRepository.eflcElectroChocEp2Tracks
+                keyLower.contains("vladivostok") || keyLower == "eflc_vladivostok" -> Rpf3MetadataRepository.eflcVladivostokEp2Tracks
+                keyLower.contains("san_juan") || keyLower == "eflc_san_juan" -> Rpf3MetadataRepository.eflcSanJuanEp2Tracks
+                keyLower.contains("wktt") -> Rpf3MetadataRepository.eflcWkttEp2Tracks
+                keyLower.contains("lazlow") -> Rpf3MetadataRepository.eflcIntegrityEp2Tracks
+                else -> emptySet()
+            }
+            if (ep2Set.isNotEmpty()) {
+                for (tName in ep2Set) {
+                    if (ep2SfxArchive.hasEntry(tName)) {
+                        tracklistSongItems.add(Rpf3SongItem(ep2SfxArchive, tName, emptyList()))
+                    }
+                }
+            }
+        }
+
+        tracklistIndexed = true
+    }
+
+    private fun getTracklistSongPool(): List<Rpf3SongItem> {
+        ensureTracklistIndexed()
+        return if (initialized) allSongItems else tracklistSongItems
     }
 
     @Synchronized
@@ -2394,12 +2491,14 @@ private val RPF3_INTRO_ALIASES = mapOf(
         return allSongItems.any { isMixEntryName(it.trackName) }
     }
 
-    private fun hasDiscreteEntries(): Boolean {
-        return allSongItems.any {
+    private fun hasDiscreteEntriesIn(pool: List<Rpf3SongItem>): Boolean {
+        return pool.any {
             !isMixEntryName(it.trackName) &&
                 Rpf3MetadataRepository.getTrackMeta(context, it.trackName, stationTitle)?.isTalkShow != true
         }
     }
+
+    private fun hasDiscreteEntries(): Boolean = hasDiscreteEntriesIn(allSongItems)
 
     private fun isPureContinuousMixStation(): Boolean {
         if (!hasMixEntries()) return false
@@ -3413,17 +3512,17 @@ private val RPF3_INTRO_ALIASES = mapOf(
     }
 
     private fun getDiscreteSongItems(): List<Rpf3SongItem> {
-        ensureStationIndexed()
-        if (isTalkRadio || !hasDiscreteEntries()) return emptyList()
-        return allSongItems.filter { item ->
+        val pool = getTracklistSongPool()
+        if (isTalkRadio || !hasDiscreteEntriesIn(pool)) return emptyList()
+        return pool.filter { item ->
             !isMixEntryName(item.trackName) &&
                 Rpf3MetadataRepository.getTrackMeta(context, item.trackName, stationTitle)?.isTalkShow != true
         }
     }
 
     override fun supportsTracklist(): Boolean {
-        ensureStationIndexed()
-        if (isTalkRadio || !hasDiscreteEntries()) return false
+        val pool = getTracklistSongPool()
+        if (isTalkRadio || !hasDiscreteEntriesIn(pool)) return false
         return getDiscreteSongItems().isNotEmpty()
     }
 
@@ -3499,8 +3598,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
 
     override fun supportsTalkTracklist(): Boolean {
         if (!isTalkRadio) return false
-        ensureStationIndexed()
-        return allSongItems.isNotEmpty()
+        return getTracklistSongPool().isNotEmpty()
     }
 
     override fun getTalkSeriesKeys(): List<String> = listOf("gen3_rpf3", "gen3_eflc")
@@ -3517,8 +3615,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
 
     override fun getAvailableTalkEpisodeKeys(): Set<String> {
         if (!isTalkRadio) return emptySet()
-        ensureStationIndexed()
-        return allSongItems.mapTo(HashSet()) { it.trackName }
+        return getTracklistSongPool().mapTo(HashSet()) { it.trackName }
     }
 
     override fun playTalkEpisode(
@@ -3527,8 +3624,8 @@ private val RPF3_INTRO_ALIASES = mapOf(
         onEpisodeFinished: () -> Unit,
         onMetadataReady: (durationMs: Long) -> Unit
     ) {
-        ensureStationIndexed()
-        val targetItem = allSongItems.find { it.trackName.equals(audioKey, ignoreCase = true) } ?: run {
+        val pool = getTracklistSongPool()
+        val targetItem = pool.find { it.trackName.equals(audioKey, ignoreCase = true) } ?: run {
             onEpisodeFinished()
             return
         }

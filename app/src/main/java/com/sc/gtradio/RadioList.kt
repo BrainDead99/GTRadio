@@ -271,6 +271,7 @@ class RadioList : Fragment() {
         override fun onChildrenLoaded(parentId: String, children: List<MediaItem>) {
             if (parentId == stationGroupId) {
                 loadedStations = children
+                _binding?.radioListLoadingProgress?.visibility = View.GONE
                 listAdapter.submitList(children)
                 setupDynamicThemeIfAvailable(children)
             }
@@ -649,13 +650,18 @@ class RadioList : Fragment() {
         } else null
 
         if (loadedStations.isNotEmpty()) {
+            binding.radioListLoadingProgress.visibility = View.GONE
             listAdapter.submitList(loadedStations)
             setupDynamicThemeIfAvailable(loadedStations)
         } else if (cachedPack?.hasFullThemeUi == true) {
+            binding.radioListLoadingProgress.visibility = View.GONE
             detachBuiltInSkin()
             applyDynamicThemeShell(cachedPack)
         } else if (!dynamicEnabled && BuiltInSkin.fromPrefs(requireContext()) != BuiltInSkin.CLASSIC) {
+            binding.radioListLoadingProgress.visibility = View.GONE
             attachBuiltInSkin(BuiltInSkin.fromPrefs(requireContext()), emptyList())
+        } else {
+            binding.radioListLoadingProgress.visibility = View.VISIBLE
         }
 
         musicServiceConnection?.playbackState?.observe(viewLifecycleOwner, playbackStateObserver)
@@ -1879,7 +1885,7 @@ class RadioList : Fragment() {
 
             var artBmp = currentMetadata.iconBitmap
             if (artBmp == null && cleanArtist.isNotBlank() && songTitle.isNotBlank()) {
-                artBmp = AlbumArtDownloader.getCachedAlbumArt(requireContext(), cleanArtist, songTitle)
+                artBmp = AlbumArtDownloader.getMemoryCachedAlbumArt(cleanArtist, songTitle)
             }
             if (artBmp == null) {
                 artBmp = stationOnBitmaps[activeMediaId]
@@ -2002,8 +2008,16 @@ val MediaItemDiffCallback = object : DiffUtil.ItemCallback<MediaItem>() {
     override fun areItemsTheSame(oldItem: MediaItem, newItem: MediaItem): Boolean =
         oldItem.mediaId == newItem.mediaId
 
-    override fun areContentsTheSame(oldItem: MediaItem, newItem: MediaItem) =
-        oldItem.mediaId == newItem.mediaId
+    override fun areContentsTheSame(oldItem: MediaItem, newItem: MediaItem): Boolean {
+        val oldMeta = oldItem.mediaMetadata
+        val newMeta = newItem.mediaMetadata
+        return oldItem.mediaId == newItem.mediaId &&
+            oldMeta.title == newMeta.title &&
+            oldMeta.subtitle == newMeta.subtitle &&
+            oldMeta.artworkUri == newMeta.artworkUri &&
+            (oldMeta.extras?.getBoolean("is_indexing", false) ?: false) ==
+            (newMeta.extras?.getBoolean("is_indexing", false) ?: false)
+    }
 
     override fun getChangePayload(oldItem: MediaItem, newItem: MediaItem): Nothing? = null
 }

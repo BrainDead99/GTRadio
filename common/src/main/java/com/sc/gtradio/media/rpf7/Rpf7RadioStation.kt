@@ -139,6 +139,8 @@ data class Rpf7ClipRef(
     private val nightDjList = ArrayList<Rpf7ClipRef>()
 
     private val allSongItems = ArrayList<Rpf7SongItem>()
+    @Volatile private var tracklistIndexed = false
+    private val tracklistSongItems = ArrayList<Rpf7SongItem>()
     private val stationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var activeDecodeJob: Job? = null
     private var seamlessPrepareJob: Job? = null
@@ -309,6 +311,29 @@ data class Rpf7ClipRef(
         advertsArchive?.materializeAudioUri(keyOrScoped)?.let { return it }
         newsArchive?.materializeAudioUri(keyOrScoped)?.let { return it }
         return null
+    }
+
+    /**
+     * Lightweight Tracklist-only indexing path: indexes ONLY this station's music/talk archive
+     * entries and never touches shared `RADIO_ADVERTS.rpf`, `RADIO_NEWS.rpf`, or DJ voice banks.
+     */
+    @Synchronized
+    private fun ensureTracklistIndexed() {
+        if (initialized || tracklistIndexed) return
+        Rpf7MetadataRepository.ensureLoaded(context)
+        stationArchive.ensureIndexed()
+        tracklistSongItems.clear()
+        for (entry in stationArchive.getFileEntries()) {
+            val stem = entry.name.lowercase(Locale.ROOT).removeSuffix(".awc")
+            if (isNonSongStem(stem)) continue
+            tracklistSongItems.add(Rpf7SongItem(stationArchive, entry.name, emptyList()))
+        }
+        tracklistIndexed = true
+    }
+
+    private fun getTracklistSongPool(): List<Rpf7SongItem> {
+        ensureTracklistIndexed()
+        return if (initialized) allSongItems else tracklistSongItems
     }
 
     @Synchronized
@@ -3064,9 +3089,9 @@ data class Rpf7ClipRef(
     }
 
     private fun getDiscreteSongItems(): List<Rpf7SongItem> {
-        ensureStationIndexed()
+        val pool = getTracklistSongPool()
         if (isTalk() || isMixStation()) return emptyList()
-        return allSongItems.filter { item ->
+        return pool.filter { item ->
             val stem = item.trackName.lowercase(Locale.ROOT).removeSuffix(".awc")
             !isNonSongStem(stem) &&
                 !Rpf7MetadataRepository.getTrackMeta(item.trackName).isContinuousMix
@@ -3074,7 +3099,6 @@ data class Rpf7ClipRef(
     }
 
     override fun supportsTracklist(): Boolean {
-        ensureStationIndexed()
         if (isTalk() || isMixStation()) return false
         return getDiscreteSongItems().isNotEmpty()
     }
@@ -3151,8 +3175,7 @@ data class Rpf7ClipRef(
 
     override fun supportsTalkTracklist(): Boolean {
         if (!isTalk()) return false
-        ensureStationIndexed()
-        return allSongItems.isNotEmpty()
+        return getTracklistSongPool().isNotEmpty()
     }
 
     override fun getTalkSeriesKeys(): List<String> = listOf("gen3_rpf7")
@@ -3164,8 +3187,7 @@ data class Rpf7ClipRef(
 
     override fun getAvailableTalkEpisodeKeys(): Set<String> {
         if (!isTalk()) return emptySet()
-        ensureStationIndexed()
-        return allSongItems.mapTo(HashSet()) { it.trackName }
+        return getTracklistSongPool().mapTo(HashSet()) { it.trackName }
     }
 
     override fun playTalkEpisode(
@@ -3174,9 +3196,9 @@ data class Rpf7ClipRef(
         onEpisodeFinished: () -> Unit,
         onMetadataReady: (durationMs: Long) -> Unit
     ) {
-        ensureStationIndexed()
+        val pool = getTracklistSongPool()
         val keyStem = audioKey.lowercase(Locale.ROOT).removeSuffix(".awc")
-        val targetItem = allSongItems.find {
+        val targetItem = pool.find {
             val itemLower = it.trackName.lowercase(Locale.ROOT)
             itemLower == audioKey.lowercase(Locale.ROOT) || itemLower.removeSuffix(".awc") == keyStem
         } ?: run {

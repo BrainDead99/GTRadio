@@ -45,10 +45,25 @@ class GroupList : Fragment() {
     private var musicServiceConnection: MusicServiceConnection? = null
     private var isFolderScanPending = false
     private var hasReceivedNonEmptyOrFinished = false
+    private var lastSubmittedChildrenSig: String? = null
+
+    private fun buildChildrenSignature(children: List<MediaItem>): String {
+        if (children.isEmpty()) return ""
+        return children.joinToString("|") { item ->
+            val meta = item.mediaMetadata
+            val indexing = meta.extras?.getBoolean("is_indexing", false) ?: false
+            "${item.mediaId}:${meta.title}:${meta.subtitle}:${meta.artworkUri}:$indexing"
+        }
+    }
 
     private val subscriptionCallback = object : SubscriptionCallback() {
         override fun onChildrenLoaded(parentId: String, children: List<MediaItem>) {
             if (_binding == null || !isAdded) return
+            val sig = buildChildrenSignature(children)
+            if (sig == lastSubmittedChildrenSig && children.isNotEmpty()) {
+                return
+            }
+            lastSubmittedChildrenSig = sig
             GTRadioLogger.log("GroupList.onChildrenLoaded: parentId=$parentId, count=${children.size}")
             val hasValidFolder = hasValidLibraryPermission()
             val scanActive = isFolderScanPending || RadioTelemetryBridge.isLibraryScanning.value
@@ -242,29 +257,6 @@ class GroupList : Fragment() {
         super.onResume()
         applySkinTokens()
         updateLibrarySelectedComponents()
-
-        viewLifecycleOwner.lifecycleScope.launch {
-            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                var wasScanning = RadioTelemetryBridge.isLibraryScanning.value
-                RadioTelemetryBridge.isLibraryScanning.collect { scanning ->
-                    if (_binding == null || !isAdded) return@collect
-                    if (scanning) {
-                        isFolderScanPending = true
-                        if (hasValidLibraryPermission() && listAdapter.currentList.isEmpty()) {
-                            showLoadingOverlay(true)
-                            binding.textviewNogroups.visibility = View.INVISIBLE
-                            binding.sadFaceIcon.visibility = View.INVISIBLE
-                        }
-                    } else if (wasScanning) {
-                        isFolderScanPending = false
-                        if (hasValidLibraryPermission() && listAdapter.currentList.isEmpty()) {
-                            reloadRootSubscription()
-                        }
-                    }
-                    wasScanning = scanning
-                }
-            }
-        }
     }
 
     private fun applySkinTokens() {
@@ -347,12 +339,18 @@ class StationGroupMediaItemListAdapter(
     private val itemClickedListener: (MediaItem) -> Unit
 ) : ListAdapter<MediaItem, StationGroupViewHolder>(MediaItemDiffCallback) {
 
+    init {
+        setHasStableIds(true)
+    }
+
     private var skinTokens: SkinStyleTokens? = null
+
+    override fun getItemId(position: Int): Long = getItem(position).mediaId.hashCode().toLong()
 
     fun updateSkinTokens(tokens: SkinStyleTokens?) {
         if (skinTokens != tokens) {
             skinTokens = tokens
-            notifyDataSetChanged()
+            notifyItemRangeChanged(0, itemCount)
         }
     }
 
@@ -367,6 +365,14 @@ class StationGroupMediaItemListAdapter(
         if (payloads.isEmpty()) {
             holder.item = mediaItem
             holder.titleView.text = mediaItem.mediaMetadata.title
+            val subtitle = mediaItem.mediaMetadata.subtitle?.toString().orEmpty()
+            val isIndexing = mediaItem.mediaMetadata.extras?.getBoolean("is_indexing", false) == true
+            if (isIndexing || subtitle.isNotBlank()) {
+                holder.subtitleView.text = subtitle.ifBlank { "Indexing audio archive..." }
+                holder.subtitleView.visibility = View.VISIBLE
+            } else {
+                holder.subtitleView.visibility = View.GONE
+            }
             holder.applySkinTokens(skinTokens)
             val artUri = mediaItem.mediaMetadata.artworkUri
             holder.groupArt.tag = artUri
@@ -404,6 +410,7 @@ class StationGroupViewHolder(
 
     private val cardView: MaterialCardView = binding.root
     val titleView: TextView = binding.groupTitle
+    val subtitleView: TextView = binding.groupSubtitle
     val groupArt: ImageView = binding.groupArt
     var item: MediaItem? = null
 
@@ -419,5 +426,6 @@ class StationGroupViewHolder(
         cardView.strokeWidth = (tokens.cardStrokeWidthDp * density).roundToInt()
         cardView.radius = tokens.cardCornerRadiusDp * density
         titleView.setTextColor(tokens.textPrimary)
+        subtitleView.setTextColor(tokens.textSecondary)
     }
 }

@@ -93,6 +93,7 @@ open class GTRadioMusicService : MediaLibraryService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val scanMutex = Mutex()
+    private var rootNotifyJob: Job? = null
     @Volatile private var groupsLoaded = false
     private var cachedUri: String? = null
     @Volatile private var cacheHydrated = false
@@ -100,6 +101,43 @@ open class GTRadioMusicService : MediaLibraryService() {
     @Volatile private var lastPublishedTracklistMetaKey: String? = null
     private val playbackPrefs by lazy {
         applicationContext.getSharedPreferences("playback_state_prefs", Context.MODE_PRIVATE)
+    }
+
+    private fun scheduleNotifyRootChildrenChanged(
+        alsoNotifyParentId: String? = null,
+        delayMs: Long = 50L
+    ) {
+        if (!::mediaLibrarySession.isInitialized) return
+        rootNotifyJob?.cancel()
+        rootNotifyJob = serviceScope.launch(Dispatchers.Main.immediate) {
+            if (delayMs > 0L) delay(delayMs)
+            val count = synchronized(this@GTRadioMusicService) { stationGroups.size }
+            mediaLibrarySession.notifyChildrenChanged("root", count, null)
+            mediaLibrarySession.notifyChildrenChanged(TracklistContract.ROOT_ID, count, null)
+            if (!alsoNotifyParentId.isNullOrBlank()) {
+                val childCount = synchronized(this@GTRadioMusicService) {
+                    stationGroups.find { it.mediaItem.mediaId == alsoNotifyParentId }?.stationList?.size ?: 0
+                }
+                mediaLibrarySession.notifyChildrenChanged(alsoNotifyParentId, childCount, null)
+            }
+        }
+    }
+
+    private fun patchGroupArtworkFromThemeCache() {
+        val currentGroups = synchronized(this) { ArrayList(stationGroups) }
+        var anyChanged = false
+        for (g in currentGroups) {
+            if (g.applyThemeArtworkFromCache(applicationContext)) {
+                anyChanged = true
+            }
+        }
+        if (anyChanged) {
+            val flat = ArrayList(currentGroups.flatMap { it.stationList })
+            synchronized(this) {
+                fullStationList = flat
+            }
+            scheduleNotifyRootChildrenChanged(delayMs = 30L)
+        }
     }
 
     private lateinit var mediaLibrarySession: MediaLibrarySession
@@ -537,21 +575,22 @@ open class GTRadioMusicService : MediaLibraryService() {
         super.onCreate()
         GTRadioLogger.init(applicationContext)
         AlbumArtDownloader.init(applicationContext)
+        AlbumHintRepository.ensureLoadedAsync(applicationContext, serviceScope)
         serviceScope.launch(Dispatchers.IO) {
-            AlbumHintRepository.ensureLoaded(applicationContext)
+            val sharedPref = PreferenceManager.getDefaultSharedPreferences(applicationContext)
+            sharedPref.registerOnSharedPreferenceChangeListener(sharedPrefListener)
             TalkShowRepository.ensureLoaded(applicationContext)
-            val currentUri = PreferenceManager.getDefaultSharedPreferences(applicationContext)
-                ?.getString(getString(R.string.radio_folders_uri_key), "") ?: ""
-            if (currentUri.isNotBlank()) {
-                val cached = LibraryIndexCache.loadCache(applicationContext, currentUri)
-                if (cached != null) {
-                    DynamicThemeManager.refreshIfNeeded(applicationContext, cached.themeDirUri)
-                }
+            val currentUri = sharedPref.getString(getString(R.string.radio_folders_uri_key), "") ?: ""
+            val themeUri = sharedPref.getString(getString(R.string.dynamic_theme_uri_key), null)
+            val resolvedThemeUri = if (currentUri.isNotBlank()) {
+                LibraryIndexCache.loadCache(applicationContext, currentUri)?.themeDirUri ?: themeUri
+            } else {
+                themeUri
+            }
+            DynamicThemeManager.refreshIfNeededAsync(applicationContext, serviceScope, resolvedThemeUri) {
+                patchGroupArtworkFromThemeCache()
             }
         }
-
-        val sharedPref = PreferenceManager.getDefaultSharedPreferences(applicationContext)
-        sharedPref.registerOnSharedPreferenceChangeListener(sharedPrefListener)
 
         val sessionIntent = packageManager?.getLaunchIntentForPackage(packageName)
         val sessionActivityPendingIntent = sessionIntent?.let {
@@ -754,10 +793,17 @@ open class GTRadioMusicService : MediaLibraryService() {
                             buildTracklistPodcastShowEpisodes(payload)
                         }
                         parentId.isBlank() || parentId == "root" -> {
-                            stationGroups.map { it.mediaItem }
+                            synchronized(this@GTRadioMusicService) {
+                                stationGroups.map { it.mediaItem }
+                            }
                         }
                         else -> {
-                            val group = stationGroups.find { it.mediaItem.mediaId == parentId }
+                            val group = synchronized(this@GTRadioMusicService) {
+                                stationGroups.find { it.mediaItem.mediaId == parentId }
+                            }
+                            if (group != null && group.isIndexing) {
+                                group.rpf9IndexDeferred?.await()
+                            }
                             group?.stationList ?: emptyList()
                         }
                     }
@@ -991,6 +1037,7 @@ open class GTRadioMusicService : MediaLibraryService() {
     fun playMediaId(mediaId: String, extras: Bundle?) {
         if (mediaId.isBlank()) return
 
+        RadioTelemetryBridge.setTuningOrPreparing(true)
         radioPlayer.setTransitionLoading(true)
 
         if (mediaId.startsWith(TracklistContract.SONG_PREFIX)) {
@@ -1310,6 +1357,8 @@ open class GTRadioMusicService : MediaLibraryService() {
     private fun handlePause() {
         cancelPendingSeamlessSwitch(restoreFadeGain = true)
         cancelNeighborPrewarm(discardSnapshots = true)
+        RadioTelemetryBridge.setTuningOrPreparing(false)
+        RadioTelemetryBridge.setPlaybackActive(false)
         radioPlayer.setTransitionLoading(false)
         if (playbackMode == PlaybackMode.TRACKLIST) {
             radioPlayer.pauseInternal()
@@ -1333,6 +1382,8 @@ open class GTRadioMusicService : MediaLibraryService() {
         try {
             cancelPendingSeamlessSwitch(restoreFadeGain = true)
             cancelNeighborPrewarm(discardSnapshots = true)
+            RadioTelemetryBridge.setTuningOrPreparing(false)
+            RadioTelemetryBridge.setPlaybackActive(false)
             Gen3StreamBlockCache.clear()
             Rpf9StreamingDataSource.clearSeekableCache()
             radioPlayer.setTransitionLoading(false)
@@ -1550,6 +1601,7 @@ open class GTRadioMusicService : MediaLibraryService() {
         stationIndex: Int,
         trigger: String = "in_app"
     ) {
+        RadioTelemetryBridge.setTuningOrPreparing(true)
         cancelPendingSeamlessSwitch(restoreFadeGain = false)
         val switchToken = ++stationSwitchToken
         cancelNeighborPrewarm(discardSnapshots = false)
@@ -1768,6 +1820,7 @@ open class GTRadioMusicService : MediaLibraryService() {
         val station = activeTracklistStation ?: return
         val track = activeTracklistTracks[index]
         val reqGen = tracklistRequestGen.incrementAndGet()
+        RadioTelemetryBridge.setTuningOrPreparing(true)
 
         // Stop in-flight decode on previous station and any radio station
         clearTalkPlaybackState()
@@ -1983,6 +2036,7 @@ open class GTRadioMusicService : MediaLibraryService() {
         if (index !in activeTalkEpisodes.indices) return
         val ep = activeTalkEpisodes[index]
         val reqGen = tracklistRequestGen.incrementAndGet()
+        RadioTelemetryBridge.setTuningOrPreparing(true)
 
         if (isPodcastPlayback || ep.isPodcast) {
             val seriesIndex = activePodcastSeriesIndex ?: return
@@ -2249,8 +2303,10 @@ open class GTRadioMusicService : MediaLibraryService() {
                     // Quiet background SAF validation pass
                     serviceScope.launch(Dispatchers.IO) {
                         try {
-                            DynamicThemeManager.refreshIfNeeded(applicationContext, cached.themeDirUri)
-                            AlbumHintRepository.ensureLoaded(applicationContext)
+                            AlbumHintRepository.ensureLoadedAsync(applicationContext, serviceScope)
+                            DynamicThemeManager.refreshIfNeededAsync(applicationContext, serviceScope, cached.themeDirUri) {
+                                patchGroupArtworkFromThemeCache()
+                            }
                             val freshGroups = getStationGroups()
                             val freshSignature = buildLibrarySignature(freshGroups)
                             val freshList = ArrayList(freshGroups.map { x -> x.stationList }.flatten())
@@ -2262,10 +2318,7 @@ open class GTRadioMusicService : MediaLibraryService() {
                             val libraryChanged = freshSignature != hydratedSignature
                             GTRadioLogger.log("[SCAN] LibraryIndexCache: Background SAF validation complete, ${freshGroups.size} group(s), changed=$libraryChanged")
                             if (libraryChanged) {
-                                withContext(Dispatchers.Main.immediate) {
-                                    mediaLibrarySession.notifyChildrenChanged("root", freshGroups.size, null)
-                                    mediaLibrarySession.notifyChildrenChanged(TracklistContract.ROOT_ID, freshGroups.size, null)
-                                }
+                                scheduleNotifyRootChildrenChanged(delayMs = 40L)
                             }
                         } catch (e: Exception) {
                             if (e is CancellationException) throw e
@@ -2275,7 +2328,7 @@ open class GTRadioMusicService : MediaLibraryService() {
                     return@withLock
                 } else {
                     val cacheElapsed = System.currentTimeMillis() - cacheStart
-                    GTRadioLogger.log("[SCAN] LibraryIndexCache MISS: cache check took ${cacheElapsed}ms, running full SAF scan")
+                    GTRadioLogger.log("[SCAN] LibraryIndexCache MISS: cache check took ${cacheElapsed}ms, running progressive SAF scan")
                 }
             }
 
@@ -2283,27 +2336,93 @@ open class GTRadioMusicService : MediaLibraryService() {
             if (currentUri.isNotBlank()) {
                 RadioTelemetryBridge.setLibraryScanning(true)
             }
-            val groups: ArrayList<StationGroup>
+            // Launch hints & theme pack discovery asynchronously — NEVER block fresh-install scanning
+            AlbumHintRepository.ensureLoadedAsync(applicationContext, serviceScope)
+            val themeUri = PreferenceManager.getDefaultSharedPreferences(applicationContext)
+                .getString(applicationContext.getString(R.string.dynamic_theme_uri_key), null)
+            DynamicThemeManager.refreshIfNeededAsync(applicationContext, serviceScope, themeUri) {
+                patchGroupArtworkFromThemeCache()
+            }
+
             try {
-                AlbumHintRepository.ensureLoaded(applicationContext)
-                groups = getStationGroups()
-                val fullList = ArrayList(groups.map { x -> x.stationList }.flatten())
+                if (currentUri.isBlank()) {
+                    synchronized(this) {
+                        stationGroups = ArrayList()
+                        fullStationList = ArrayList()
+                        cachedUri = currentUri
+                        groupsLoaded = true
+                        cacheHydrated = true
+                    }
+                    return@withLock
+                }
+
+                val rootDoc = DocumentFile.fromTreeUri(applicationContext, Uri.parse(currentUri))
+                stationCache.clear()
+                val progressiveGroups = ArrayList<StationGroup>()
+
+                val discovered = StationGroup.scanRootDirectoryProgressive(
+                    rootDoc = rootDoc,
+                    context = applicationContext,
+                    scope = serviceScope,
+                    onGroupDiscovered = { group ->
+                        synchronized(this@GTRadioMusicService) {
+                            if (progressiveGroups.none { it.mediaItem.mediaId == group.mediaItem.mediaId }) {
+                                progressiveGroups.add(group)
+                                progressiveGroups.sortBy { it.groupName }
+                            }
+                            stationGroups = ArrayList(progressiveGroups)
+                            fullStationList = ArrayList(progressiveGroups.flatMap { it.stationList })
+                            cachedUri = currentUri
+                            groupsLoaded = true
+                            cacheHydrated = true
+                        }
+                        scheduleNotifyRootChildrenChanged(delayMs = 40L)
+                    },
+                    onGroupUpdated = { updatedGroup ->
+                        var shouldPersist = false
+                        var snapshotToPersist: List<StationGroup> = emptyList()
+                        synchronized(this@GTRadioMusicService) {
+                            if (!updatedGroup.isValid || updatedGroup.stationList.isEmpty()) {
+                                progressiveGroups.removeAll { it.mediaItem.mediaId == updatedGroup.mediaItem.mediaId }
+                            } else {
+                                updatedGroup.applyThemeArtworkFromCache(applicationContext)
+                            }
+                            progressiveGroups.sortBy { it.groupName }
+                            stationGroups = ArrayList(progressiveGroups)
+                            fullStationList = ArrayList(progressiveGroups.flatMap { it.stationList })
+                            if (progressiveGroups.none { it.isIndexing }) {
+                                shouldPersist = true
+                                snapshotToPersist = ArrayList(progressiveGroups)
+                            }
+                        }
+                        if (shouldPersist && currentUri.isNotBlank()) {
+                            LibraryIndexCache.saveCache(applicationContext, currentUri, snapshotToPersist)
+                        }
+                        scheduleNotifyRootChildrenChanged(
+                            alsoNotifyParentId = updatedGroup.mediaItem.mediaId,
+                            delayMs = 40L
+                        )
+                    }
+                )
+
                 val scanElapsed = System.currentTimeMillis() - scanStart
                 synchronized(this) {
-                    stationGroups = groups
-                    fullStationList = fullList
+                    if (progressiveGroups.isEmpty() && discovered.isNotEmpty()) {
+                        progressiveGroups.addAll(discovered)
+                        progressiveGroups.sortBy { it.groupName }
+                    }
+                    stationGroups = ArrayList(progressiveGroups)
+                    fullStationList = ArrayList(progressiveGroups.flatMap { it.stationList })
                     cachedUri = currentUri
                     groupsLoaded = true
                     cacheHydrated = true
                 }
-                GTRadioLogger.log("[SCAN] LibraryIndexCache MISS: full SAF scan in ${scanElapsed}ms")
-                if (currentUri.isNotBlank()) {
-                    LibraryIndexCache.saveCache(applicationContext, currentUri, groups)
-                    serviceScope.launch(Dispatchers.IO) {
-                        val themeUri = PreferenceManager.getDefaultSharedPreferences(applicationContext)
-                            .getString(applicationContext.getString(R.string.dynamic_theme_uri_key), null)
-                        DynamicThemeManager.refreshIfNeeded(applicationContext, themeUri)
-                    }
+                GTRadioLogger.log(
+                    "[SCAN] LibraryIndexCache MISS: progressive SAF discovery finished in ${scanElapsed}ms " +
+                        "(${discovered.size} group(s), asyncIndexing=${discovered.count { it.isIndexing }})"
+                )
+                if (discovered.none { it.isIndexing }) {
+                    LibraryIndexCache.saveCache(applicationContext, currentUri, discovered)
                 }
             } finally {
                 RadioTelemetryBridge.setLibraryScanning(false)
@@ -2395,29 +2514,56 @@ open class GTRadioMusicService : MediaLibraryService() {
         }
     }
 
-    private fun findTalkShowsForGroup(
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun findTalkShowsForGroup(
         group: StationGroup
     ): List<Pair<TalkTracklistCapableStation, Pair<TalkShowInfo, List<TalkEpisodeInfo>>>> {
         if (!isTalkSupportedGroup(group)) return emptyList()
-        val results = ArrayList<Pair<TalkTracklistCapableStation, Pair<TalkShowInfo, List<TalkEpisodeInfo>>>>()
-        for (stMedia in group.stationList) {
-            val st = getRadioStation(group, stMedia.mediaId)
-            if (st is TalkTracklistCapableStation && st.supportsTalkTracklist()) {
-                val shows = resolveTalkShowsForStation(st)
-                for (show in shows) {
-                    val eps = resolveAvailableShowEpisodes(st, show)
-                    if (eps.isNotEmpty()) {
-                        results.add(st to (show to eps))
-                    }
-                }
-            }
+        if (group.isIndexing) {
+            group.rpf9IndexDeferred?.await()
         }
-        return results
+        val stations = group.stationList.toList()
+        if (stations.isEmpty()) return emptyList()
+        val dispatcher = Dispatchers.IO.limitedParallelism(3)
+        return coroutineScope {
+            stations.map { stMedia ->
+                async(dispatcher) {
+                    val out = ArrayList<Pair<TalkTracklistCapableStation, Pair<TalkShowInfo, List<TalkEpisodeInfo>>>>()
+                    val st = getRadioStation(group, stMedia.mediaId)
+                    if (st is TalkTracklistCapableStation && st.supportsTalkTracklist()) {
+                        val shows = resolveTalkShowsForStation(st)
+                        for (show in shows) {
+                            val eps = resolveAvailableShowEpisodes(st, show)
+                            if (eps.isNotEmpty()) {
+                                out.add(st to (show to eps))
+                            }
+                        }
+                    }
+                    out
+                }
+            }.awaitAll().flatten()
+        }
     }
 
-    private fun buildTracklistRootItems(): List<MediaItem> {
+    private suspend fun buildTracklistRootItems(): List<MediaItem> {
         val items = ArrayList<MediaItem>()
-        for (group in stationGroups) {
+        val currentGroups = synchronized(this) { ArrayList(stationGroups) }
+        for (group in currentGroups) {
+            if (group.isIndexing) {
+                val desc = MediaMetadata.Builder()
+                    .setTitle(group.mediaItem.mediaMetadata.title)
+                    .setSubtitle("Indexing audio archive...")
+                    .setIsBrowsable(true)
+                    .setIsPlayable(false)
+                    .build()
+                items.add(
+                    MediaItem.Builder()
+                        .setMediaId(TracklistContract.GROUP_PREFIX + group.mediaItem.mediaId)
+                        .setMediaMetadata(desc)
+                        .build()
+                )
+                continue
+            }
             var hasTracklistStation = false
             for (stMedia in group.stationList) {
                 val stId = stMedia.mediaId
@@ -2472,43 +2618,55 @@ open class GTRadioMusicService : MediaLibraryService() {
         }
     }
 
-    private fun buildTracklistGroupStations(rawGroupId: String): List<MediaItem> {
-        val group = stationGroups.find { it.mediaItem.mediaId == rawGroupId } ?: return emptyList()
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun buildTracklistGroupStations(rawGroupId: String): List<MediaItem> {
+        val group = synchronized(this) {
+            stationGroups.find { it.mediaItem.mediaId == rawGroupId }
+        } ?: return emptyList()
+        if (group.isIndexing) {
+            group.rpf9IndexDeferred?.await()
+        }
         val rpf9Index = ensureRpf9IndexOnIo(group)
         if (rpf9Index != null) {
             Rpf9TtpfIconLoader.loadCachedIconsOnly(applicationContext, rpf9Index.archiveId)
         }
-        val items = ArrayList<MediaItem>()
-        for (stMedia in group.stationList) {
-            val stId = stMedia.mediaId
-            val st = getRadioStation(group, stId)
-            if (st is TracklistCapableStation && st.supportsTracklist()) {
-                val trackCount = st.getCleanTracks().size
-                val stIconUri = stMedia.mediaMetadata.artworkUri
-                    ?: resolveRpf9OrThemeIconUri(group.groupName, rpf9Index?.archiveId, st.stationName)
-                val extras = Bundle().apply {
-                    putString(TracklistContract.EXTRA_ITEM_TYPE, TracklistContract.ITEM_TYPE_STATION)
-                    putString(TracklistContract.EXTRA_STATION_ID, stId)
-                    putString(TracklistContract.EXTRA_STATION_NAME, st.stationName)
-                    putInt(TracklistContract.EXTRA_STATION_TRACK_COUNT, trackCount)
-                    putInt(TracklistContract.EXTRA_TRACK_COUNT, trackCount)
+        val dispatcher = Dispatchers.IO.limitedParallelism(3)
+        val stationEntries = coroutineScope {
+            group.stationList.map { stMedia ->
+                async(dispatcher) {
+                    val stId = stMedia.mediaId
+                    val st = getRadioStation(group, stId)
+                    if (st is TracklistCapableStation && st.supportsTracklist()) {
+                        val trackCount = st.getCleanTracks().size
+                        val stIconUri = stMedia.mediaMetadata.artworkUri
+                            ?: resolveRpf9OrThemeIconUri(group.groupName, rpf9Index?.archiveId, st.stationName)
+                        val extras = Bundle().apply {
+                            putString(TracklistContract.EXTRA_ITEM_TYPE, TracklistContract.ITEM_TYPE_STATION)
+                            putString(TracklistContract.EXTRA_STATION_ID, stId)
+                            putString(TracklistContract.EXTRA_STATION_NAME, st.stationName)
+                            putInt(TracklistContract.EXTRA_STATION_TRACK_COUNT, trackCount)
+                            putInt(TracklistContract.EXTRA_TRACK_COUNT, trackCount)
+                        }
+                        val meta = MediaMetadata.Builder()
+                            .setTitle(st.stationName)
+                            .setSubtitle("$trackCount tracks")
+                            .setIsBrowsable(true)
+                            .setIsPlayable(false)
+                            .apply { if (stIconUri != null) setArtworkUri(stIconUri) }
+                            .setExtras(extras)
+                            .build()
+                        MediaItem.Builder()
+                            .setMediaId(TracklistContract.STATION_PREFIX + stId)
+                            .setMediaMetadata(meta)
+                            .build()
+                    } else {
+                        null
+                    }
                 }
-                val meta = MediaMetadata.Builder()
-                    .setTitle(st.stationName)
-                    .setSubtitle("$trackCount tracks")
-                    .setIsBrowsable(true)
-                    .setIsPlayable(false)
-                    .apply { if (stIconUri != null) setArtworkUri(stIconUri) }
-                    .setExtras(extras)
-                    .build()
-                items.add(
-                    MediaItem.Builder()
-                        .setMediaId(TracklistContract.STATION_PREFIX + stId)
-                        .setMediaMetadata(meta)
-                        .build()
-                )
-            }
+            }.awaitAll().filterNotNull()
         }
+        val items = ArrayList<MediaItem>(stationEntries.size + 16)
+        items.addAll(stationEntries)
 
         val talkShows = findTalkShowsForGroup(group)
         if (talkShows.isNotEmpty()) {
@@ -3008,6 +3166,7 @@ open class GTRadioMusicService : MediaLibraryService() {
                 val collectionId = mediaId.removePrefix(TracklistContract.RPF9_AMBIENT_STATION_PREFIX)
                     .substringAfter('|', "")
                 val amb = rpf9Index.getAmbientById(collectionId) ?: return null
+                Rpf9VenueLabelRepository.ensureLoaded(applicationContext)
                 return Rpf9CollectionTracklistStation.forAmbientCollection(
                     stationGroupId = group.mediaItem.mediaId,
                     virtualMediaId = mediaId,
@@ -3159,6 +3318,19 @@ open class GTRadioMusicService : MediaLibraryService() {
 
     private inner class PlayerEventListener : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
+            when (playbackState) {
+                Player.STATE_BUFFERING -> {
+                    RadioTelemetryBridge.setTuningOrPreparing(true)
+                }
+                Player.STATE_READY -> {
+                    RadioTelemetryBridge.setTuningOrPreparing(false)
+                    RadioTelemetryBridge.setPlaybackActive(exoPlayer.playWhenReady)
+                }
+                Player.STATE_IDLE, Player.STATE_ENDED -> {
+                    RadioTelemetryBridge.setTuningOrPreparing(false)
+                    RadioTelemetryBridge.setPlaybackActive(false)
+                }
+            }
             if (playbackState == Player.STATE_READY && exoPlayer.playWhenReady) {
                 playerReadyForCurrentSwitch = true
             }
@@ -3225,10 +3397,17 @@ open class GTRadioMusicService : MediaLibraryService() {
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (playWhenReady && exoPlayer.playbackState == Player.STATE_READY) {
                 playerReadyForCurrentSwitch = true
+                RadioTelemetryBridge.setTuningOrPreparing(false)
+                RadioTelemetryBridge.setPlaybackActive(true)
+            } else if (!playWhenReady) {
+                RadioTelemetryBridge.setTuningOrPreparing(false)
+                RadioTelemetryBridge.setPlaybackActive(false)
             }
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            RadioTelemetryBridge.setTuningOrPreparing(false)
+            RadioTelemetryBridge.setPlaybackActive(false)
             radioPlayer.setTransitionLoading(false)
             var message = R.string.generic_error
             when (error.errorCode) {

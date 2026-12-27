@@ -232,10 +232,17 @@ object StationInfoRepository {
         if (raw.isEmpty()) return emptyMap()
         val map = LinkedHashMap<String, String>()
         for (pair in raw.split('|')) {
-            val eq = pair.indexOf('=')
-            if (eq <= 0) continue
-            val k = pair.substring(0, eq).trim().uppercase(Locale.ROOT)
-            val v = pair.substring(eq + 1).trim()
+            val trimmed = pair.trim()
+            if (trimmed.isEmpty()) continue
+            val eq = trimmed.indexOf('=')
+            if (eq <= 0) {
+                // Support shorthand bare alternate host name (defaults to evening/night shift)
+                map.putIfAbsent("EVENING", trimmed)
+                map.putIfAbsent("NIGHT", trimmed)
+                continue
+            }
+            val k = trimmed.substring(0, eq).trim().uppercase(Locale.ROOT)
+            val v = trimmed.substring(eq + 1).trim()
             if (k.isNotEmpty() && v.isNotEmpty()) {
                 map[k] = v
             }

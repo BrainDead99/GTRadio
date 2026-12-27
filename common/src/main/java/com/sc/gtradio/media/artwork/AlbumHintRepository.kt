@@ -3,9 +3,14 @@ package com.sc.gtradio.media.artwork
 import android.content.Context
 import android.os.Looper
 import com.sc.gtradio.common.GTRadioLogger
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.text.Normalizer
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class AlbumHint(
     val station: String,
@@ -55,6 +60,8 @@ object AlbumHintRepository {
     @Volatile
     private var loaded = false
 
+    private val asyncLoadScheduled = AtomicBoolean(false)
+
     @Volatile
     private var hintMap: Map<String, AlbumHint> = emptyMap()
 
@@ -77,6 +84,61 @@ object AlbumHintRepository {
     }
 
     private fun isApostrophe(c: Char): Boolean = c == '\'' || c == '\u2019'
+
+    internal fun isPureAscii(s: String): Boolean {
+        for (i in 0 until s.length) {
+            if (s[i].code >= 128) return false
+        }
+        return true
+    }
+
+    /**
+     * Pure-ASCII fast-path: skips ICU [Normalizer.normalize] completely when all code units
+     * are < 128, folding uppercase ASCII directly in a single pass.
+     */
+    internal fun foldToLowerAsciiOrStripDiacritics(input: String): String {
+        val len = input.length
+        if (len == 0) return ""
+        if (isPureAscii(input)) {
+            var needsLower = false
+            for (i in 0 until len) {
+                val c = input[i]
+                if (c in 'A'..'Z') {
+                    needsLower = true
+                    break
+                }
+            }
+            if (!needsLower) return input
+            val chars = CharArray(len)
+            for (i in 0 until len) {
+                val c = input[i]
+                chars[i] = if (c in 'A'..'Z') (c.code + 32).toChar() else c
+            }
+            return String(chars)
+        }
+        val nfd = Normalizer.normalize(input, Normalizer.Form.NFD)
+        val sb = StringBuilder(nfd.length)
+        for (i in 0 until nfd.length) {
+            val c = nfd[i]
+            val t = Character.getType(c)
+            if (t != Character.NON_SPACING_MARK.toInt() &&
+                t != Character.COMBINING_SPACING_MARK.toInt() &&
+                t != Character.ENCLOSING_MARK.toInt()
+            ) {
+                sb.append(if (c in 'A'..'Z') (c.code + 32).toChar() else c.lowercaseChar())
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun isAlnumFast(c: Char): Boolean {
+        val code = c.code
+        return if (code < 128) {
+            (code in 'a'.code..'z'.code) || (code in '0'.code..'9'.code)
+        } else {
+            Character.isLetterOrDigit(c)
+        }
+    }
 
     /**
      * Fast, zero-Regex key normalizer used when indexing and querying album hint tables.
@@ -101,7 +163,7 @@ object AlbumHintRepository {
     }
 
     private fun computeNormalizedKey(input: String): String {
-        val s = AlbumArtDownloader.stripDiacriticsAndLower(input)
+        val s = foldToLowerAsciiOrStripDiacritics(input)
         val len = s.length
         val sb = StringBuilder(len + 8)
         val tok = StringBuilder(32)
@@ -144,7 +206,7 @@ object AlbumHintRepository {
                         var partStart = 0
                         for (k in 0..word.length) {
                             val ch = if (k < word.length) word[k] else ' '
-                            if (k == word.length || !Character.isLetterOrDigit(ch)) {
+                            if (k == word.length || !isAlnumFast(ch)) {
                                 if (k > partStart) {
                                     emitWord(word.substring(partStart, k))
                                 }
@@ -168,7 +230,7 @@ object AlbumHintRepository {
                     flushToken()
                     emitWord("and")
                 }
-                Character.isLetterOrDigit(c) -> tok.append(c)
+                isAlnumFast(c) -> tok.append(c)
                 isApostrophe(c) || c == '*' -> {
                     if (tok.isNotEmpty()) {
                         tok.append(c)
@@ -288,6 +350,8 @@ object AlbumHintRepository {
         targetHints: HashMap<String, AlbumHint>,
         targetBuckets: HashMap<String, ArrayList<PreNormalizedHint>>,
         normMemo: HashMap<String, String>,
+        dlNormMemo: HashMap<String, String>,
+        dlPrimMemo: HashMap<String, String>,
         hint: AlbumHint
     ) {
         val normT = normalizeKeyWithLocalMemo(hint.title, normMemo)
@@ -347,13 +411,13 @@ object AlbumHintRepository {
             registerArtistKeys(hint.hintArtist)
         }
 
-        // Pre-normalize once for O(1) title-bucket fallback matching
-        val dlNormA = AlbumArtDownloader.normalizeText(hint.artist)
-        val dlPrimA = AlbumArtDownloader.extractPrimaryArtist(hint.artist)
+        // Pre-normalize once for O(1) title-bucket fallback matching (memoized across shared artists)
+        val dlNormA = dlNormMemo.getOrPut(hint.artist) { AlbumArtDownloader.normalizeText(hint.artist) }
+        val dlPrimA = dlPrimMemo.getOrPut(hint.artist) { AlbumArtDownloader.extractPrimaryArtist(hint.artist) }
         val effArtist = hint.effectiveArtist
-        val dlNormEffA = if (effArtist == hint.artist) dlNormA else AlbumArtDownloader.normalizeText(effArtist)
-        val dlPrimEffA = if (effArtist == hint.artist) dlPrimA else AlbumArtDownloader.extractPrimaryArtist(effArtist)
-        val dlNormT = AlbumArtDownloader.normalizeText(hint.title)
+        val dlNormEffA = if (effArtist == hint.artist) dlNormA else dlNormMemo.getOrPut(effArtist) { AlbumArtDownloader.normalizeText(effArtist) }
+        val dlPrimEffA = if (effArtist == hint.artist) dlPrimA else dlPrimMemo.getOrPut(effArtist) { AlbumArtDownloader.extractPrimaryArtist(effArtist) }
+        val dlNormT = dlNormMemo.getOrPut(hint.title) { AlbumArtDownloader.normalizeText(hint.title) }
         val dlAlphaT = AlbumArtDownloader.stripSpaces(dlNormT)
 
         val alphaA = AlbumArtDownloader.stripSpaces(dlNormA)
@@ -432,6 +496,25 @@ object AlbumHintRepository {
         )
     }
 
+    /**
+     * Triggers a single-flight background load on [Dispatchers.IO] without ever blocking startup
+     * or the calling thread. Safe to call repeatedly from startup hooks.
+     */
+    fun ensureLoadedAsync(context: Context, scope: CoroutineScope) {
+        if (loaded && hintMap.isNotEmpty()) return
+        if (!asyncLoadScheduled.compareAndSet(false, true)) return
+        val appCtx = context.applicationContext ?: context
+        scope.launch(Dispatchers.IO) {
+            try {
+                ensureLoaded(appCtx)
+            } finally {
+                if (!loaded) {
+                    asyncLoadScheduled.set(false)
+                }
+            }
+        }
+    }
+
     @Synchronized
     fun ensureLoaded(context: Context) {
         if (loaded && hintMap.isNotEmpty()) return
@@ -440,6 +523,8 @@ object AlbumHintRepository {
         val localHints = HashMap<String, AlbumHint>(16_384)
         val localBuckets = HashMap<String, ArrayList<PreNormalizedHint>>(8_192)
         val localNormMemo = HashMap<String, String>(4_096)
+        val localDlNormMemo = HashMap<String, String>(4_096)
+        val localDlPrimMemo = HashMap<String, String>(2_048)
 
         var count = 0
         for (filename in KNOWN_HINT_FILES) {
@@ -450,7 +535,7 @@ object AlbumHintRepository {
                         while (line != null) {
                             val hint = parsePipeLine(line)
                             if (hint != null) {
-                                registerHintInto(localHints, localBuckets, localNormMemo, hint)
+                                registerHintInto(localHints, localBuckets, localNormMemo, localDlNormMemo, localDlPrimMemo, hint)
                                 count++
                             }
                             line = reader.readLine()
@@ -479,8 +564,10 @@ object AlbumHintRepository {
         val localHints = HashMap<String, AlbumHint>((hints.size * 6).coerceAtLeast(64))
         val localBuckets = HashMap<String, ArrayList<PreNormalizedHint>>((hints.size * 3).coerceAtLeast(64))
         val localNormMemo = HashMap<String, String>((hints.size * 2).coerceAtLeast(64))
+        val localDlNormMemo = HashMap<String, String>((hints.size * 2).coerceAtLeast(64))
+        val localDlPrimMemo = HashMap<String, String>(hints.size.coerceAtLeast(64))
         for (hint in hints) {
-            registerHintInto(localHints, localBuckets, localNormMemo, hint)
+            registerHintInto(localHints, localBuckets, localNormMemo, localDlNormMemo, localDlPrimMemo, hint)
         }
         hintMap = localHints
         titleBuckets = localBuckets
@@ -628,5 +715,6 @@ object AlbumHintRepository {
         lookupCache.clear()
         loadedHintCount = 0
         loaded = false
+        asyncLoadScheduled.set(false)
     }
 }

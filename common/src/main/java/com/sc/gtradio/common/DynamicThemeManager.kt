@@ -16,7 +16,9 @@ import android.util.LruCache
 import androidx.documentfile.provider.DocumentFile
 import androidx.preference.PreferenceManager
 import com.sc.gtradio.common.FileUtils.listSimpleFiles
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -24,6 +26,7 @@ import java.io.FileOutputStream
 import java.util.Locale
 import java.util.Random
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 data class DynamicThemePack(
@@ -64,12 +67,16 @@ data class DynamicThemePack(
 object DynamicThemeManager {
     private val packCache = HashMap<String, DynamicThemePack>()
     private val negativePackCache = HashSet<String>()
-    private val iconCache = object : LruCache<String, Bitmap>(4 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    private val iconCacheMaxBytes = minOf(
+        24 * 1024 * 1024,
+        (Runtime.getRuntime().maxMemory() / 8).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    ).coerceAtLeast(4 * 1024 * 1024)
+    private val iconCache = object : LruCache<String, Bitmap>(iconCacheMaxBytes) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
     }
     private val wallpaperCacheMaxKb = minOf(16 * 1024, (Runtime.getRuntime().maxMemory() / 1024 / 8).toInt())
     private val wallpaperCache = object : LruCache<String, Bitmap>(wallpaperCacheMaxKb) {
-        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.allocationByteCount / 1024).coerceAtLeast(1)
     }
 
     fun getCachedWallpaper(key: String): Bitmap? = synchronized(wallpaperCache) {
@@ -84,6 +91,8 @@ object DynamicThemeManager {
     }
 
     private val scanLock = Any()
+    private val asyncRefreshInFlight = AtomicBoolean(false)
+    @Volatile
     private var scannedPacks: List<DynamicThemePack>? = null
     private var lastScannedThemeUri: String? = null
     private var lastThemeUriString: String? = null
@@ -184,27 +193,58 @@ object DynamicThemeManager {
         releaseClickSound()
         scannedPacks = null
         lastScannedThemeUri = null
+        asyncRefreshInFlight.set(false)
+    }
+
+    /**
+     * Single-flight background refresh that discovers theme packs once on [Dispatchers.IO]
+     * without blocking startup scanning, even when Dynamic Theme UI is disabled (so Built-In
+     * Skins retain their station icons). Invokes [onReady] on completion if packs were loaded.
+     */
+    fun refreshIfNeededAsync(
+        context: Context,
+        scope: CoroutineScope,
+        themeDirUriStr: String? = null,
+        onReady: (() -> Unit)? = null
+    ) {
+        if (scannedPacks != null) {
+            onReady?.invoke()
+            return
+        }
+        if (!asyncRefreshInFlight.compareAndSet(false, true)) return
+        val appCtx = context.applicationContext ?: context
+        scope.launch(Dispatchers.IO) {
+            try {
+                refreshIfNeeded(appCtx, themeDirUriStr)
+            } finally {
+                asyncRefreshInFlight.set(false)
+            }
+            onReady?.invoke()
+        }
     }
 
     fun refreshIfNeeded(context: Context, themeDirUriStr: String? = null) {
-        if (scannedPacks != null && packCache.isNotEmpty()) return
-        try {
-            val rootDoc = if (!themeDirUriStr.isNullOrBlank()) {
-                try {
-                    val doc = DocumentFile.fromTreeUri(context, Uri.parse(themeDirUriStr))
-                    if (doc != null && doc.isDirectory && doc.canRead()) doc else null
-                } catch (_: Exception) { null }
-            } else null
-            val packs = scanAllThemePacks(context, rootDoc, forceRefresh = false)
-            synchronized(packCache) {
-                scannedPacks = packs
-                for (pack in packs) {
-                    packCache[pack.seriesName] = pack
+        if (scannedPacks != null) return
+        synchronized(scanLock) {
+            if (scannedPacks != null) return
+            try {
+                val rootDoc = if (!themeDirUriStr.isNullOrBlank()) {
+                    try {
+                        val doc = DocumentFile.fromTreeUri(context, Uri.parse(themeDirUriStr))
+                        if (doc != null && doc.isDirectory && doc.canRead()) doc else null
+                    } catch (_: Exception) { null }
+                } else null
+                val packs = scanAllThemePacks(context, rootDoc, forceRefresh = false)
+                synchronized(packCache) {
+                    scannedPacks = packs
+                    for (pack in packs) {
+                        packCache[pack.seriesName] = pack
+                    }
                 }
+                GTRadioLogger.log("DynamicThemeManager: Pre-warmed ${packs.size} theme pack(s)")
+            } catch (e: Exception) {
+                GTRadioLogger.log("DynamicThemeManager: refreshIfNeeded failed", e)
             }
-            GTRadioLogger.log("DynamicThemeManager: Pre-warmed ${packs.size} theme pack(s)")
-        } catch (e: Exception) {
-            GTRadioLogger.log("DynamicThemeManager: refreshIfNeeded failed", e)
         }
     }
 
@@ -918,6 +958,14 @@ object DynamicThemeManager {
             iconCache.get(key)?.let { if (!it.isRecycled) return it }
         }
         return null
+    }
+
+    suspend fun loadBitmapAsync(context: Context, uri: Uri?, maxDim: Int = 512): Bitmap? {
+        if (uri == null) return null
+        getCachedBitmap(uri, maxDim)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            loadBitmap(context, uri, maxDim)
+        }
     }
 
     fun loadBitmap(context: Context, uri: Uri?, maxDim: Int = 1080): Bitmap? {

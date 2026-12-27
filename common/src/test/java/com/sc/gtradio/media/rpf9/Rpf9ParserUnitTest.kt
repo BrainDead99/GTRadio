@@ -26,6 +26,7 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 import java.util.Random
 
 @UnstableApi
@@ -2448,9 +2449,8 @@ class Rpf9ParserUnitTest {
         assertTrue(AlbumArtDownloader.shouldSkip(ambTracks[0].artist, ambTracks[0].title))
         assertTrue(ambTracks[1].skipAlbumArt)
         assertTrue(AlbumArtDownloader.shouldSkip(ambTracks[1].artist, ambTracks[1].title))
-        // Titled jukebox song with real artist MUST still allow album art lookup
-        assertFalse(ambTracks[2].skipAlbumArt)
-        assertFalse(AlbumArtDownloader.shouldSkip(ambTracks[2].artist, ambTracks[2].title))
+        // All Ambient & Venue tracks keep skipAlbumArt = true (no online lookups for venue/cover/stem clips)
+        assertTrue(ambTracks[2].skipAlbumArt)
 
         // 3. Club Mix collection: 2 untitled apartment stems + 1 untitled unmixed Track N + 1 titled unmixed song
         val mixPart1 = testClip(0x4000L, 300_000L, trackId = -1).copy(asciiHint = "", artistHint = "")
@@ -2965,5 +2965,189 @@ class Rpf9ParserUnitTest {
             tmpDir1.deleteRecursively()
             tmpDir2.deleteRecursively()
         }
+    }
+
+    @Test
+    fun stationInfoBundledGen4RosterHas24StationsAndLegacyIsolation() {
+        val tsvFile = listOf(
+            File("src/main/assets/metadata/station_info.tsv"),
+            File("common/src/main/assets/metadata/station_info.tsv")
+        ).firstOrNull { it.isFile }
+        assertNotNull("Bundled station_info.tsv must exist", tsvFile)
+
+        val lines = tsvFile!!.readLines(StandardCharsets.UTF_8)
+        val gen4Lines = lines.filter { it.startsWith("gen4_rpf9:") }
+        assertEquals(24, gen4Lines.size)
+
+        StationInfoRepository.loadLinesForTest(lines.asSequence())
+
+        val blankHostRows = gen4Lines.filter { it.split('\t').getOrNull(2)?.trim().isNullOrEmpty() }
+        assertEquals("Expected exactly 1 intentionally unhosted gen4 station", 1, blankHostRows.size)
+
+        val legacyRowsByKey = lines.drop(1)
+            .filter { !it.startsWith("gen4_rpf9:") && !it.contains(':') }
+            .map { it.split('\t') }
+            .filter { it.size >= 3 }
+            .associate { it[0].trim() to (it[1].trim() to it[2].trim()) }
+
+        var dualShiftChecked = 0
+        var isolatedCrossGenChecked = 0
+        for (rawLine in gen4Lines) {
+            val cols = rawLine.split('\t')
+            val keyBody = cols[0].removePrefix("gen4_rpf9:").trim()
+            val expectedGenre = cols[1].trim()
+            val expectedHost = cols[2].trim()
+            val rawSched = cols.getOrNull(3)?.trim().orEmpty()
+            val queryName = keyBody.replace('_', ' ')
+
+            val dayResolved = StationInfoRepository.lookupLoaded(
+                rawName = queryName,
+                era = SeriesEra.GEN4_RPF9,
+                timeBucket = com.sc.gtradio.media.TimeOfDayBucket.AFTERNOON
+            )
+            assertNotNull("Missing gen4_rpf9 row for '$keyBody'", dayResolved)
+            assertEquals(expectedGenre, dayResolved!!.genre)
+            assertEquals(expectedHost, dayResolved.djHost)
+
+            if (rawSched.contains("NIGHT=")) {
+                val expectedNight = rawSched.split('|').first { it.startsWith("NIGHT=") }.substringAfter("NIGHT=").trim()
+                val nightResolved = StationInfoRepository.lookupLoaded(
+                    rawName = queryName,
+                    era = SeriesEra.GEN4_RPF9,
+                    timeBucket = com.sc.gtradio.media.TimeOfDayBucket.NIGHT
+                )
+                assertEquals(expectedNight, nightResolved?.djHost)
+                dualShiftChecked++
+            }
+
+            val legacyPair = legacyRowsByKey[keyBody]
+            if (legacyPair != null && legacyPair.second.isNotBlank() && legacyPair.second != expectedHost) {
+                val legacyResolved = StationInfoRepository.lookupLoaded(queryName, era = null)
+                assertEquals(legacyPair.second, legacyResolved?.djHost)
+                isolatedCrossGenChecked++
+            }
+        }
+        assertTrue("Expected at least 2 dual-shift gen4 schedules verified", dualShiftChecked >= 2)
+        assertTrue("Expected cross-gen prefix isolation verified on shared station keys", isolatedCrossGenChecked >= 2)
+    }
+
+    @Test
+    fun venueTrackRepositoryResolvesJukeboxStudioStemsAndArcadePatterns() {
+        val tracksFile = listOf(
+            File("src/main/assets/metadata/rpf9_venue_tracks.tsv"),
+            File("common/src/main/assets/metadata/rpf9_venue_tracks.tsv")
+        ).firstOrNull { it.isFile }
+        assertNotNull("Bundled rpf9_venue_tracks.tsv must exist", tracksFile)
+
+        val rawLines = tracksFile!!.readLines(StandardCharsets.UTF_8)
+        val parsedByKey = rawLines.drop(1)
+            .map { it.split('\t') }
+            .filter { it.size >= 3 }
+            .associate { it[0].trim().lowercase(Locale.ROOT) to Rpf9VenueTrackMeta(it[1].trim(), it[2].trim()) }
+
+        Rpf9VenueLabelRepository.loadTrackLinesForTest(rawLines.asSequence())
+
+        // 1. Jukebox TrackIDs 4173..4177 and matching h29 hashes resolve identically to bundled TSV
+        val expectedJukeboxIds = listOf(
+            4173 to 0x1E5FC2F7,
+            4174 to 0x14159700,
+            4175 to 0x0D7C2489,
+            4176 to 0x1E890DB3,
+            4177 to 0x01001F63
+        )
+        for ((tid, h29) in expectedJukeboxIds) {
+            val expected = parsedByKey["tid:$tid"]
+            assertNotNull("Expected bundled TSV row for tid:$tid", expected)
+            val byTid = Rpf9VenueLabelRepository.resolveTrackByTrackId(tid)
+            val byH29 = Rpf9VenueLabelRepository.resolveTrackByHash29(h29)
+            assertEquals(expected, byTid)
+            assertEquals(expected, byH29)
+            assertTrue(byTid!!.title.isNotBlank() && byTid.artist.isNotBlank())
+        }
+
+        // 2. All 11 studio bar-locked stems resolve by h29 hash cleanly
+        val studioHashes = listOf(
+            0x101315EA, 0x0CCE6245, 0x004B3075, 0x0F98BBB5, 0x04AA5E8B,
+            0x06B6DA9B, 0x01E35784, 0x0D3D0FC8, 0x19B8E450, 0x171A10F8, 0x05FE3E55
+        )
+        val studioArtists = HashSet<String>()
+        for (h29 in studioHashes) {
+            val hexKey = String.format(Locale.ROOT, "h29:0x%08x", h29)
+            val expected = parsedByKey[hexKey]
+            assertNotNull("Expected bundled TSV row for $hexKey", expected)
+            val resolved = Rpf9VenueLabelRepository.resolveTrackByHash29(h29)
+            assertEquals(expected, resolved)
+            studioArtists.add(resolved!!.artist)
+        }
+        assertEquals("All 11 studio stems should credit the same studio artist", 1, studioArtists.size)
+
+        // 3. Collection pattern formats 24 numbered clips cleanly
+        val arcTemplate = parsedByKey["collection:hidden_radio_arcade_themes"]
+        assertNotNull("Expected bundled arcade collection pattern", arcTemplate)
+        val arc1 = Rpf9VenueLabelRepository.resolveTrackMeta(
+            trackIds = emptyList(),
+            containerHash29 = 0x01020304,
+            collectionId = "hidden_radio_arcade_themes",
+            collectionDisplayName = "Collection A",
+            clipNumber1Based = 1
+        )
+        val arc24 = Rpf9VenueLabelRepository.resolveTrackMeta(
+            trackIds = emptyList(),
+            containerHash29 = 0x05060708,
+            collectionId = "hidden_radio_arcade_themes",
+            collectionDisplayName = "Collection A",
+            clipNumber1Based = 24
+        )
+        assertEquals(arcTemplate!!.title.replace("{n}", "1"), arc1?.title)
+        assertEquals(arcTemplate.artist, arc1?.artist)
+        assertEquals(arcTemplate.title.replace("{n}", "24"), arc24?.title)
+        assertEquals(arcTemplate.artist, arc24?.artist)
+
+        // 4. Rpf9CollectionTracklistStation.forAmbientCollection applies TSV metadata and keeps skipAlbumArt = true
+        val emptyIndex = Rpf9SeriesIndex(
+            archiveId = "test_amb",
+            audioRpfUri = null,
+            dataRpfUri = null,
+            stations = emptyList(),
+            sharedAdverts = emptyList(),
+            sharedNews = emptyList(),
+            podcasts = emptyList(),
+            mixes = emptyList(),
+            trackTitlesById = emptyMap(),
+            trackArtistsById = emptyMap(),
+            channelRosterIds = emptyList()
+        )
+        val jukeboxClips = expectedJukeboxIds.mapIndexed { idx, (tid, h29) ->
+            Rpf9ClipEntry(
+                soundHash = 0x1000 + idx,
+                containerHash29 = h29,
+                adatOffset = (idx * 4096).toLong(),
+                adatSize = 2048,
+                durationMs = 180_000L,
+                channels = 2,
+                sampleRate = 48_000,
+                stemCount = 1,
+                asciiHint = "",
+                artistHint = "",
+                trackMarkers = listOf(Rpf9AdatParser.TrackIdMarker(trackId = tid, frameOffset = 0L, timeMs = 0L)),
+                djWindow = DjMarkerWindow()
+            )
+        }
+        val ambStation = Rpf9CollectionTracklistStation.forAmbientCollection(
+            stationGroupId = "grp_test",
+            virtualMediaId = "rpf9_amb_grp_test|collection_jukebox",
+            seriesIndex = emptyIndex,
+            collection = Rpf9AmbientCollectionEntry(
+                collectionId = "collection_jukebox",
+                displayName = "Venue Jukebox",
+                clips = jukeboxClips
+            )
+        )
+        val tracks = ambStation.getCleanTracks()
+        assertEquals(5, tracks.size)
+        val expectedFirst = parsedByKey["tid:4173"]!!
+        assertEquals(expectedFirst.title, tracks[0].title)
+        assertEquals(expectedFirst.artist, tracks[0].artist)
+        assertTrue("Ambient & Venue tracks MUST keep skipAlbumArt=true", tracks.all { it.skipAlbumArt })
     }
 }

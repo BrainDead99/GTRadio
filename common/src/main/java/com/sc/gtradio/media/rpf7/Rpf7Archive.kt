@@ -444,6 +444,17 @@ class Rpf7Archive(
 
     private val indexLock = Any()
 
+    private val tocCacheId: String by lazy {
+        Rpf7TocCache.buildCacheId(
+            rpfName = rpfName,
+            sourceUri = sourceUri,
+            innerDirFilter = normalizedDirFilter,
+            allowedEntryNames = normalizedAllowedNames,
+            looseAwcFiles = looseAwcFiles,
+            extraSources = extraSources
+        )
+    }
+
     fun ensureIndexed() {
         if (indexed) return
         synchronized(indexLock) {
@@ -455,9 +466,41 @@ class Rpf7Archive(
         if (indexed) return
 
         val keys = Rpf7KeyManager.getKeys(context)
-        if (keys == null) {
+        if (keys == null || !Rpf7KeyManager.isUnlocked(context)) {
             GTRadioLogger.log("Rpf7Archive[$rpfName]: Keys not unlocked. Indexing skipped.")
             return
+        }
+
+        val fingerprint = Rpf7TocCache.buildFingerprint(
+            context = context,
+            rpfName = rpfName,
+            sourceUri = sourceUri,
+            innerDirFilter = normalizedDirFilter,
+            allowedEntryNames = normalizedAllowedNames,
+            looseAwcFiles = looseAwcFiles,
+            extraSources = extraSources
+        )
+
+        // Fast-path: load persistent binary TOC cache (< 5 ms) when keys are unlocked and fingerprint matches
+        Rpf7TocCache.read(context, tocCacheId, fingerprint)?.let { cached ->
+            clearIndexedState()
+            for (rec in cached.entries) {
+                val e = rec.entry
+                entries[e.name] = e
+                indexedEntryNamesLower.add(e.name.lowercase(Locale.ROOT))
+                val uri = if (rec.backingUriStr.isNotBlank()) Uri.parse(rec.backingUriStr) else sourceUri
+                registerEntryBackingUri(e.name, uri, rec.dirFilter)
+            }
+            for (rec in cached.bankSubTracks) {
+                val s = rec.subTrack
+                bankSubTracks[rec.mapKey] = s
+                val uri = if (rec.backingUriStr.isNotBlank()) Uri.parse(rec.backingUriStr) else sourceUri
+                registerEntryBackingUri(s.parentEntryName, uri, rec.dirFilter)
+            }
+            if (entries.isNotEmpty() || bankSubTracks.isNotEmpty()) {
+                indexed = true
+                return
+            }
         }
 
         try {
@@ -489,6 +532,19 @@ class Rpf7Archive(
             if (ok && (entries.isNotEmpty() || bankSubTracks.isNotEmpty())) {
                 indexed = true
                 GTRadioLogger.log("Rpf7Archive[$rpfName]: Indexed ${entries.size} entries and ${bankSubTracks.size} bank sub-tracks (sources=${1 + extraSources.size})")
+                val payload = Rpf7TocCache.CachePayload(
+                    entries = entries.values.map { e ->
+                        val backing = resolveEntryUri(e.name).toString()
+                        val df = entryDirFilters[e.name] ?: entryDirFilters[e.name.lowercase(Locale.ROOT)] ?: normalizedDirFilter
+                        Rpf7TocCache.CachedEntryRecord(e, backing, df)
+                    },
+                    bankSubTracks = bankSubTracks.entries.map { (k, s) ->
+                        val backing = resolveEntryUri(s.parentEntryName).toString()
+                        val df = entryDirFilters[s.parentEntryName] ?: entryDirFilters[s.parentEntryName.lowercase(Locale.ROOT)] ?: normalizedDirFilter
+                        Rpf7TocCache.CachedSubTrackRecord(k, s, backing, df)
+                    }
+                )
+                Rpf7TocCache.write(context, tocCacheId, fingerprint, payload)
             } else {
                 clearIndexedState()
                 GTRadioLogger.log("Rpf7Archive[$rpfName]: Indexing incomplete; deferred for retry")

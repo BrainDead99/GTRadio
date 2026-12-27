@@ -30,6 +30,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.preference.PreferenceManager
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.SimpleItemAnimator
@@ -102,9 +103,7 @@ class TracklistActivity : AppCompatActivity() {
         override fun onChildrenLoaded(parentId: String, children: List<MediaItem>) {
             if (parentId != currentSubscribedId) return
             binding.progressBar.visibility = View.GONE
-            currentItems.clear()
-            currentItems.addAll(children)
-            adapter.notifyDataSetChanged()
+            adapter.submitItems(children)
 
             if (children.isEmpty()) {
                 val emptyText = when (currentLevel) {
@@ -537,8 +536,7 @@ class TracklistActivity : AppCompatActivity() {
             }
         }
 
-        currentItems.clear()
-        adapter.notifyDataSetChanged()
+        adapter.submitItems(emptyList())
         binding.progressBar.visibility = View.VISIBLE
         binding.emptyView.visibility = View.GONE
 
@@ -1116,6 +1114,38 @@ class TracklistActivity : AppCompatActivity() {
     }
 
     private inner class TracklistAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+
+        init {
+            setHasStableIds(true)
+        }
+
+        override fun getItemId(position: Int): Long {
+            return currentItems[position].mediaId.hashCode().toLong()
+        }
+
+        fun submitItems(newItems: List<MediaItem>) {
+            val oldItems = ArrayList(currentItems)
+            val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+                override fun getOldListSize(): Int = oldItems.size
+                override fun getNewListSize(): Int = newItems.size
+                override fun areItemsTheSame(oldPos: Int, newPos: Int): Boolean =
+                    oldItems[oldPos].mediaId == newItems[newPos].mediaId
+                override fun areContentsTheSame(oldPos: Int, newPos: Int): Boolean {
+                    val o = oldItems[oldPos].mediaMetadata
+                    val n = newItems[newPos].mediaMetadata
+                    return o.title == n.title &&
+                        o.subtitle == n.subtitle &&
+                        o.artworkUri == n.artworkUri &&
+                        o.extras?.getInt(TracklistContract.EXTRA_TRACK_COUNT, -1) ==
+                        n.extras?.getInt(TracklistContract.EXTRA_TRACK_COUNT, -1) &&
+                        o.extras?.getInt(TracklistContract.EXTRA_EPISODE_COUNT, -1) ==
+                        n.extras?.getInt(TracklistContract.EXTRA_EPISODE_COUNT, -1)
+                }
+            })
+            currentItems.clear()
+            currentItems.addAll(newItems)
+            diff.dispatchUpdatesTo(this)
+        }
 
         override fun getItemViewType(position: Int): Int {
             val itemType = currentItems[position].mediaMetadata.extras?.getString(TracklistContract.EXTRA_ITEM_TYPE)

@@ -251,19 +251,36 @@ class Rpf9CollectionTracklistStation private constructor(
             for ((idx, clip) in collection.clips.withIndex()) {
                 val id = clip.clipTrackId()
                 if (!seenIds.add(id.lowercase(Locale.ROOT))) continue
-                val hasAuthenticMeta = hasAuthenticCollectionSongMeta(seriesIndex, clip, collection.displayName)
+                val clipTrackIds = buildList {
+                    if (clip.primaryTrackId > 1 && clip.primaryTrackId != Rpf9ClipEntry.SENTINEL_EMPTY_TRACKID) {
+                        add(clip.primaryTrackId)
+                    }
+                    for (m in clip.trackMarkers) {
+                        if (m.trackId > 1 && m.trackId != Rpf9ClipEntry.SENTINEL_EMPTY_TRACKID) {
+                            add(m.trackId)
+                        }
+                    }
+                }
+                val venueOverride = Rpf9VenueLabelRepository.resolveTrackMeta(
+                    trackIds = clipTrackIds,
+                    containerHash29 = clip.containerHash29,
+                    collectionId = collection.collectionId,
+                    collectionDisplayName = collection.displayName,
+                    clipNumber1Based = idx + 1
+                )
                 val resolved = Rpf9MetadataRepository.resolveClipMeta(seriesIndex, clip, collection.displayName)
                 val hasRealTitle = resolved.title.isNotBlank() && resolved.title != collection.displayName
                 val title = when {
+                    venueOverride != null && venueOverride.title.isNotBlank() -> venueOverride.title
                     hasRealTitle -> resolved.title
                     collection.clips.size == 1 -> collection.displayName
                     else -> "${collection.displayName} — Track ${idx + 1}"
                 }
                 val hasRealArtist = resolved.artist.isNotBlank() && resolved.artist != collection.displayName
-                val artist = if (hasRealArtist) {
-                    resolved.artist
-                } else {
-                    "Ambient & Venue"
+                val artist = when {
+                    venueOverride != null && venueOverride.artist.isNotBlank() -> venueOverride.artist
+                    hasRealArtist -> resolved.artist
+                    else -> "Ambient & Venue"
                 }
                 entries.add(
                     TracklistTrack(
@@ -272,7 +289,7 @@ class Rpf9CollectionTracklistStation private constructor(
                         artist = artist,
                         stationName = collection.displayName,
                         maxYear = Rpf9MetadataRepository.ERA_MAX_YEAR,
-                        skipAlbumArt = !hasAuthenticMeta || !hasRealTitle || !hasRealArtist
+                        skipAlbumArt = true
                     ) to clip
                 )
             }
