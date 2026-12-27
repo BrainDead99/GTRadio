@@ -114,27 +114,15 @@
             app:tint="#E2E8F0" />
     </LinearLayout>
 
-    <!-- 2-Page Horizontal Swipe Area: Page 0 (Deck) ⇄ Page 1 (Quick Controls) -->
+    <!-- 2-Page Horizontal Swipe Area: Page 0 (Deck + Preset Dock) ⇄ Page 1 (Full-Height Quick Controls) -->
     <androidx.viewpager2.widget.ViewPager2
         android:id="@+id/skinDeckPager"
         android:layout_width="0dp"
         android:layout_height="0dp"
         android:layout_marginTop="10dp"
-        android:layout_marginBottom="10dp"
-        app:layout_constraintBottom_toTopOf="@id/skinStationDock"
+        app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toBottomOf="@id/skinTopBar" />
-
-    <!-- Bottom Station Preset Dock (Always Outside ViewPager2) -->
-    <androidx.recyclerview.widget.RecyclerView
-        android:id="@+id/skinStationDock"
-        android:layout_width="0dp"
-        android:layout_height="90dp"
-        android:clipToPadding="false"
-        android:orientation="horizontal"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent" />
 
 </androidx.constraintlayout.widget.ConstraintLayout>

@@ -402,6 +402,30 @@ class StationGroup private constructor(
             "MORNING", "EVENING", "NIGHT", "OTHER", "FOG", "RAIN", "STORM", "SUN"
         )
 
+        private val SERIES_LOGO_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "bmp")
+
+        private fun isSeriesLogoImage(file: SimpleFileInfo): Boolean {
+            if (file.isDirectory) return false
+            val ext = file.name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+            return ext in SERIES_LOGO_EXTENSIONS
+        }
+
+        internal fun findFolderLogoUri(files: Array<SimpleFileInfo>): Uri? {
+            var exactLogo: Uri? = null
+            var seriesLogo: Uri? = null
+            var containsLogo: Uri? = null
+            for (f in files) {
+                if (!isSeriesLogoImage(f)) continue
+                val stem = f.name.substringBeforeLast('.').lowercase(Locale.ROOT)
+                when {
+                    stem == "logo" -> if (exactLogo == null) exactLogo = f.uri
+                    stem == "series_logo" || stem == "group_logo" -> if (seriesLogo == null) seriesLogo = f.uri
+                    stem.contains("logo") -> if (containsLogo == null) containsLogo = f.uri
+                }
+            }
+            return exactLogo ?: seriesLogo ?: containsLogo
+        }
+
         private fun isGroupDiscoverable(candidate: StationGroup): Boolean {
             return candidate.generation in 1..4 && (candidate.stationList.isNotEmpty() || candidate.isIndexing)
         }
@@ -1764,8 +1788,7 @@ init {
         isValid = true
 
         val themePack = DynamicThemeManager.getCachedThemeForSeries(groupName)
-        val logoUri = allFiles.find { !it.isDirectory && it.name.uppercase(Locale.ROOT).contains("LOGO") }?.uri
-            ?: themePack?.groupLogoUri
+        val logoUri = findFolderLogoUri(allFiles) ?: themePack?.groupLogoUri
         val groupMeta = MediaMetadata.Builder()
             .setTitle(groupName)
             .setDisplayTitle(groupName)
@@ -1857,8 +1880,7 @@ init {
 
         val dynamicThemeEnabled = DynamicThemeManager.isDynamicThemeEnabled(context)
         val themePack = DynamicThemeManager.getCachedThemeForSeries(groupName)
-        val logoUri = allFiles.find { !it.isDirectory && it.name.uppercase(Locale.ROOT).contains("LOGO") }?.uri
-            ?: themePack?.groupLogoUri
+        val logoUri = findFolderLogoUri(allFiles) ?: themePack?.groupLogoUri
 
         val rebuiltStations = ArrayList<MediaItem>(index.stations.size)
         val rebuiltHashes = HashMap<String, Int>(index.stations.size * 2)
@@ -2061,8 +2083,7 @@ init {
         mediaId = UUID.randomUUID().toString()
 
         val themePack = DynamicThemeManager.getCachedThemeForSeries(groupName)
-        val logoUri = allFiles.find { !it.isDirectory && it.name.uppercase().contains("LOGO") }?.uri
-            ?: themePack?.groupLogoUri
+        val logoUri = findFolderLogoUri(allFiles) ?: themePack?.groupLogoUri
 
         val sortedFiles = stationFiles.sortedBy {
             Gen1MetadataRepository.getStationInfo(it.name, gameCode)?.displayName ?: it.name
@@ -2251,8 +2272,7 @@ init {
         mediaId = UUID.randomUUID().toString()
 
         val themePack = DynamicThemeManager.getCachedThemeForSeries(groupName)
-        val logoUri = allFiles.find { !it.isDirectory && it.name.uppercase().contains("LOGO") }?.uri
-            ?: themePack?.groupLogoUri
+        val logoUri = findFolderLogoUri(allFiles) ?: themePack?.groupLogoUri
 
         data class PendingRpfStation(val stationKey: String, val displayName: String, val archive: Rpf3Archive)
         val pendingStations = ArrayList<PendingRpfStation>()
@@ -2583,8 +2603,7 @@ init {
         }
 
         val themePack = DynamicThemeManager.getCachedThemeForSeries(groupName)
-        val logoUri = allFiles.find { !it.isDirectory && it.name.uppercase().contains("LOGO") }?.uri
-            ?: themePack?.groupLogoUri
+        val logoUri = findFolderLogoUri(allFiles) ?: themePack?.groupLogoUri
 
         for (f in allFiles) {
             if (f.isDirectory) continue
@@ -2931,7 +2950,7 @@ init {
 
     private fun getMediaItem(folderDoc: DocumentFile, simpleFiles: Array<SimpleFileInfo>, groupName: String): MediaItem {
         val themePack = DynamicThemeManager.getCachedThemeForSeries(groupName)
-        val logoUri = simpleFiles.find { x -> !x.isDirectory && x.name.uppercase().contains("LOGO") }?.uri ?: themePack?.groupLogoUri
+        val logoUri = findFolderLogoUri(simpleFiles) ?: themePack?.groupLogoUri
 
         val metadata = MediaMetadata.Builder()
             .setTitle(groupName)

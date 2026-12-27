@@ -133,8 +133,14 @@ open class GTRadioMusicService : MediaLibraryService() {
         }
         if (anyChanged) {
             val flat = ArrayList(currentGroups.flatMap { it.stationList })
-            synchronized(this) {
+            val uriToPersist = synchronized(this) {
                 fullStationList = flat
+                if (currentGroups.none { it.isIndexing }) cachedUri else null
+            }
+            if (!uriToPersist.isNullOrBlank()) {
+                serviceScope.launch(Dispatchers.IO) {
+                    LibraryIndexCache.saveCache(applicationContext, uriToPersist, currentGroups)
+                }
             }
             scheduleNotifyRootChildrenChanged(delayMs = 30L)
         }

@@ -89,6 +89,7 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
     private var lastScrolledStationId: String? = null
     private var currentPageIndex: Int = 0
     private var isSyncingControls: Boolean = false
+    private var isLandscapeLayout: Boolean = false
 
     private var basePadH: Int = 0
     private var basePadTop: Int = 0
@@ -200,25 +201,28 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
             callbacks.onStationSelected(item)
         }
         presetAdapter = adapter
-        b.skinStationDock.layoutManager = LinearLayoutManager(container.context, LinearLayoutManager.HORIZONTAL, false)
-        b.skinStationDock.adapter = adapter
-        b.skinStationDock.addOnItemTouchListener(object : RecyclerView.SimpleOnItemTouchListener() {
+        deck.skinStationDock.layoutManager = LinearLayoutManager(container.context, LinearLayoutManager.HORIZONTAL, false)
+        deck.skinStationDock.adapter = adapter
+        deck.skinStationDock.addOnItemTouchListener(object : RecyclerView.SimpleOnItemTouchListener() {
             override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent): Boolean {
                 when (e.actionMasked) {
                     MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
                         rv.parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        rv.parent?.requestDisallowInterceptTouchEvent(false)
                     }
                 }
                 return false
             }
         })
 
-        val isLandscape = container.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        if (isLandscape) {
+        isLandscapeLayout = container.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        if (isLandscapeLayout) {
             val density = container.resources.displayMetrics.density
             controls.qcScrollRoot.updatePadding(
                 top = (46 * density).roundToInt(),
-                bottom = (82 * density).roundToInt()
+                bottom = (8 * density).roundToInt()
             )
         }
 
@@ -255,6 +259,7 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
     override fun updateStations(stations: List<MediaItem>) {
         this.stations = stations
         presetAdapter?.submitStations(stations, lastActiveStationId, lastIsPlaying)
+        refreshHeroArtwork()
         val ctx = appContext ?: return
         val activeScope = scope ?: return
         val missing = stations.filter { !stationIconCache.containsKey(it.mediaId) }
@@ -296,15 +301,22 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
         artwork: Bitmap?,
         isSongOrShow: Boolean
     ) {
-        val b = binding ?: return
         val deck = deckBinding ?: return
         val ctx = appContext ?: return
         lastIsPlaying = isPlaying
         lastActiveStationId = activeStationId
-        lastTrackTitle = title
-        lastTrackArtist = artist
-        lastArtwork = artwork
-        lastIsSongOrShow = isSongOrShow
+        if (isPlaying) {
+            lastTrackTitle = title
+            lastTrackArtist = artist
+            lastArtwork = artwork
+            lastIsSongOrShow = isSongOrShow
+        } else {
+            // Clear any stale cover art / track metadata when idle or returning from Tracklist Mode
+            lastTrackTitle = null
+            lastTrackArtist = null
+            lastArtwork = null
+            lastIsSongOrShow = false
+        }
 
         deck.skinVisualizer.setPlaybackActive(isPlaying)
         applyPowerButtonStyle(deck, isPlaying)
@@ -312,7 +324,7 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
         val resolvedStationName = activeStationName?.takeIf { it.isNotBlank() }
             ?: stations.find { it.mediaId == activeStationId }?.mediaMetadata?.title?.toString()
             ?: if (isPlaying) "ON AIR" else "SELECT STATION"
-        lastActiveStationName = if (isPlaying || !lastTelemetry.activeStationId.isNullOrBlank()) {
+        lastActiveStationName = if (isPlaying) {
             activeStationName?.takeIf { it.isNotBlank() }
                 ?: stations.find { it.mediaId == activeStationId }?.mediaMetadata?.title?.toString()
         } else {
@@ -348,7 +360,7 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
             val idx = stations.indexOfFirst { it.mediaId == activeStationId }
             if (idx >= 0) {
                 lastScrolledStationId = activeStationId
-                b.skinStationDock.smoothScrollToPosition(idx)
+                deck.skinStationDock.smoothScrollToPosition(idx)
             }
         }
 
@@ -400,17 +412,25 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
         val deck = deckBinding ?: return
         val ctx = appContext
         val density = deck.skinArtwork.resources.displayMetrics.density
-        val fallbackStationId = lastActiveStationId ?: lastTelemetry.activeStationId
+        val logoStationId = lastActiveStationId?.takeIf { id -> stations.any { it.mediaId == id } }
+            ?: lastTelemetry.activeStationId?.takeIf { id -> stations.any { it.mediaId == id } }
+            ?: stations.firstOrNull()?.mediaId
         val albumArtEnabled = ctx?.let {
             PreferenceManager.getDefaultSharedPreferences(it).getBoolean("download_album_art_enabled", true)
         } ?: true
-        val stationLogoBmp = if (!fallbackStationId.isNullOrBlank()) stationIconCache[fallbackStationId] else null
+        val stationItem = logoStationId?.let { id -> stations.find { it.mediaId == id } }
+        val stationLogoBmp = logoStationId?.let { id ->
+            stationIconCache[id]
+                ?: stationItem?.mediaMetadata?.artworkUri?.let { u -> DynamicThemeManager.getCachedBitmap(u, 256) }
+        }
 
         val rawArt = lastArtwork
+        val isNeutralPlaceholderSize = rawArt != null && rawArt.width == 96 && rawArt.height == 96
         val isRealSquareAlbumCover = lastIsPlaying &&
             lastIsSongOrShow &&
             albumArtEnabled &&
             rawArt != null &&
+            !isNeutralPlaceholderSize &&
             abs(rawArt.width - rawArt.height) <= (minOf(rawArt.width, rawArt.height) * 0.15f)
 
         val displayBmp: Bitmap?
@@ -421,7 +441,7 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
         } else if (stationLogoBmp != null) {
             displayBmp = stationLogoBmp
             showingStationLogo = true
-        } else if (rawArt != null) {
+        } else if (lastIsPlaying && rawArt != null && !isNeutralPlaceholderSize) {
             displayBmp = rawArt
             showingStationLogo = true
         } else {
@@ -437,10 +457,9 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
                 if (currentTokens.isDayMode && displayBmp != null) Color.parseColor("#1E293B") else currentTokens.windowBg
             )
         } else {
-            val artPad = (1.5f * density).roundToInt()
             deck.skinArtwork.scaleType = ImageView.ScaleType.CENTER_CROP
-            deck.skinArtwork.setPadding(artPad, artPad, artPad, artPad)
-            deck.skinArtwork.setBackgroundColor(currentTokens.windowBg)
+            deck.skinArtwork.setPadding(0, 0, 0, 0)
+            deck.skinArtwork.setBackgroundColor(Color.TRANSPARENT)
         }
 
         if (displayBmp != null) {
@@ -871,7 +890,7 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
             }
         )
 
-        val isStationActive = lastIsPlaying || !lastTelemetry.activeStationId.isNullOrBlank()
+        val isStationActive = lastIsPlaying
         val stationNameForInfo = if (isStationActive) {
             lastActiveStationName?.takeIf { it.isNotBlank() }
                 ?: stations.find { it.mediaId == (lastTelemetry.activeStationId ?: lastActiveStationId) }
@@ -930,7 +949,12 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
                 com.sc.gtradio.media.SeriesEra.GEN3_RPF7 -> "WEATHER IN LOS SANTOS"
                 com.sc.gtradio.media.SeriesEra.GEN4_RPF9 -> "LOCAL WEATHER"
             }
-            setMarqueeTextIfChanged(deck.skinWeatherHeader, cityHeader)
+            val displayWeatherHeader = if (!isLandscapeLayout) {
+                cityHeader.removePrefix("WEATHER IN ").trim()
+            } else {
+                cityHeader
+            }
+            setMarqueeTextIfChanged(deck.skinWeatherHeader, displayWeatherHeader)
 
             val isDayUi = currentTokens.isDayMode
             val (iconRes, label, tintHex) = when (weather) {

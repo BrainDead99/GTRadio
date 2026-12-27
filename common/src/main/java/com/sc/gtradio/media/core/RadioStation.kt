@@ -189,7 +189,9 @@ fun buildStationMediaMetadata(
         b.setDescription(if (groupTitle.isNotBlank()) "$stationTitle • $groupTitle" else stationTitle)
     }
 
-    val artBytes = compressArtworkToJpeg(art) ?: getNeutralRadioPlaceholderJpeg()
+    val compressedArt = compressArtworkToJpeg(art)
+    val isPlaceholderArt = (compressedArt == null)
+    val artBytes = compressedArt ?: getNeutralRadioPlaceholderJpeg()
     b.setArtworkData(artBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
 
     val finalExtras = Bundle(extras ?: Bundle())
@@ -199,6 +201,7 @@ fun buildStationMediaMetadata(
     finalExtras.putString("group_name", groupTitle)
     finalExtras.putString("series_title", groupTitle)
     finalExtras.putBoolean("is_song", isSong)
+    finalExtras.putBoolean("is_placeholder_art", isPlaceholderArt)
     if (durationMs > 0L) {
         finalExtras.putLong("duration_ms", durationMs)
     } else {

@@ -134,15 +134,4 @@
             app:tint="#E2E8F0" />
     </LinearLayout>
 
-    <!-- Right-Column Scoped Station Preset Dock (Always Outside ViewPager2) -->
-    <androidx.recyclerview.widget.RecyclerView
-        android:id="@+id/skinStationDock"
-        android:layout_width="0dp"
-        android:layout_height="76dp"
-        android:clipToPadding="false"
-        android:orientation="horizontal"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toEndOf="@id/skinLandOuterSplitGuideline" />
-
 </androidx.constraintlayout.widget.ConstraintLayout>

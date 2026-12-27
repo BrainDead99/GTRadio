@@ -374,20 +374,24 @@ class StationGroupMediaItemListAdapter(
                 holder.subtitleView.visibility = View.GONE
             }
             holder.applySkinTokens(skinTokens)
+            val seriesTitle = mediaItem.mediaMetadata.title?.toString().orEmpty()
             val artUri = mediaItem.mediaMetadata.artworkUri
-            holder.groupArt.tag = artUri
+                ?: DynamicThemeManager.resolveCachedSeriesLogoUri(seriesTitle)
+            val itemTag = mediaItem.mediaId
+            holder.groupArt.tag = itemTag
             val cachedBmp = artUri?.let { DynamicThemeManager.getCachedBitmap(it, 512) }
             if (cachedBmp != null) {
                 holder.groupArt.setImageBitmap(cachedBmp)
             } else {
                 holder.groupArt.setImageResource(R.drawable.outline_radio_24)
-                if (artUri != null) {
+                if (artUri != null || seriesTitle.isNotBlank()) {
                     val ctx = holder.itemView.context.applicationContext
                     CoroutineScope(Dispatchers.IO).launch {
-                        val loaded = DynamicThemeManager.loadBitmap(ctx, artUri, 512)
+                        val resolvedUri = artUri ?: DynamicThemeManager.resolveSeriesLogoUri(ctx, seriesTitle)
+                        val loaded = resolvedUri?.let { DynamicThemeManager.loadBitmap(ctx, it, 512) }
                         if (loaded != null) {
                             withContext(Dispatchers.Main.immediate) {
-                                if (holder.bindingAdapterPosition != RecyclerView.NO_POSITION && holder.groupArt.tag == artUri) {
+                                if (holder.bindingAdapterPosition != RecyclerView.NO_POSITION && holder.groupArt.tag == itemTag) {
                                     holder.groupArt.setImageBitmap(loaded)
                                 }
                             }

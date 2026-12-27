@@ -666,6 +666,10 @@ class RadioList : Fragment() {
 
         musicServiceConnection?.playbackState?.observe(viewLifecycleOwner, playbackStateObserver)
         musicServiceConnection?.nowPlaying?.observe(viewLifecycleOwner, mediaMetadataObserver)
+        musicServiceConnection?.sessionExtras?.observe(viewLifecycleOwner) {
+            updateDynamicThemePlaybackUi()
+            updateBuiltInSkinPlaybackUi()
+        }
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 RadioTelemetryBridge.telemetry.collect { t ->
@@ -1096,7 +1100,32 @@ class RadioList : Fragment() {
         updateBuiltInSkinPlaybackUi()
     }
 
+    private fun isCurrentlyInTracklistMode(): Boolean {
+        val sessionExtras = musicServiceConnection?.sessionExtras?.value
+        val playbackMode = sessionExtras?.getString(TracklistContract.EXTRA_PLAYBACK_MODE)
+            ?: currentPlaybackState.extras?.getString(TracklistContract.EXTRA_PLAYBACK_MODE)
+        val activeMediaId = currentMetadata.mediaId
+            ?: currentPlaybackState.extras?.getString(TracklistContract.EXTRA_STATION_ID)
+            ?: sessionExtras?.getString(TracklistContract.EXTRA_STATION_ID)
+            ?: ""
+        val cue = latestTelemetry.cueType
+        return playbackMode == "TRACKLIST" ||
+            cue == "TRACKLIST" ||
+            cue == "TALK_PODCAST" ||
+            cue == "PODCAST" ||
+            activeMediaId.startsWith(TracklistContract.SONG_PREFIX) ||
+            activeMediaId.startsWith(TracklistContract.TALK_EPISODE_PREFIX) ||
+            activeMediaId.startsWith(TracklistContract.PODCAST_EPISODE_PREFIX)
+    }
+
     private fun filterTelemetryForCurrentSeries(t: RadioHardwareTelemetry): RadioHardwareTelemetry {
+        val cue = t.cueType
+        if (cue == "TRACKLIST" || cue == "TALK_PODCAST" || cue == "PODCAST" || isCurrentlyInTracklistMode()) {
+            return RadioHardwareTelemetry(
+                channelCount = t.channelCount,
+                sampleRateHz = t.sampleRateHz
+            )
+        }
         val activeId = t.activeStationId
         if (activeId.isNullOrBlank()) return t
         if (loadedStations.any { it.mediaId == activeId }) return t
@@ -1137,10 +1166,7 @@ class RadioList : Fragment() {
             ?: ""
         val activeGroupId = currentPlaybackState.extras?.getString(TracklistContract.EXTRA_STATION_GROUP_ID)
             ?: sessionExtras?.getString(TracklistContract.EXTRA_STATION_GROUP_ID)
-        val isTracklist = playbackMode == "TRACKLIST" ||
-            activeMediaId.startsWith(TracklistContract.SONG_PREFIX) ||
-            activeMediaId.startsWith(TracklistContract.TALK_EPISODE_PREFIX) ||
-            activeMediaId.startsWith(TracklistContract.PODCAST_EPISODE_PREFIX)
+        val isTracklist = isCurrentlyInTracklistMode()
         val isDifferentGroup = !activeGroupId.isNullOrBlank() && stationGroupId.isNotBlank() && activeGroupId != stationGroupId
         val activeBelongsToThisSeries = if (isTracklist || isDifferentGroup) {
             false
@@ -1153,14 +1179,15 @@ class RadioList : Fragment() {
         val effectivePlaying = isPlaying && activeBelongsToThisSeries
         val isSongOrShow = effectivePlaying && !DynamicThemeManager.isPlayingTuningNoise() && currentMetadata.isSong
 
+        val browsedStation = loadedStations.find { it.mediaId == centeredMediaId }
+            ?: loadedStations.firstOrNull()
+
         val stationName = if (effectivePlaying) {
             currentMetadata.stationName
                 ?: loadedStations.find { it.mediaId == activeMediaId }?.mediaMetadata?.title?.toString()
                 ?: ""
         } else {
-            loadedStations.find { it.mediaId == centeredMediaId }?.mediaMetadata?.title?.toString()
-                ?: loadedStations.firstOrNull()?.mediaMetadata?.title?.toString()
-                ?: ""
+            browsedStation?.mediaMetadata?.title?.toString() ?: ""
         }
 
         val title = if (effectivePlaying && isSongOrShow) {
@@ -1175,9 +1202,25 @@ class RadioList : Fragment() {
             currentMetadata.albumTitle?.toString()?.takeIf { it.isNotBlank() }
                 ?: currentMetadata.albumArtist?.toString()
         } else null
-        val artwork = if (effectivePlaying) currentMetadata.iconBitmap else null
+        val isPlaceholderArt = currentMetadata.extras?.getBoolean("is_placeholder_art", false) == true
+        val memAlbumCover = if (effectivePlaying && isSongOrShow && !artist.isNullOrBlank() && !title.isNullOrBlank()) {
+            AlbumArtDownloader.getMemoryCachedAlbumArt(artist, title)
+        } else null
+        // Only pass a genuine album cover; when idle, on breaks, loading, or NO_ART, pass null so
+        // the Head Unit skin displays the resolved crisp station logo instead of a placeholder.
+        val artwork = when {
+            !effectivePlaying || !isSongOrShow || isPlaceholderArt -> null
+            memAlbumCover != null -> memAlbumCover
+            else -> null
+        }
 
-        val dockActiveId = if (isTracklist || !activeBelongsToThisSeries) null else activeMediaId.ifBlank { centeredMediaId }
+        val dockActiveId = if (effectivePlaying) {
+            activeMediaId.ifBlank { browsedStation?.mediaId }
+        } else {
+            // When idle or returning from Tracklist Mode, pass the browsed Radio station ID
+            // so the center hero artwork box resets cleanly to that station's logo (not Tracklist art).
+            browsedStation?.mediaId
+        }
         controller.updateTelemetry(filterTelemetryForCurrentSeries(latestTelemetry))
         controller.updatePlayback(
             isPlaying = effectivePlaying,

@@ -417,12 +417,13 @@
         android:id="@+id/skinControlsContainer"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
+        android:layout_marginBottom="10dp"
         android:background="@drawable/bg_head_unit_card"
         android:gravity="center_vertical"
         android:orientation="vertical"
         android:paddingHorizontal="14dp"
         android:paddingVertical="10dp"
-        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintBottom_toTopOf="@id/skinStationDock"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent">
 
@@ -497,5 +498,16 @@
                 android:layout_weight="1" />
         </LinearLayout>
     </LinearLayout>
+
+    <!-- Bottom Station Preset Dock (Inside Page 0 so swiping to Page 1 gives full height) -->
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/skinStationDock"
+        android:layout_width="0dp"
+        android:layout_height="90dp"
+        android:clipToPadding="false"
+        android:orientation="horizontal"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent" />
 
 </androidx.constraintlayout.widget.ConstraintLayout>

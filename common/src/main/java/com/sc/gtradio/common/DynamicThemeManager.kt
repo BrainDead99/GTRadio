@@ -324,7 +324,7 @@ object DynamicThemeManager {
         return exact
     }
 
-    private data class SeriesTokens(
+    internal data class SeriesTokens(
         val fullTokens: List<String>,
         val coreTokens: List<String>
     )
@@ -338,31 +338,23 @@ object DynamicThemeManager {
         "REMASTERED", "EDITION", "AUDIO", "RADIO", "THEME", "PACK"
     )
 
-    private fun romanTokenToNumber(token: String): String {
-        if (token.isEmpty()) return token
-        for (ch in token) {
-            if (ch != 'I' && ch != 'V') return token
+    /**
+     * Normalizes standalone Roman numeral word-boundary tokens (`II..VI`) to decimal digits
+     * so Roman-numeral and numeric series/theme folder names match cleanly without mangling
+     * regular words or single-letter tokens.
+     */
+    internal fun romanTokenToNumber(token: String): String {
+        return when (token.uppercase(Locale.ROOT)) {
+            "II" -> "2"
+            "III" -> "3"
+            "IV" -> "4"
+            "V" -> "5"
+            "VI" -> "6"
+            else -> token
         }
-        var total = 0
-        var prev = 0
-        for (i in token.length - 1 downTo 0) {
-            val v = if (token[i] == 'V') 5 else 1
-            if (v < prev) total -= v else total += v
-            prev = v
-        }
-        val canonical = when (total) {
-            1 -> "I"
-            2 -> "II"
-            3 -> "III"
-            4 -> "IV"
-            5 -> "V"
-            6 -> "VI"
-            else -> null
-        }
-        return if (canonical == token) total.toString() else token
     }
 
-    private fun tokenizeSeriesName(raw: String): SeriesTokens {
+    internal fun tokenizeSeriesName(raw: String): SeriesTokens {
         val rawTokens = raw.uppercase(Locale.ROOT)
             .split(NON_ALNUM_REGEX)
             .filter { it.isNotEmpty() }
@@ -385,7 +377,7 @@ object DynamicThemeManager {
         return SeriesTokens(fullTokens = fullTokens, coreTokens = coreTokens)
     }
 
-    private fun findBestThemeMatch(packs: List<DynamicThemePack>, seriesName: String): DynamicThemePack? {
+    internal fun findBestThemeMatch(packs: List<DynamicThemePack>, seriesName: String): DynamicThemePack? {
         if (packs.isEmpty()) return null
         val groupTokens = tokenizeSeriesName(seriesName)
         if (groupTokens.fullTokens.isEmpty()) return null
@@ -465,6 +457,23 @@ object DynamicThemeManager {
         return findThemePackForSeriesInternal(context, seriesName, libraryRootDoc)
     }
 
+    /**
+     * Zero-IO UI-thread-safe series logo lookup from already-scanned theme packs.
+     */
+    fun resolveCachedSeriesLogoUri(seriesName: String): Uri? {
+        if (seriesName.isBlank()) return null
+        return getCachedThemeForSeries(seriesName)?.groupLogoUri
+    }
+
+    /**
+     * Resolves a matching series logo URI from the matched theme pack regardless of whether
+     * Dynamic Theme UI is enabled. Call from [Dispatchers.IO].
+     */
+    fun resolveSeriesLogoUri(context: Context, seriesName: String): Uri? {
+        if (seriesName.isBlank()) return null
+        return findThemePackForIcons(context, seriesName)?.groupLogoUri
+    }
+
     private const val SIBLING_FAMILY_RPF3 = "rpf3_shared"
     // Standardized JVM String.hashCode() values for companion RPF3 expansion pack short codes
     private val RPF3_EXPANSION_TOKEN_HASHES = intArrayOf(2125272, 2577563, 79620174)
@@ -480,12 +489,19 @@ object DynamicThemeManager {
     ): String? {
         val allNames = if (aliases.isEmpty()) listOf(seriesName) else listOf(seriesName) + aliases
         for (name in allNames) {
+            val rawTokens = name.uppercase(Locale.ROOT)
+                .split(NON_ALNUM_REGEX)
+                .filter { it.isNotEmpty() }
             val core = tokenizeSeriesName(name).coreTokens
             if (core.isEmpty()) continue
-            if (core.any { it == "RPF9" || it == "6" || it == "5" || it == "3" }) continue
-            val isRpf3Base = core.any { it == "4" || it == "RPF3" }
-            val isRpf3Expansion = core.any { tok ->
-                tok == "EPISODES" || tok == "EP1" || tok == "EP2" || tok.hashCode() in RPF3_EXPANSION_TOKEN_HASHES
+            val isExplicitRpf9 = rawTokens.any { it == "RPF9" }
+            val isExplicitRpf3 = rawTokens.any { it == "RPF3" }
+            if (isExplicitRpf9 || core.any { it == "6" || it == "5" } || (!isExplicitRpf3 && core.any { it == "3" })) {
+                continue
+            }
+            val isRpf3Base = isExplicitRpf3 || core.any { it == "4" }
+            val isRpf3Expansion = rawTokens.any { it == "EP1" || it == "EP2" } || core.any { tok ->
+                tok == "EPISODES" || tok.hashCode() in RPF3_EXPANSION_TOKEN_HASHES
             }
             if (isRpf3Base || isRpf3Expansion) {
                 return SIBLING_FAMILY_RPF3
@@ -705,6 +721,15 @@ object DynamicThemeManager {
         return if (root != null) listOf(root) else emptyList()
     }
 
+    private fun isLogoImageFileName(name: String): Boolean {
+        val lower = name.lowercase(Locale.ROOT)
+        val hasImageExt = lower.endsWith(".png") || lower.endsWith(".jpg") ||
+            lower.endsWith(".jpeg") || lower.endsWith(".webp") || lower.endsWith(".bmp")
+        if (!hasImageExt) return false
+        val stem = lower.substringBeforeLast('.')
+        return stem == "logo" || stem == "series_logo" || stem == "group_logo" || stem.endsWith("_logo")
+    }
+
     private fun loadSingleThemePack(context: Context, themeDir: DocumentFile): DynamicThemePack? {
         val folderName = themeDir.name ?: return null
         val simpleChildren = runCatching { themeDir.listSimpleFiles(context) }.getOrElse { emptyArray() }
@@ -713,7 +738,8 @@ object DynamicThemeManager {
         val hasIconSubdir = simpleChildren.any {
             it.isDirectory && (it.name.equals("icon", ignoreCase = true) || it.name.equals("icons", ignoreCase = true))
         }
-        if (!hasThemeJson && !hasIconSubdir) return null
+        val hasRootLogo = simpleChildren.any { !it.isDirectory && isLogoImageFileName(it.name) }
+        if (!hasThemeJson && !hasIconSubdir && !hasRootLogo) return null
 
         val jsonText = if (jsonInfo != null) {
             runCatching {
@@ -778,15 +804,36 @@ object DynamicThemeManager {
         val offIcons = HashMap<String, Uri>()
         val noiseUris = ArrayList<Uri>()
         val clickUris = ArrayList<Uri>()
+        val configuredLogoFile = optStringAny(
+            obj,
+            "",
+            "logo",
+            "groupLogo",
+            "seriesLogo",
+            "logoFile",
+            "group_logo",
+            "series_logo"
+        ).trim().replace('\\', '/').trimStart('/')
         var groupLogoUri: Uri? = null
         var headerTf: Typeface? = null
         var bodyTf: Typeface? = null
         var metadataTf: Typeface? = null
 
-        for (c in simpleChildren) {
-            if (!c.isDirectory && c.name.lowercase().startsWith("logo.")) {
-                groupLogoUri = c.uri
-            }
+        if (configuredLogoFile.isNotEmpty() && !configuredLogoFile.contains('/')) {
+            groupLogoUri = simpleChildren.firstOrNull {
+                !it.isDirectory && it.name.equals(configuredLogoFile, ignoreCase = true)
+            }?.uri
+        }
+        if (groupLogoUri == null) {
+            groupLogoUri = simpleChildren.firstOrNull {
+                !it.isDirectory && isLogoImageFileName(it.name) && it.name.lowercase(Locale.ROOT).startsWith("logo.")
+            }?.uri
+                ?: simpleChildren.firstOrNull {
+                    !it.isDirectory && isLogoImageFileName(it.name) && it.name.lowercase(Locale.ROOT).startsWith("series_logo.")
+                }?.uri
+                ?: simpleChildren.firstOrNull {
+                    !it.isDirectory && isLogoImageFileName(it.name)
+                }?.uri
         }
 
         val subDirs = simpleChildren.filter { it.isDirectory }
@@ -815,8 +862,17 @@ object DynamicThemeManager {
                     }
                 }
                 "icon", "icons" -> {
-                    // 1. Check flat icons in icon/
+                    // 1. Check flat icons in icon/ (and optional icon/logo.* / icon/series_logo.* for GroupList)
                     for (ic in subChildren.filter { !it.isDirectory && !it.name.startsWith(".") }) {
+                        if (groupLogoUri == null) {
+                            val expectedInSub = configuredLogoFile.substringAfterLast('/', "")
+                            if ((expectedInSub.isNotEmpty() && ic.name.equals(expectedInSub, ignoreCase = true)) ||
+                                isLogoImageFileName(ic.name)
+                            ) {
+                                groupLogoUri = ic.uri
+                            }
+                        }
+                        if (isLogoImageFileName(ic.name)) continue
                         val key = normalizeStationKey(ic.name)
                         onIcons[key] = ic.uri
                     }
@@ -892,7 +948,7 @@ object DynamicThemeManager {
         if (onIcons.isEmpty() && offIcons.isNotEmpty()) {
             onIcons.putAll(offIcons)
         }
-        if (!hasThemeJson && onIcons.isEmpty() && offIcons.isEmpty()) {
+        if (!hasThemeJson && onIcons.isEmpty() && offIcons.isEmpty() && groupLogoUri == null) {
             return null
         }
 

@@ -43,7 +43,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:gravity="center_vertical"
-                android:minWidth="62dp"
+                android:minWidth="74dp"
                 android:orientation="vertical">
 
                 <TextView
@@ -56,35 +56,35 @@
                     android:maxLines="1"
                     android:text="12:00"
                     android:textColor="#F8FAFC"
-                    android:textSize="17sp"
+                    android:textSize="22sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/skinClockBucket"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="1dp"
+                    android:layout_marginTop="2dp"
                     android:ellipsize="end"
                     android:includeFontPadding="false"
                     android:letterSpacing="0.04"
                     android:maxLines="1"
                     android:text="AFTERNOON"
                     android:textColor="#94A3B8"
-                    android:textSize="8.5sp"
+                    android:textSize="10.5sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/skinClockModeTag"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
+                    android:layout_marginTop="3dp"
                     android:background="@drawable/bg_head_unit_badge"
                     android:includeFontPadding="false"
-                    android:paddingHorizontal="4dp"
-                    android:paddingVertical="1dp"
+                    android:paddingHorizontal="5dp"
+                    android:paddingVertical="1.5dp"
                     android:text="IN-GAME"
                     android:textColor="#38BDF8"
-                    android:textSize="8sp"
+                    android:textSize="9.5sp"
                     android:textStyle="bold" />
             </LinearLayout>
 
@@ -108,15 +108,15 @@
 
                 <ImageView
                     android:id="@+id/skinWeatherIcon"
-                    android:layout_width="19dp"
-                    android:layout_height="19dp"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
                     android:src="@drawable/ic_weather_sun_24"
                     tools:ignore="ContentDescription" />
 
                 <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="6dp"
+                    android:layout_marginStart="7dp"
                     android:layout_weight="1"
                     android:orientation="vertical">
 
@@ -133,21 +133,21 @@
                         android:scrollHorizontally="true"
                         android:singleLine="true"
                         android:textColor="#94A3B8"
-                        android:textSize="8sp"
+                        android:textSize="10sp"
                         android:textStyle="bold"
-                        tools:text="WEATHER IN LOS SANTOS" />
+                        tools:text="LOCAL WEATHER" />
 
                     <TextView
                         android:id="@+id/skinWeatherLabel"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="1dp"
+                        android:layout_marginTop="2dp"
                         android:ellipsize="end"
                         android:includeFontPadding="false"
                         android:maxLines="1"
                         android:text="Sunny"
                         android:textColor="#E2E8F0"
-                        android:textSize="11.5sp"
+                        android:textSize="14sp"
                         android:textStyle="bold" />
                 </LinearLayout>
             </LinearLayout>
@@ -181,14 +181,14 @@
                     android:id="@+id/skinBadgeFmEq"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginEnd="4dp"
+                    android:layout_marginEnd="5dp"
                     android:background="@drawable/bg_head_unit_badge"
                     android:includeFontPadding="false"
-                    android:paddingHorizontal="5dp"
-                    android:paddingVertical="1.5dp"
+                    android:paddingHorizontal="6dp"
+                    android:paddingVertical="2dp"
                     android:text="FM EQ"
                     android:textColor="#64748B"
-                    android:textSize="8sp"
+                    android:textSize="9.5sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -197,11 +197,11 @@
                     android:layout_height="wrap_content"
                     android:background="@drawable/bg_head_unit_badge"
                     android:includeFontPadding="false"
-                    android:paddingHorizontal="5dp"
-                    android:paddingVertical="1.5dp"
+                    android:paddingHorizontal="6dp"
+                    android:paddingVertical="2dp"
                     android:text="NORM"
                     android:textColor="#2DD4BF"
-                    android:textSize="8sp"
+                    android:textSize="9.5sp"
                     android:textStyle="bold" />
 
                 <Space
@@ -219,14 +219,14 @@
                     android:maxLines="1"
                     android:text="44.1 kHz STEREO"
                     android:textColor="#64748B"
-                    android:textSize="8.5sp" />
+                    android:textSize="10sp" />
             </LinearLayout>
 
             <LinearLayout
                 android:id="@+id/skinClockStationInfo"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="5dp"
+                android:layout_marginTop="6dp"
                 android:gravity="center_vertical"
                 android:orientation="vertical"
                 android:visibility="gone">
@@ -244,7 +244,7 @@
                     android:scrollHorizontally="true"
                     android:singleLine="true"
                     android:textColor="#2DD4BF"
-                    android:textSize="9sp"
+                    android:textSize="11sp"
                     android:textStyle="bold"
                     tools:text="CLASSIC ROCK" />
 
@@ -252,7 +252,7 @@
                     android:id="@+id/skinClockDjHost"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
+                    android:layout_marginTop="3dp"
                     android:ellipsize="marquee"
                     android:focusable="true"
                     android:focusableInTouchMode="true"
@@ -261,9 +261,9 @@
                     android:scrollHorizontally="true"
                     android:singleLine="true"
                     android:textColor="#E2E8F0"
-                    android:textSize="11sp"
+                    android:textSize="13.5sp"
                     android:textStyle="bold"
-                    tools:text="DJ • Tommy Smith" />
+                    tools:text="DJ • Host Name" />
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>
@@ -355,16 +355,16 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Right Column Top (~68-70%): Wide Hero Now Playing Card (Expanded Flush to Top, Above 76dp Dock) -->
+    <!-- Right Column Top: Wide Hero Now Playing Card (Expanded Flush to Top, Above Right-Column Dock) -->
     <androidx.constraintlayout.widget.ConstraintLayout
         android:id="@+id/skinHeroCard"
         android:layout_width="0dp"
         android:layout_height="0dp"
-        android:layout_marginBottom="82dp"
+        android:layout_marginBottom="6dp"
         android:background="@drawable/bg_head_unit_card"
         android:paddingHorizontal="14dp"
         android:paddingVertical="10dp"
-        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintBottom_toTopOf="@id/skinStationDock"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toEndOf="@id/skinLandSplitGuideline"
         app:layout_constraintTop_toTopOf="parent">
@@ -493,5 +493,16 @@
             app:layout_constraintStart_toStartOf="parent" />
 
     </androidx.constraintlayout.widget.ConstraintLayout>
+
+    <!-- Right-Column Scoped Station Preset Dock (Inside Page 0 so Page 1 Quick Controls gets full height) -->
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/skinStationDock"
+        android:layout_width="0dp"
+        android:layout_height="76dp"
+        android:clipToPadding="false"
+        android:orientation="horizontal"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toEndOf="@id/skinLandSplitGuideline" />
 
 </androidx.constraintlayout.widget.ConstraintLayout>
