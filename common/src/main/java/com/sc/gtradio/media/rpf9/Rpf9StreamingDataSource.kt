@@ -56,6 +56,8 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
 
     // Live page-by-page streaming state (leased from Rpf9StreamRegistry bounded 6-FD LRU)
     private var leasedChannel: Rpf9StreamRegistry.LeasedChannel? = null
+    private var lazyChannelArchiveId: String? = null
+    private var lazyChannelFileIndex: Int = 0
     private var streamHeader: Rpf9AdatParser.AdatStreamHeader? = null
     private var totalPages = 0
     private var nextPageIdx = 0
@@ -115,6 +117,12 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
 
         transferInitializing(dataSpec)
         currentUri = uri
+
+        val bankKey = buildBankPrewarmKey(archiveId, fileIndex, adatOffset, dataRelOffset, dataSize)
+        prewarmRamCache.takeBankWave(bankKey)?.let { hit ->
+            return serveInRamBytes(dataSpec, hit.oggBytes)
+        }
+
         oggSerial = allocateUniqueOggSerial()
 
         val c55Bytes = handle.acquireChannel(fileIndex)?.use { leased ->
@@ -202,6 +210,28 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
         }
 
         // Live streaming mode (instant 0xA3 seekMs jump, zero full-track RAM, zero disk cache)
+        val liveBaseKey = buildLivePrewarmBaseKey(archiveId, fileIndex, adatOffset)
+        prewarmRamCache.takeLiveStart(liveBaseKey, seekMs, PREWARM_SEEK_TOLERANCE_MS)?.let { hit ->
+            streamHeader = hit.hdr
+            totalPages = hit.totalPages
+            nextPageIdx = hit.nextPageIdxAfterPrewarm
+            currentFrameCursor = hit.currentFrameCursorAfterPrewarm
+            targetStartFrame = hit.targetStartFrame
+            oggGranule = hit.oggGranuleAfterPrewarm
+            lastWrittenGranule = hit.lastWrittenGranuleAfterPrewarm
+            oggPageSeq = hit.oggPageSeqAfterPrewarm
+            oggSerial = hit.serial
+            eosEmitted = hit.eosEmittedAfterPrewarm
+            if (!eosEmitted) {
+                lazyChannelArchiveId = archiveId
+                lazyChannelFileIndex = fileIndex
+            }
+            setOutputBuffer(hit.initialOggBytes)
+            opened = true
+            transferStarted(dataSpec)
+            return C.LENGTH_UNSET.toLong()
+        }
+
         val lease = handle.acquireChannel(fileIndex)
             ?: throw IOException("Failed opening SAF channel (idx=$fileIndex) for RPF9 live stream: $uri")
         leasedChannel = lease
@@ -396,7 +426,18 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
 
     @Throws(IOException::class)
     private fun fillNextLiveChunk() {
-        val ch = leasedChannel?.channel ?: run {
+        var ch = leasedChannel?.channel
+        if (ch == null && !eosEmitted) {
+            val archId = lazyChannelArchiveId
+            if (archId != null) {
+                val acquired = Rpf9StreamRegistry.get(archId)?.acquireChannel(lazyChannelFileIndex)
+                if (acquired != null) {
+                    leasedChannel = acquired
+                    ch = acquired.channel
+                }
+            }
+        }
+        if (ch == null) {
             eosEmitted = true
             return
         }
@@ -507,6 +548,8 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
     }
 
     private fun resetLiveState() {
+        lazyChannelArchiveId = null
+        lazyChannelFileIndex = 0
         streamHeader = null
         totalPages = 0
         nextPageIdx = 0
@@ -560,8 +603,266 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
         private const val PACKETS_PER_OGG_PAGE = 25
         private const val MAX_SEEKABLE_DATA_BYTES = 24 * 1024 * 1024
         private const val MAX_BANK_WAVE_BYTES = 8 * 1024 * 1024
+        private const val PREWARM_RAM_MAX_BYTES = 6 * 1024 * 1024
+        private const val PREWARM_SEEK_TOLERANCE_MS = 3_000L
 
         private val nextOggSerial = AtomicInteger(0x52504639)
+
+        // Bounded in-RAM LRU for Gen4 ±1 neighbor pre-warmed initial OggS pages & bank waves (zero disk cache).
+        internal val prewarmRamCache = Rpf9PrewarmRamCache(PREWARM_RAM_MAX_BYTES)
+
+        internal fun buildLivePrewarmBaseKey(archiveId: String, fileIndex: Int, adatOffset: Long): String =
+            "live:$archiveId:$fileIndex:${adatOffset.toString(16)}"
+
+        internal fun buildBankPrewarmKey(
+            archiveId: String,
+            fileIndex: Int,
+            adatOffset: Long,
+            dataRelOffset: Int,
+            dataSize: Int
+        ): String = "bank:$archiveId:$fileIndex:${adatOffset.toString(16)}:${dataRelOffset.toString(16)}:${dataSize.toString(16)}"
+
+        /**
+         * Pre-warms a live streamed `0x48` ADAT clip's initial OggS headers + first ADAT page into
+         * [prewarmRamCache] (bounded at 6 MiB RAM, zero disk cache). For `> 24 MiB` continuous mixes,
+         * also pre-populates [virtualOggIndexCache] if not already warm. Immediately releases its SAF
+         * FD lease upon completion to honor [Rpf9StreamRegistry.MAX_OPEN_FDS].
+         */
+        internal fun prewarmLiveClipOnIo(
+            archiveId: String,
+            fileIndex: Int,
+            adatOffset: Long,
+            seekMs: Long
+        ): Boolean {
+            val handle = Rpf9StreamRegistry.get(archiveId) ?: return false
+            val liveBaseKey = buildLivePrewarmBaseKey(archiveId, fileIndex, adatOffset)
+            if (prewarmRamCache.hasFreshLiveStart(liveBaseKey, seekMs, PREWARM_SEEK_TOLERANCE_MS)) {
+                return true
+            }
+            return try {
+                handle.acquireChannel(fileIndex)?.use { leased ->
+                    val hdr = Rpf9AdatParser.readStreamHeader(leased.channel, adatOffset)
+                    if (hdr.dataSize > MAX_SEEKABLE_DATA_BYTES) {
+                        val vKey = "$archiveId:$fileIndex:${adatOffset.toString(16)}"
+                        val existingV = synchronized(virtualOggIndexCache) { virtualOggIndexCache.get(vKey) }
+                        if (existingV == null) {
+                            val vIdx = buildVirtualOggIndex(leased.channel, hdr, allocateUniqueOggSerial())
+                            synchronized(virtualOggIndexCache) {
+                                virtualOggIndexCache.put(vKey, vIdx)
+                            }
+                        }
+                    }
+                    val entry = buildPrewarmedLiveStart(leased.channel, hdr, seekMs, allocateUniqueOggSerial())
+                    prewarmRamCache.putLiveStart(liveBaseKey, entry)
+                    true
+                } ?: false
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        /**
+         * Pre-warms a single resident `0x76` speech wave slice into [prewarmRamCache] (bounded RAM,
+         * zero disk cache), releasing the SAF FD lease immediately.
+         */
+        internal fun prewarmBankWaveOnIo(
+            archiveId: String,
+            wave: Rpf9SpeechWaveEntry
+        ): Boolean {
+            if (wave.dataRelOffset < 0 || wave.dataSize <= 0 || wave.dataSize > MAX_BANK_WAVE_BYTES) {
+                return false
+            }
+            val bankKey = buildBankPrewarmKey(
+                archiveId = archiveId,
+                fileIndex = wave.fileIndex,
+                adatOffset = wave.adatOffset,
+                dataRelOffset = wave.dataRelOffset,
+                dataSize = wave.dataSize
+            )
+            if (prewarmRamCache.hasBankWave(bankKey)) return true
+            val handle = Rpf9StreamRegistry.get(archiveId) ?: return false
+            return try {
+                val c55Bytes = handle.acquireChannel(wave.fileIndex)?.use { leased ->
+                    Rpf9AdatParser.preadFully(
+                        leased.channel,
+                        wave.adatOffset + wave.dataRelOffset.toLong(),
+                        wave.dataSize
+                    )
+                } ?: return false
+                if (c55Bytes.isEmpty()) return false
+                val synthesized = synthesizeBankWaveOggOpus(
+                    c55Bytes = c55Bytes,
+                    channels = wave.channels,
+                    sampleRate = wave.sampleRate,
+                    totalFrames = wave.totalFrames,
+                    serial = allocateUniqueOggSerial()
+                )
+                prewarmRamCache.putBankWave(bankKey, PrewarmedBankWave(synthesized))
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        @Throws(IOException::class)
+        internal fun buildPrewarmedLiveStart(
+            channel: FileChannel,
+            hdr: Rpf9AdatParser.AdatStreamHeader,
+            seekMs: Long,
+            serial: Int
+        ): PrewarmedLiveStart {
+            val totalPages = ((hdr.dataSize.toLong() + hdr.blockSize.toLong() - 1L) / hdr.blockSize.toLong()).toInt()
+                .coerceAtLeast(1)
+            val channelsLong = hdr.channels.toLong().coerceAtLeast(1L)
+            val maxSeekFrame = (hdr.totalFrames - hdr.sampleRate.toLong()).coerceAtLeast(0L)
+            val rawTargetFrame = ((seekMs.coerceAtLeast(0L) * hdr.sampleRate.toLong()) / 1000L)
+                .coerceIn(0L, maxSeekFrame)
+            val targetStartFrame = if (rawTargetFrame > 1920L) rawTargetFrame - 1920L else rawTargetFrame
+
+            var startPage = 0
+            var pageStartFrame = 0L
+            if (targetStartFrame > 0L && hdr.seekInterleaved.isNotEmpty()) {
+                val targetInterleaved = targetStartFrame * channelsLong
+                var lo = 0
+                var hi = minOf(hdr.seekInterleaved.size, totalPages) - 1
+                while (lo <= hi) {
+                    val mid = (lo + hi) ushr 1
+                    if (hdr.seekInterleaved[mid] <= targetInterleaved) {
+                        startPage = mid
+                        lo = mid + 1
+                    } else {
+                        hi = mid - 1
+                    }
+                }
+                pageStartFrame = hdr.seekInterleaved[startPage] / channelsLong
+            }
+
+            var nextPageIdx = startPage
+            var currentFrameCursor = pageStartFrame
+            var oggGranule = 0L
+            var lastWrittenGranule = 0L
+            var oggPageSeq = 0
+            var eosEmitted = false
+
+            val out = ByteArrayOutputStream(65_536)
+            writeOggPage(
+                out = out,
+                headerType = OGG_FLAG_BOS,
+                granulePos = 0L,
+                serial = serial,
+                pageSeq = oggPageSeq++,
+                packets = listOf(buildOpusHead(hdr.channels, hdr.sampleRate))
+            )
+            writeOggPage(
+                out = out,
+                headerType = 0,
+                granulePos = 0L,
+                serial = serial,
+                pageSeq = oggPageSeq++,
+                packets = listOf(buildOpusTags())
+            )
+
+            val pendingPackets = ArrayList<ByteArray>(PACKETS_PER_OGG_PAGE)
+            var pendingSegments = 0
+
+            fun flushPackets(isEos: Boolean) {
+                if (pendingPackets.isEmpty()) {
+                    if (isEos) {
+                        val fg = computeMonotonicEosGranule(
+                            granule = oggGranule,
+                            totalFrames = hdr.totalFrames,
+                            lastWrittenGranule = lastWrittenGranule,
+                            startFrameOffset = targetStartFrame
+                        )
+                        writeOggPage(out, OGG_FLAG_EOS, fg, serial, oggPageSeq++, emptyList())
+                        lastWrittenGranule = fg
+                    }
+                    return
+                }
+                val pageGranule = if (isEos) {
+                    computeMonotonicEosGranule(
+                        granule = oggGranule,
+                        totalFrames = hdr.totalFrames,
+                        lastWrittenGranule = lastWrittenGranule,
+                        startFrameOffset = targetStartFrame
+                    )
+                } else {
+                    oggGranule
+                }
+                writeOggPage(
+                    out = out,
+                    headerType = if (isEos) OGG_FLAG_EOS else 0,
+                    granulePos = pageGranule,
+                    serial = serial,
+                    pageSeq = oggPageSeq++,
+                    packets = pendingPackets
+                )
+                lastWrittenGranule = pageGranule
+                pendingPackets.clear()
+                pendingSegments = 0
+            }
+
+            val headersSize = out.size()
+            while (nextPageIdx < totalPages && out.size() == headersSize) {
+                val pageIdx = nextPageIdx++
+                val isLastAdatPage = (pageIdx == totalPages - 1)
+                val pageRelOff = pageIdx.toLong() * hdr.blockSize.toLong()
+                val pageLen = minOf(hdr.blockSize.toLong(), hdr.dataSize.toLong() - pageRelOff).toInt()
+                if (pageLen <= 0) break
+
+                val pageBytes = Rpf9AdatParser.preadFully(channel, hdr.dataAbsOffset + pageRelOff, pageLen)
+                if (pageBytes.isEmpty()) break
+
+                extractStem0Packets(pageBytes) { pktBuf, pktOff, pktLen ->
+                    val pktFrames = Rpf9AdatParser.opusPacketFrames48k(pktBuf, pktOff, pktLen)
+                    val nextFramePos = currentFrameCursor + pktFrames.toLong()
+                    if (nextFramePos <= targetStartFrame) {
+                        currentFrameCursor = nextFramePos
+                        return@extractStem0Packets
+                    }
+                    currentFrameCursor = nextFramePos
+                    val segsNeeded = (pktLen / 255) + 1
+                    if (pendingPackets.size >= PACKETS_PER_OGG_PAGE || pendingSegments + segsNeeded > 255) {
+                        flushPackets(isEos = false)
+                    }
+                    val copy = ByteArray(pktLen)
+                    System.arraycopy(pktBuf, pktOff, copy, 0, pktLen)
+                    pendingPackets.add(copy)
+                    pendingSegments += segsNeeded
+                    oggGranule += pktFrames.toLong()
+                }
+
+                if (isLastAdatPage) {
+                    flushPackets(isEos = true)
+                    eosEmitted = true
+                } else if (pendingPackets.isNotEmpty()) {
+                    flushPackets(isEos = false)
+                }
+            }
+            if (nextPageIdx >= totalPages && !eosEmitted) {
+                flushPackets(isEos = true)
+                eosEmitted = true
+            }
+
+            return PrewarmedLiveStart(
+                hdr = hdr,
+                seekMs = seekMs.coerceAtLeast(0L),
+                totalPages = totalPages,
+                targetStartFrame = targetStartFrame,
+                nextPageIdxAfterPrewarm = nextPageIdx,
+                currentFrameCursorAfterPrewarm = currentFrameCursor,
+                oggGranuleAfterPrewarm = oggGranule,
+                lastWrittenGranuleAfterPrewarm = lastWrittenGranule,
+                oggPageSeqAfterPrewarm = oggPageSeq,
+                eosEmittedAfterPrewarm = eosEmitted,
+                serial = serial,
+                initialOggBytes = out.toByteArray()
+            )
+        }
+
+        fun clearPrewarmCache() {
+            prewarmRamCache.clear()
+        }
 
         /**
          * Allocates a monotonically unique RFC 3533 Ogg bitstream serial number per stream open,
@@ -880,21 +1181,6 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
                 curPos += copy.toLong()
             }
             return if (dst == toRead) result else result.copyOf(dst)
-        }
-
-        // Standard RFC 3533 Ogg CRC-32 lookup table (poly 0x04C11DB7, MSB-first)
-        private val OGG_CRC_TABLE = IntArray(256).apply {
-            for (i in 0 until 256) {
-                var r = i shl 24
-                for (b in 0 until 8) {
-                    r = if ((r and 0x80000000.toInt()) != 0) {
-                        (r shl 1) xor 0x04C11DB7
-                    } else {
-                        r shl 1
-                    }
-                }
-                this[i] = r
-            }
         }
 
         fun ensureRegistered() {
@@ -1264,12 +1550,111 @@ class Rpf9StreamingDataSource : BaseDataSource(/* isNetwork = */ false) {
         }
 
         internal fun computeOggCrc32(page: ByteArray): Int {
-            var crc = 0
-            for (b in page) {
-                val idx = ((crc ushr 24) xor (b.toInt() and 0xFF)) and 0xFF
-                crc = (crc shl 8) xor OGG_CRC_TABLE[idx]
-            }
-            return crc
+            return com.sc.gtradio.media.core.Gen3NativeTurbo.oggCrc32(page, 0, page.size)
+        }
+    }
+}
+
+internal data class PrewarmedLiveStart(
+    val hdr: Rpf9AdatParser.AdatStreamHeader,
+    val seekMs: Long,
+    val totalPages: Int,
+    val targetStartFrame: Long,
+    val nextPageIdxAfterPrewarm: Int,
+    val currentFrameCursorAfterPrewarm: Long,
+    val oggGranuleAfterPrewarm: Long,
+    val lastWrittenGranuleAfterPrewarm: Long,
+    val oggPageSeqAfterPrewarm: Int,
+    val eosEmittedAfterPrewarm: Boolean,
+    val serial: Int,
+    val initialOggBytes: ByteArray
+)
+
+internal data class PrewarmedBankWave(
+    val oggBytes: ByteArray
+)
+
+/**
+ * Pure JVM-testable bounded in-RAM LRU cache for Gen4 `±1` neighbor pre-warming.
+ * Enforces a strict byte cap (`maxBytes`, default 6 MiB) with zero disk audio cache.
+ */
+internal class Rpf9PrewarmRamCache(
+    val maxBytes: Int = 6 * 1024 * 1024
+) {
+    private sealed class Entry(val byteSize: Int) {
+        class Live(val payload: PrewarmedLiveStart) : Entry(payload.initialOggBytes.size)
+        class Bank(val payload: PrewarmedBankWave) : Entry(payload.oggBytes.size)
+    }
+
+    private val entries = LinkedHashMap<String, Entry>(16, 0.75f, true)
+    private var usedBytes: Int = 0
+
+    @Synchronized
+    fun currentBytes(): Int = usedBytes
+
+    @Synchronized
+    fun entryCount(): Int = entries.size
+
+    @Synchronized
+    fun putLiveStart(baseKey: String, payload: PrewarmedLiveStart): Boolean {
+        val size = payload.initialOggBytes.size
+        if (size <= 0 || size > maxBytes) return false
+        insertLocked(baseKey, Entry.Live(payload))
+        return true
+    }
+
+    @Synchronized
+    fun hasFreshLiveStart(baseKey: String, requestedSeekMs: Long, toleranceMs: Long): Boolean {
+        val e = entries[baseKey] as? Entry.Live ?: return false
+        return kotlin.math.abs(e.payload.seekMs - requestedSeekMs) <= toleranceMs
+    }
+
+    @Synchronized
+    fun takeLiveStart(baseKey: String, requestedSeekMs: Long, toleranceMs: Long): PrewarmedLiveStart? {
+        val e = entries[baseKey] as? Entry.Live ?: return null
+        if (kotlin.math.abs(e.payload.seekMs - requestedSeekMs) > toleranceMs) return null
+        entries.remove(baseKey)
+        usedBytes = (usedBytes - e.byteSize).coerceAtLeast(0)
+        return e.payload
+    }
+
+    @Synchronized
+    fun putBankWave(bankKey: String, payload: PrewarmedBankWave): Boolean {
+        val size = payload.oggBytes.size
+        if (size <= 0 || size > maxBytes) return false
+        insertLocked(bankKey, Entry.Bank(payload))
+        return true
+    }
+
+    @Synchronized
+    fun hasBankWave(bankKey: String): Boolean = entries[bankKey] is Entry.Bank
+
+    @Synchronized
+    fun takeBankWave(bankKey: String): PrewarmedBankWave? {
+        val e = entries[bankKey] as? Entry.Bank ?: return null
+        entries.remove(bankKey)
+        usedBytes = (usedBytes - e.byteSize).coerceAtLeast(0)
+        return e.payload
+    }
+
+    @Synchronized
+    fun clear() {
+        entries.clear()
+        usedBytes = 0
+    }
+
+    private fun insertLocked(key: String, entry: Entry) {
+        val prev = entries.remove(key)
+        if (prev != null) {
+            usedBytes = (usedBytes - prev.byteSize).coerceAtLeast(0)
+        }
+        entries[key] = entry
+        usedBytes += entry.byteSize
+        val iter = entries.entries.iterator()
+        while (usedBytes > maxBytes && iter.hasNext()) {
+            val eldest = iter.next()
+            usedBytes = (usedBytes - eldest.value.byteSize).coerceAtLeast(0)
+            iter.remove()
         }
     }
 }

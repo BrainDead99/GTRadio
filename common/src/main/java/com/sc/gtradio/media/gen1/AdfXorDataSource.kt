@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
+import com.sc.gtradio.media.core.Gen3NativeTurbo
 
 @UnstableApi
 class AdfXorDataSource(
@@ -14,9 +15,7 @@ class AdfXorDataSource(
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         val bytesRead = upstream.read(buffer, offset, length)
         if (bytesRead > 0 && xorMask != 0) {
-            for (i in offset until (offset + bytesRead)) {
-                buffer[i] = (buffer[i].toInt() xor xorMask).toByte()
-            }
+            Gen3NativeTurbo.xorByte(buffer, offset, bytesRead, xorMask)
         }
         return bytesRead
     }

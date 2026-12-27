@@ -339,6 +339,8 @@ open class GTRadioMusicService : MediaLibraryService() {
 
             for (neighbor in neighbors) {
                 if (!isActive || expectedToken != stationSwitchToken || playbackMode != PlaybackMode.RADIO) break
+                RadioTelemetryBridge.awaitPrewarmSlot(allowSettledPlayback = true, settleGraceMs = 1_200L)
+                if (!isActive || expectedToken != stationSwitchToken || playbackMode != PlaybackMode.RADIO) break
                 try {
                     neighbor.prewarmNeighborForFastSwitch()
                 } catch (ce: CancellationException) {
@@ -565,6 +567,7 @@ open class GTRadioMusicService : MediaLibraryService() {
         Gen3StreamBlockCache.clear()
         Rpf9ArchiveScanner.invalidateMemoryCache()
         Rpf9StreamingDataSource.clearSeekableCache()
+        Rpf9StreamingDataSource.clearPrewarmCache()
         cacheHydrated = false
         serviceScope.launch(Dispatchers.IO) {
             val sharedPref = PreferenceManager.getDefaultSharedPreferences(applicationContext)
@@ -1395,6 +1398,7 @@ open class GTRadioMusicService : MediaLibraryService() {
             RadioTelemetryBridge.setPlaybackActive(false)
             Gen3StreamBlockCache.clear()
             Rpf9StreamingDataSource.clearSeekableCache()
+            Rpf9StreamingDataSource.clearPrewarmCache()
             radioPlayer.setTransitionLoading(false)
             radioPlayer.hasActiveQueueOrStation = false
             radioPlayer.notifyAvailableCommandsChanged()
@@ -3459,6 +3463,8 @@ open class GTRadioMusicService : MediaLibraryService() {
         }
         stationCache.clear()
         Gen3StreamBlockCache.clear()
+        Rpf9StreamingDataSource.clearSeekableCache()
+        Rpf9StreamingDataSource.clearPrewarmCache()
         mediaLibrarySession.run {
             release()
         }

@@ -381,11 +381,12 @@ class Rpf3Archive(
                 GTRadioLogger.log("Rpf3Archive[$rpfName]: RPF3 key is not loaded/unlocked; cannot decrypt TOC")
                 return false
             }
-            val cipher = Cipher.getInstance("AES/ECB/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"))
-            for (round in 0 until 16) {
-                tocBytes = cipher.doFinal(tocBytes)
-            }
+            com.sc.gtradio.media.core.Gen3NativeTurbo.decryptAesEcb16InPlace(
+                data = tocBytes,
+                offset = 0,
+                length = tocBytes.size,
+                key32 = key
+            )
         }
 
         val tocOrder = ByteBuffer.wrap(tocBytes).order(ByteOrder.LITTLE_ENDIAN)

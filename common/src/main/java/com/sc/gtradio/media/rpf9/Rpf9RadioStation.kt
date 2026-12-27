@@ -32,6 +32,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -103,6 +104,8 @@ class Rpf9RadioStation(
     private val queueController = Rpf9GaplessQueueController()
     private val queuedStepsById = HashMap<Long, Rpf9QueuedStep>(8)
     private var pendingTakeOver: PreparedTakeOver? = null
+    @Volatile private var prewarmedNeighborSnapshot: PreparedTakeOver? = null
+    @Volatile private var prewarmedAtElapsedMs: Long = 0L
     private val liveTimeline = Rpf9LiveTimeline()
 
     private data class Rpf9QueuedStep(
@@ -250,7 +253,7 @@ class Rpf9RadioStation(
         }
 
     override val supportsSeamlessPrepare: Boolean get() = true
-    override val supportsNeighborPrewarm: Boolean get() = false
+    override val supportsNeighborPrewarm: Boolean get() = true
 
     private var currentMetadata: MediaMetadata =
         buildStationMetadata(stationTitle, "", getCachedStationLogoOnly())
@@ -519,18 +522,63 @@ class Rpf9RadioStation(
         val speechWave = step.standaloneSpeechWave
         val clip = step.clip
         if (speechWave != null) {
-            Rpf9StreamingDataSource.warmChannelHeaderOnIo(
+            Rpf9StreamingDataSource.prewarmBankWaveOnIo(
                 archiveId = seriesIndex.archiveId,
-                fileIndex = speechWave.fileIndex,
-                adatOffset = -1L
+                wave = speechWave
             )
         } else if (clip != null) {
-            Rpf9StreamingDataSource.warmChannelHeaderOnIo(
+            Rpf9StreamingDataSource.prewarmLiveClipOnIo(
                 archiveId = seriesIndex.archiveId,
                 fileIndex = clip.fileIndex,
-                adatOffset = clip.adatOffset
+                adatOffset = clip.adatOffset,
+                seekMs = step.startOffsetMs
             )
         }
+    }
+
+    override suspend fun prewarmNeighborForFastSwitch() {
+        if (playing) return
+        RadioTelemetryBridge.awaitPrewarmSlot(allowSettledPlayback = true, settleGraceMs = NEIGHBOR_PREWARM_SETTLE_MS)
+        if (!currentCoroutineContext().isActive || playing) return
+
+        withContext(StationDispatchers.prewarmDispatcher) {
+            if (!isActive || playing) return@withContext
+            refreshPrefsSnapshotOnIo()
+            TalkShowRepository.ensureLoaded(context)
+            val step = resolveLiveRadioStep() ?: return@withContext
+            if (!isActive || playing) return@withContext
+            RadioTelemetryBridge.awaitPrewarmSlot(allowSettledPlayback = true, settleGraceMs = NEIGHBOR_PREWARM_SETTLE_MS)
+            if (!isActive || playing) return@withContext
+
+            val lookahead = drawLookaheadStep()
+            warmStepIo(step)
+            if (!isActive || playing) return@withContext
+
+            val prebuiltMeta = prebuildMetadataForStepOnIo(step)
+            val trimGain = computeStationTrimGain(prefLoudnessEnabled)
+            if (!isActive || playing) return@withContext
+
+            prewarmedNeighborSnapshot = PreparedTakeOver(
+                primaryStep = step,
+                lookaheadStep = lookahead,
+                prebuiltMetadata = prebuiltMeta,
+                trimGain = trimGain
+            )
+            prewarmedAtElapsedMs = SystemClock.elapsedRealtime()
+        }
+    }
+
+    override fun discardNeighborPrewarm() {
+        prewarmedNeighborSnapshot = null
+        prewarmedAtElapsedMs = 0L
+    }
+
+    private fun consumeFreshNeighborPrewarm(): PreparedTakeOver? {
+        val snap = prewarmedNeighborSnapshot ?: return null
+        val ageMs = SystemClock.elapsedRealtime() - prewarmedAtElapsedMs
+        prewarmedNeighborSnapshot = null
+        prewarmedAtElapsedMs = 0L
+        return if (ageMs in 0L..NEIGHBOR_PREWARM_TTL_MS) snap else null
     }
 
     override fun prepareForSeamlessTakeOver(
@@ -539,6 +587,25 @@ class Rpf9RadioStation(
     ) {
         pendingSeamlessJob?.cancel()
         pendingTakeOver = null
+        val warmSnap = consumeFreshNeighborPrewarm()
+        if (warmSnap != null) {
+            pendingTakeOver = warmSnap
+            onReady {
+                val committed = pendingTakeOver
+                pendingTakeOver = null
+                if (committed != null) {
+                    startBroadcastWithStep(
+                        step = committed.primaryStep,
+                        prebuiltLookahead = committed.lookaheadStep,
+                        prebuiltMetadata = committed.prebuiltMetadata,
+                        precomputedTrimGain = committed.trimGain
+                    )
+                } else {
+                    play()
+                }
+            }
+            return
+        }
         val job = stationScope.launch(StationDispatchers.ioDispatcher) {
             try {
                 refreshPrefsSnapshotOnIo()
@@ -597,6 +664,16 @@ class Rpf9RadioStation(
     }
 
     override fun play() {
+        val warmSnap = consumeFreshNeighborPrewarm()
+        if (warmSnap != null) {
+            startBroadcastWithStep(
+                step = warmSnap.primaryStep,
+                prebuiltLookahead = warmSnap.lookaheadStep,
+                prebuiltMetadata = warmSnap.prebuiltMetadata,
+                precomputedTrimGain = warmSnap.trimGain
+            )
+            return
+        }
         val gen = playGeneration.incrementAndGet()
         stationScope.launch(StationDispatchers.ioDispatcher) {
             refreshPrefsSnapshotOnIo()
@@ -1258,6 +1335,8 @@ class Rpf9RadioStation(
         private const val DJ_DUCK_RAMP_MS = 220L
         private const val MIX_POLL_INTERVAL_MS = 500L
         private const val SENTINEL_EMPTY_TRACKID = 6666
+        private const val NEIGHBOR_PREWARM_SETTLE_MS = 1_200L
+        private const val NEIGHBOR_PREWARM_TTL_MS = 12_000L
     }
 }
 

@@ -1,6 +1,7 @@
 package com.sc.gtradio.media.rpf7
 
 import java.util.Locale
+import java.util.WeakHashMap
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 
@@ -311,21 +312,55 @@ object Rpf7Crypto {
         return formulaIndex
     }
 
+    private val flatTablesCache = WeakHashMap<Array<IntArray>, IntArray>()
+
+    internal fun flattenNgSubKeys(keyBytes: ByteArray): IntArray {
+        val flat = IntArray(17 * 4)
+        for (idx in 0 until 17 * 4) {
+            val off = idx * 4
+            flat[idx] = (keyBytes[off].toInt() and 0xFF) or
+                ((keyBytes[off + 1].toInt() and 0xFF) shl 8) or
+                ((keyBytes[off + 2].toInt() and 0xFF) shl 16) or
+                ((keyBytes[off + 3].toInt() and 0xFF) shl 24)
+        }
+        return flat
+    }
+
+    internal fun flattenNgTables(tables: Array<IntArray>): IntArray {
+        synchronized(flatTablesCache) {
+            flatTablesCache[tables]?.let { return it }
+        }
+        val flat = IntArray(17 * 16 * 256)
+        val count = minOf(tables.size, 17 * 16)
+        for (t in 0 until count) {
+            val src = tables[t]
+            val copyLen = minOf(src.size, 256)
+            System.arraycopy(src, 0, flat, t * 256, copyLen)
+        }
+        synchronized(flatTablesCache) {
+            flatTablesCache[tables] = flat
+        }
+        return flat
+    }
+
     /**
      * Decrypts [data] with the 17-round NG cipher using specific [keyIndex].
+     * Uses native NDK in-place kernel when available with automatic pure-Kotlin fallback.
      */
     fun decryptNGWithKeyIndex(data: ByteArray, keyIndex: Int, keys: Rpf7KeySet): ByteArray {
         val keyBytes = keys.ngKeys[keyIndex % keys.ngKeys.size]
-        val subKeys = unpackNgSubKeys(keyBytes)
-        val out = ByteArray(data.size)
-        val numBlocks = data.size / 16
-        for (b in 0 until numBlocks) {
-            decryptNgBlock(data, b * 16, out, b * 16, subKeys, keys.ngDecryptTables)
-        }
-        val rem = data.size % 16
-        if (rem > 0) {
-            val off = numBlocks * 16
-            System.arraycopy(data, off, out, off, rem)
+        val out = data.copyOf()
+        val alignedLen = out.size - (out.size % 16)
+        if (alignedLen >= 16) {
+            val subKeysFlat = flattenNgSubKeys(keyBytes)
+            val tablesFlat = flattenNgTables(keys.ngDecryptTables)
+            com.sc.gtradio.media.core.Gen3NativeTurbo.decryptNgInPlace(
+                data = out,
+                offset = 0,
+                length = alignedLen,
+                subKeysFlat = subKeysFlat,
+                tablesFlat = tablesFlat
+            )
         }
         return out
     }

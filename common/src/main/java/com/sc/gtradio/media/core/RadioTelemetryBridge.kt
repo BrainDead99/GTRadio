@@ -96,16 +96,19 @@ object RadioTelemetryBridge {
      * Resumes gently once playback pauses/stops (or after playback settles if [allowSettledPlayback]
      * is true) with small cooperative pauses so audio decode and SAF I/O are never starved.
      */
-    suspend fun awaitPrewarmSlot(allowSettledPlayback: Boolean = false) {
+    suspend fun awaitPrewarmSlot(
+        allowSettledPlayback: Boolean = false,
+        settleGraceMs: Long = PLAYBACK_SETTLE_GRACE_MS
+    ) {
         while (true) {
             if (!tuningOrPreparingFlag) {
                 if (!activePlaybackFlag) return
                 if (allowSettledPlayback) {
                     val elapsed = safeElapsedMs() - playbackStartedAtMs
-                    if (elapsed >= PLAYBACK_SETTLE_GRACE_MS) {
+                    if (elapsed >= settleGraceMs) {
                         return
                     }
-                    delay((PLAYBACK_SETTLE_GRACE_MS - elapsed).coerceIn(250L, 1_000L))
+                    delay((settleGraceMs - elapsed).coerceIn(100L, 1_000L))
                     continue
                 }
             }
@@ -113,6 +116,13 @@ object RadioTelemetryBridge {
             _isPlaybackOrTuneActive.first { !it }
             delay(250L)
         }
+    }
+
+    internal fun resetPlaybackGateForTest() {
+        tuningOrPreparingFlag = false
+        activePlaybackFlag = false
+        playbackStartedAtMs = 0L
+        refreshPlaybackPriorityGate()
     }
 
     private fun safeElapsedMs(): Long = try {

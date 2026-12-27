@@ -115,6 +115,13 @@
     *;
 }
 
+-keep class com.sc.gtradio.media.rpf9.Rpf9StreamingDataSource {
+    *;
+}
+-keep class com.sc.gtradio.media.rpf9.Rpf9StreamingDataSource$* {
+    *;
+}
+
 -keep class com.sc.gtradio.media.GTRadioMusicService {
     *;
 }
