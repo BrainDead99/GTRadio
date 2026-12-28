@@ -3125,32 +3125,35 @@ data class Rpf7ClipRef(
         onTrackFinished: () -> Unit,
         onMetadataReady: (title: String, artist: String, album: String, maxYear: Int) -> Unit
     ) {
-        val items = getDiscreteSongItems()
-        val targetItem = items.find { it.trackName.equals(trackId, ignoreCase = true) } ?: return
         val token = cleanPlayGeneration.incrementAndGet()
-        val meta = resolveDiscreteTrackMeta(targetItem)
-        val title = meta.title
-        val artist = meta.artist
-
         activeCleanJob?.cancel()
         activeCleanJob = stationScope.launch(StationDispatchers.ioDispatcher) {
             try {
-                val album = Rpf7MetadataRepository.getCachedAlbumName(context, artist, title) ?: stationTitle
-                withContext(Dispatchers.Main.immediate) {
-                    if (token == cleanPlayGeneration.get()) {
-                        onMetadataReady(title, artist, album, 2021)
+                val items = getDiscreteSongItems()
+                val targetItem = items.find { it.trackName.equals(trackId, ignoreCase = true) }
+                if (targetItem == null) {
+                    withContext(Dispatchers.Main.immediate) {
+                        if (token == cleanPlayGeneration.get()) onTrackFinished()
                     }
+                    return@launch
                 }
+                val meta = resolveDiscreteTrackMeta(targetItem)
+                val title = meta.title
+                val artist = meta.artist
+                val album = Rpf7MetadataRepository.getCachedAlbumName(context, artist, title) ?: stationTitle
                 val uri = resolvePlaybackUri(targetItem.archive, targetItem.trackName)
                 if (token != cleanPlayGeneration.get()) return@launch
                 if (uri == null) {
                     GTRadioLogger.log("Rpf7RadioStation: Failed to build clean track stream for '${targetItem.trackName}'")
-                    withContext(Dispatchers.Main.immediate) { onTrackFinished() }
+                    withContext(Dispatchers.Main.immediate) {
+                        if (token == cleanPlayGeneration.get()) onTrackFinished()
+                    }
                     return@launch
                 }
                 val dur = getFileDurationMs(uri)
                 withContext(Dispatchers.Main.immediate) {
                     if (token != cleanPlayGeneration.get()) return@withContext
+                    onMetadataReady(title, artist, album, 2021)
                     player.playCleanQueue(listOf(uri), listOf(dur)) {
                         if (token == cleanPlayGeneration.get()) {
                             onTrackFinished()
@@ -3161,7 +3164,9 @@ data class Rpf7ClipRef(
                 if (e !is CancellationException) {
                     GTRadioLogger.log("Rpf7RadioStation: Error materializing clean track", e)
                 }
-                withContext(Dispatchers.Main.immediate) { onTrackFinished() }
+                withContext(Dispatchers.Main.immediate) {
+                    if (token == cleanPlayGeneration.get()) onTrackFinished()
+                }
             }
         }
     }
@@ -3196,19 +3201,22 @@ data class Rpf7ClipRef(
         onEpisodeFinished: () -> Unit,
         onMetadataReady: (durationMs: Long) -> Unit
     ) {
-        val pool = getTracklistSongPool()
-        val keyStem = audioKey.lowercase(Locale.ROOT).removeSuffix(".awc")
-        val targetItem = pool.find {
-            val itemLower = it.trackName.lowercase(Locale.ROOT)
-            itemLower == audioKey.lowercase(Locale.ROOT) || itemLower.removeSuffix(".awc") == keyStem
-        } ?: run {
-            onEpisodeFinished()
-            return
-        }
         val token = cleanPlayGeneration.incrementAndGet()
         activeCleanJob?.cancel()
         activeCleanJob = stationScope.launch(StationDispatchers.ioDispatcher) {
             try {
+                val pool = getTracklistSongPool()
+                val keyStem = audioKey.lowercase(Locale.ROOT).removeSuffix(".awc")
+                val targetItem = pool.find {
+                    val itemLower = it.trackName.lowercase(Locale.ROOT)
+                    itemLower == audioKey.lowercase(Locale.ROOT) || itemLower.removeSuffix(".awc") == keyStem
+                }
+                if (targetItem == null) {
+                    withContext(Dispatchers.Main.immediate) {
+                        if (token == cleanPlayGeneration.get()) onEpisodeFinished()
+                    }
+                    return@launch
+                }
                 val uri = resolvePlaybackUri(targetItem.archive, targetItem.trackName)
                 if (token != cleanPlayGeneration.get()) return@launch
                 if (uri == null) {
@@ -3230,7 +3238,7 @@ data class Rpf7ClipRef(
                 }
             } catch (e: Exception) {
                 if (e !is CancellationException) {
-                    GTRadioLogger.log("Rpf7RadioStation: Error playing talk episode '${targetItem.trackName}'", e)
+                    GTRadioLogger.log("Rpf7RadioStation: Error playing talk episode '$audioKey'", e)
                 }
                 withContext(Dispatchers.Main.immediate) {
                     if (token == cleanPlayGeneration.get()) onEpisodeFinished()

@@ -17,6 +17,13 @@
             app:key="game_key_folder_uri"
             app:title="Game Key Directory (GTA IV / EFLC / GTA V)"
             app:summary="GTRadio does not include game keys. Tap to select a folder containing your own copy of GTAIV.exe, EFLC.exe, GTA5.exe, GTA5_Enhanced.exe, or extracted .dat key files." />
+
+        <Preference
+            android:clickable="true"
+            app:iconSpaceReserved="false"
+            app:key="rescan_library_themes"
+            app:title="@string/rescan_library_title"
+            app:summary="@string/rescan_library_summary" />
     </PreferenceCategory>
 
     <PreferenceCategory
@@ -178,7 +185,7 @@
         app:iconSpaceReserved="false"
         app:title="@string/diagnostics_header">
         <SwitchPreference
-            android:defaultValue="false"
+            android:defaultValue="true"
             app:iconSpaceReserved="false"
             android:key="@string/verbose_logging_key"
             android:summary="@string/verbose_logging_summary"

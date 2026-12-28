@@ -3548,32 +3548,35 @@ private val RPF3_INTRO_ALIASES = mapOf(
         onTrackFinished: () -> Unit,
         onMetadataReady: (title: String, artist: String, album: String, maxYear: Int) -> Unit
     ) {
-        val items = getDiscreteSongItems()
-        val targetItem = items.find { it.trackName.equals(trackId, ignoreCase = true) } ?: return
         val token = cleanPlayGeneration.incrementAndGet()
-        val meta = Rpf3MetadataRepository.getTrackMeta(context, targetItem.trackName, stationTitle)
-        val title = meta?.title ?: targetItem.trackName
-        val artist = meta?.artist ?: stationTitle
-
         activeCleanJob?.cancel()
         activeCleanJob = stationScope.launch(StationDispatchers.ioDispatcher) {
             try {
-                val album = Gen2MetadataRepository.getCachedAlbumName(context, artist, title) ?: stationTitle
-                withContext(Dispatchers.Main.immediate) {
-                    if (token == cleanPlayGeneration.get()) {
-                        onMetadataReady(title, artist, album, 2009)
+                val items = getDiscreteSongItems()
+                val targetItem = items.find { it.trackName.equals(trackId, ignoreCase = true) }
+                if (targetItem == null) {
+                    withContext(Dispatchers.Main.immediate) {
+                        if (token == cleanPlayGeneration.get()) onTrackFinished()
                     }
+                    return@launch
                 }
+                val meta = Rpf3MetadataRepository.getTrackMeta(context, targetItem.trackName, stationTitle)
+                val title = meta?.title ?: targetItem.trackName
+                val artist = meta?.artist ?: stationTitle
+                val album = Gen2MetadataRepository.getCachedAlbumName(context, artist, title) ?: stationTitle
                 val uri = resolvePlaybackUri(targetItem.archive, targetItem.trackName)
                 if (token != cleanPlayGeneration.get()) return@launch
                 if (uri == null) {
                     GTRadioLogger.log("Rpf3RadioStation: Failed to build clean track stream for '${targetItem.trackName}'")
-                    withContext(Dispatchers.Main.immediate) { onTrackFinished() }
+                    withContext(Dispatchers.Main.immediate) {
+                        if (token == cleanPlayGeneration.get()) onTrackFinished()
+                    }
                     return@launch
                 }
                 val dur = getFileDurationMs(uri)
                 withContext(Dispatchers.Main.immediate) {
                     if (token != cleanPlayGeneration.get()) return@withContext
+                    onMetadataReady(title, artist, album, 2009)
                     player.playCleanQueue(listOf(uri), listOf(dur)) {
                         if (token == cleanPlayGeneration.get()) {
                             onTrackFinished()
@@ -3584,7 +3587,9 @@ private val RPF3_INTRO_ALIASES = mapOf(
                 if (e !is CancellationException) {
                     GTRadioLogger.log("Rpf3RadioStation: Error materializing clean track", e)
                 }
-                withContext(Dispatchers.Main.immediate) { onTrackFinished() }
+                withContext(Dispatchers.Main.immediate) {
+                    if (token == cleanPlayGeneration.get()) onTrackFinished()
+                }
             }
         }
     }

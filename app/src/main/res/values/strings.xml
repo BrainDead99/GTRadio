@@ -15,6 +15,8 @@
     <string name="title_activity_settings">Settings</string>
     <string name="library_header">Library</string>
     <string name="music_path_title">Path to Library</string>
+    <string name="rescan_library_title">Rescan Library &amp; Themes</string>
+    <string name="rescan_library_summary">Refresh series folders, dynamic themes, and tracklist catalogs.</string>
     <string name="playback_header">Playback</string>
 
     <string name="atmospheric_time_weather_cycle_key">atmospheric_time_weather_cycle_enabled</string>
@@ -85,7 +87,7 @@
     <string name="diagnostics_header">Diagnostics</string>
     <string name="verbose_logging_key">verbose_logging_enabled</string>
     <string name="verbose_logging_title">Enable Verbose Diagnostics</string>
-    <string name="verbose_logging_summary">Enables detailed timing probes, audio decode metrics, and main-thread stall monitoring.</string>
+    <string name="verbose_logging_summary">Enabled by default. Captures detailed timing probes, audio decode metrics, and main-thread stall monitoring. Turn off anytime.</string>
     <string name="view_logs_key">view_diagnostic_logs</string>
     <string name="view_logs_title">View / Copy Diagnostic Logs</string>
     <string name="view_logs_summary">Inspect folder detection, key status, and audio playback logs.</string>

@@ -1,12 +1,20 @@
 package com.sc.gtradio.media.artwork
 
 import android.content.Context
+import android.os.Build
 import android.os.Looper
 import com.sc.gtradio.common.GTRadioLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.BufferedReader
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.text.Normalizer
 import java.util.concurrent.ConcurrentHashMap
@@ -29,7 +37,7 @@ data class AlbumHint(
         get() = hintAlbum.ifBlank { officialAlbum }
 }
 
-private class PreNormalizedHint(
+internal class PreNormalizedHint(
     val hint: AlbumHint,
     val normArtist: String,
     val alphaArtist: String,
@@ -55,6 +63,9 @@ object AlbumHintRepository {
     )
     private const val MAX_LOOKUP_CACHE_SIZE = 2048
     private const val MAX_NORM_CACHE_SIZE = 4096
+    private const val BINARY_CACHE_FILE_NAME = "album_hints_cache.bin"
+    internal const val BINARY_CACHE_MAGIC = 0x41484243 // "AHBC"
+    internal const val BINARY_CACHE_VERSION = 1
     private val MISS_SENTINEL = Any()
 
     @Volatile
@@ -353,7 +364,7 @@ object AlbumHintRepository {
         dlNormMemo: HashMap<String, String>,
         dlPrimMemo: HashMap<String, String>,
         hint: AlbumHint
-    ) {
+    ): PreNormalizedHint {
         val normT = normalizeKeyWithLocalMemo(hint.title, normMemo)
         val cleanRaw = cleanTitleNoParens(hint.title)
         val cleanT = if (cleanRaw == hint.title) normT else normalizeKeyWithLocalMemo(cleanRaw, normMemo)
@@ -447,6 +458,7 @@ object AlbumHintRepository {
         if (cleanTNoStop.length >= 3 && cleanTNoStop != cleanT) {
             addToTitleBucket(targetBuckets, cleanTNoStop, pre)
         }
+        return pre
     }
 
     internal fun parsePipeLine(line: String): AlbumHint? {
@@ -515,27 +527,275 @@ object AlbumHintRepository {
         }
     }
 
+    private fun computeAssetFingerprint(context: Context): String {
+        val appCtx = context.applicationContext ?: context
+        val versionCode = try {
+            val pi = appCtx.packageManager.getPackageInfo(appCtx.packageName, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
+        } catch (_: Throwable) {
+            0L
+        }
+        val sb = StringBuilder(256)
+        sb.append("v=").append(versionCode)
+        for (filename in KNOWN_HINT_FILES) {
+            val size = try {
+                appCtx.assets.openFd(filename).use { it.length }
+            } catch (_: Throwable) {
+                try {
+                    appCtx.assets.open(filename).use { it.available().toLong() }
+                } catch (_: Throwable) {
+                    -1L
+                }
+            }
+            sb.append('|').append(filename).append(':').append(size)
+        }
+        return sb.toString()
+    }
+
+    internal data class BinaryHintCacheData(
+        val hints: Map<String, AlbumHint>,
+        val buckets: Map<String, List<PreNormalizedHint>>,
+        val hintCount: Int
+    )
+
+    internal fun writeBinaryCacheToFile(
+        targetFile: File,
+        fingerprint: String,
+        allHints: List<AlbumHint>,
+        allPreNormalized: List<PreNormalizedHint>,
+        exactHints: Map<String, AlbumHint>,
+        buckets: Map<String, List<PreNormalizedHint>>
+    ): Boolean {
+        if (allHints.isEmpty() || exactHints.isEmpty()) return false
+        val parent = targetFile.parentFile
+        if (parent != null && !parent.exists()) parent.mkdirs()
+        val tmp = File(parent, "${targetFile.name}.tmp")
+        return try {
+            val hintIdMap = java.util.IdentityHashMap<AlbumHint, Int>(allHints.size * 2)
+            for (i in allHints.indices) hintIdMap[allHints[i]] = i
+            val preIdMap = java.util.IdentityHashMap<PreNormalizedHint, Int>(allPreNormalized.size * 2)
+            for (i in allPreNormalized.indices) preIdMap[allPreNormalized[i]] = i
+
+            DataOutputStream(BufferedOutputStream(FileOutputStream(tmp), 65_536)).use { dos ->
+                dos.writeInt(BINARY_CACHE_MAGIC)
+                dos.writeInt(BINARY_CACHE_VERSION)
+                dos.writeUTF(fingerprint)
+
+                // 1. Deduplicated AlbumHint table
+                dos.writeInt(allHints.size)
+                for (h in allHints) {
+                    dos.writeUTF(h.station)
+                    dos.writeUTF(h.artist)
+                    dos.writeUTF(h.title)
+                    dos.writeUTF(h.officialAlbum)
+                    dos.writeInt(h.year)
+                    dos.writeUTF(h.status)
+                    dos.writeUTF(h.hintArtist)
+                    dos.writeUTF(h.hintAlbum)
+                }
+
+                // 2. Deduplicated PreNormalizedHint table
+                dos.writeInt(allPreNormalized.size)
+                for (p in allPreNormalized) {
+                    dos.writeInt(hintIdMap[p.hint] ?: 0)
+                    dos.writeUTF(p.normArtist)
+                    dos.writeUTF(p.alphaArtist)
+                    dos.writeUTF(p.primArtist)
+                    dos.writeUTF(p.alphaPrimArtist)
+                    dos.writeUTF(p.normEffArtist)
+                    dos.writeUTF(p.alphaEffArtist)
+                    dos.writeUTF(p.primEffArtist)
+                    dos.writeUTF(p.alphaPrimEffArtist)
+                    dos.writeUTF(p.normTitle)
+                    dos.writeUTF(p.alphaTitle)
+                }
+
+                // 3. Exact normalized key -> hint index
+                dos.writeInt(exactHints.size)
+                for ((k, v) in exactHints) {
+                    dos.writeUTF(k)
+                    dos.writeInt(hintIdMap[v] ?: -1)
+                }
+
+                // 4. Title buckets -> PreNormalizedHint indices
+                dos.writeInt(buckets.size)
+                for ((bk, list) in buckets) {
+                    dos.writeUTF(bk)
+                    dos.writeInt(list.size)
+                    for (item in list) {
+                        dos.writeInt(preIdMap[item] ?: -1)
+                    }
+                }
+            }
+            if (targetFile.exists()) targetFile.delete()
+            tmp.renameTo(targetFile)
+        } catch (e: Throwable) {
+            runCatching { tmp.delete() }
+            GTRadioLogger.log("[ART] AlbumHintRepository: Failed writing binary cache", e as? Exception)
+            false
+        }
+    }
+
+    internal fun readBinaryCacheFromFile(
+        file: File,
+        expectedFingerprint: String
+    ): BinaryHintCacheData? {
+        if (!file.isFile || file.length() < 24L) return null
+        return try {
+            DataInputStream(BufferedInputStream(FileInputStream(file), 65_536)).use { dis ->
+                if (dis.readInt() != BINARY_CACHE_MAGIC) return null
+                if (dis.readInt() != BINARY_CACHE_VERSION) return null
+                val storedFp = dis.readUTF()
+                if (storedFp != expectedFingerprint) return null
+
+                val hintCount = dis.readInt()
+                if (hintCount <= 0 || hintCount > 200_000) return null
+                val allHints = ArrayList<AlbumHint>(hintCount)
+                for (i in 0 until hintCount) {
+                    allHints.add(
+                        AlbumHint(
+                            station = dis.readUTF(),
+                            artist = dis.readUTF(),
+                            title = dis.readUTF(),
+                            officialAlbum = dis.readUTF(),
+                            year = dis.readInt(),
+                            status = dis.readUTF(),
+                            hintArtist = dis.readUTF(),
+                            hintAlbum = dis.readUTF()
+                        )
+                    )
+                }
+
+                val preCount = dis.readInt()
+                if (preCount < 0 || preCount > 200_000) return null
+                val allPre = ArrayList<PreNormalizedHint>(preCount)
+                for (i in 0 until preCount) {
+                    val hIdx = dis.readInt()
+                    if (hIdx !in 0 until hintCount) return null
+                    allPre.add(
+                        PreNormalizedHint(
+                            hint = allHints[hIdx],
+                            normArtist = dis.readUTF(),
+                            alphaArtist = dis.readUTF(),
+                            primArtist = dis.readUTF(),
+                            alphaPrimArtist = dis.readUTF(),
+                            normEffArtist = dis.readUTF(),
+                            alphaEffArtist = dis.readUTF(),
+                            primEffArtist = dis.readUTF(),
+                            alphaPrimEffArtist = dis.readUTF(),
+                            normTitle = dis.readUTF(),
+                            alphaTitle = dis.readUTF()
+                        )
+                    )
+                }
+
+                val exactCount = dis.readInt()
+                if (exactCount <= 0 || exactCount > 1_000_000) return null
+                val exactMap = HashMap<String, AlbumHint>((exactCount * 4) / 3 + 16)
+                for (i in 0 until exactCount) {
+                    val k = dis.readUTF()
+                    val hIdx = dis.readInt()
+                    if (hIdx !in 0 until hintCount) return null
+                    exactMap[k] = allHints[hIdx]
+                }
+
+                val bucketCount = dis.readInt()
+                if (bucketCount < 0 || bucketCount > 500_000) return null
+                val bucketMap = HashMap<String, List<PreNormalizedHint>>((bucketCount * 4) / 3 + 16)
+                for (i in 0 until bucketCount) {
+                    val bk = dis.readUTF()
+                    val listSize = dis.readInt()
+                    if (listSize < 0 || listSize > 10_000) return null
+                    val list = ArrayList<PreNormalizedHint>(listSize)
+                    for (j in 0 until listSize) {
+                        val pIdx = dis.readInt()
+                        if (pIdx !in 0 until preCount) return null
+                        list.add(allPre[pIdx])
+                    }
+                    bucketMap[bk] = list
+                }
+
+                BinaryHintCacheData(
+                    hints = exactMap,
+                    buckets = bucketMap,
+                    hintCount = hintCount
+                )
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    internal fun buildIndexAndWriteBinaryCacheForTest(
+        hints: List<AlbumHint>,
+        cacheFile: File,
+        fingerprint: String
+    ): Boolean {
+        val localHints = HashMap<String, AlbumHint>((hints.size * 6).coerceAtLeast(64))
+        val localBuckets = HashMap<String, ArrayList<PreNormalizedHint>>((hints.size * 3).coerceAtLeast(64))
+        val localNormMemo = HashMap<String, String>((hints.size * 2).coerceAtLeast(64))
+        val localDlNormMemo = HashMap<String, String>((hints.size * 2).coerceAtLeast(64))
+        val localDlPrimMemo = HashMap<String, String>(hints.size.coerceAtLeast(64))
+        val allPre = ArrayList<PreNormalizedHint>(hints.size)
+        for (hint in hints) {
+            val pre = registerHintInto(localHints, localBuckets, localNormMemo, localDlNormMemo, localDlPrimMemo, hint)
+            allPre.add(pre)
+        }
+        return writeBinaryCacheToFile(cacheFile, fingerprint, hints, allPre, localHints, localBuckets)
+    }
+
+    @Synchronized
+    internal fun applyBinaryCacheForTest(data: BinaryHintCacheData) {
+        clearMemoryCache()
+        hintMap = data.hints
+        titleBuckets = data.buckets
+        loadedHintCount = data.hintCount
+        loaded = true
+    }
+
     @Synchronized
     fun ensureLoaded(context: Context) {
         if (loaded && hintMap.isNotEmpty()) return
         val startNs = System.nanoTime()
+        val appCtx = context.applicationContext ?: context
+        val cacheFile = File(appCtx.filesDir, BINARY_CACHE_FILE_NAME)
+        val fingerprint = computeAssetFingerprint(appCtx)
+
+        val cached = readBinaryCacheFromFile(cacheFile, fingerprint)
+        if (cached != null && cached.hints.isNotEmpty()) {
+            hintMap = cached.hints
+            titleBuckets = cached.buckets
+            loadedHintCount = cached.hintCount
+            lookupCache.clear()
+            loaded = true
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            GTRadioLogger.log(
+                "[ART] AlbumHintRepository: Binary cache HIT — loaded ${cached.hintCount} hints " +
+                    "(${cached.hints.size} keys, ${cached.buckets.size} buckets) in ${elapsedMs}ms"
+            )
+            return
+        }
 
         val localHints = HashMap<String, AlbumHint>(16_384)
         val localBuckets = HashMap<String, ArrayList<PreNormalizedHint>>(8_192)
         val localNormMemo = HashMap<String, String>(4_096)
         val localDlNormMemo = HashMap<String, String>(4_096)
         val localDlPrimMemo = HashMap<String, String>(2_048)
+        val allHints = ArrayList<AlbumHint>(2_600)
+        val allPre = ArrayList<PreNormalizedHint>(2_600)
 
         var count = 0
         for (filename in KNOWN_HINT_FILES) {
             try {
-                context.assets.open(filename).use { inputStream ->
+                appCtx.assets.open(filename).use { inputStream ->
                     BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8), 32_768).use { reader ->
                         var line = reader.readLine()
                         while (line != null) {
                             val hint = parsePipeLine(line)
                             if (hint != null) {
-                                registerHintInto(localHints, localBuckets, localNormMemo, localDlNormMemo, localDlPrimMemo, hint)
+                                val pre = registerHintInto(localHints, localBuckets, localNormMemo, localDlNormMemo, localDlPrimMemo, hint)
+                                allHints.add(hint)
+                                allPre.add(pre)
                                 count++
                             }
                             line = reader.readLine()
@@ -554,8 +814,19 @@ object AlbumHintRepository {
         loaded = true
         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
         GTRadioLogger.log(
-            "AlbumHintRepository: Loaded $loadedHintCount hints (${localHints.size} keys, ${localBuckets.size} buckets) in ${elapsedMs}ms"
+            "[ART] AlbumHintRepository: Binary cache MISS — parsed $loadedHintCount hints " +
+                "(${localHints.size} keys, ${localBuckets.size} buckets) in ${elapsedMs}ms"
         )
+        if (allHints.isNotEmpty()) {
+            val writeStartNs = System.nanoTime()
+            val wrote = writeBinaryCacheToFile(cacheFile, fingerprint, allHints, allPre, localHints, localBuckets)
+            if (wrote) {
+                val writeMs = (System.nanoTime() - writeStartNs) / 1_000_000L
+                GTRadioLogger.logVerbose("ART") {
+                    "AlbumHintRepository: Persisted binary cache (${cacheFile.length()} bytes) in ${writeMs}ms"
+                }
+            }
+        }
     }
 
     @Synchronized

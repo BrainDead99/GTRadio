@@ -6,23 +6,26 @@ import com.sc.gtradio.media.rpf7.Rpf7KeyManager
 import android.content.Context
 import android.net.Uri
 import android.os.Bundle
+import androidx.documentfile.provider.DocumentFile
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import com.sc.gtradio.common.FileUtils.listSimpleFiles
 import com.sc.gtradio.common.GTRadioLogger
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 
 /**
  * Persistent SAF library and station index cache.
  *
  * Stores a lightweight JSON representation of discovered station groups so cold starts can
- * hydrate station groups and MediaItem lists in < 200 ms without full SAF traversal.
+ * hydrate station groups and MediaItem lists in < 100 ms with zero SAF IPC.
  */
 object LibraryIndexCache {
 
     private const val CACHE_FILE_NAME = "library_index_cache.json"
-    const val CACHE_VERSION = 5
+    const val CACHE_VERSION = 6
 
     // ── Data classes ────────────────────────────────────────────────────
 
@@ -32,7 +35,8 @@ object LibraryIndexCache {
         val audioDirUri: String,
         val themeDirUri: String?,
         val keyFingerprint: String,
-        val groups: List<CachedGroupDescriptor>
+        val groups: List<CachedGroupDescriptor>,
+        val topLevelFolders: List<String> = emptyList()
     )
 
     data class CachedSimpleFile(
@@ -99,11 +103,11 @@ object LibraryIndexCache {
     }
 
     /**
-     * Loads the cache from disk. Returns `null` when the file is missing,
-     * unreadable, or when [CACHE_VERSION], [currentRootUri] or key fingerprint
-     * do not match the stored values.
+     * Loads the cache from disk with ZERO SAF calls by default ([validateFolders] = false).
+     * Returns `null` when the file is missing, unreadable, or when [CACHE_VERSION],
+     * [currentRootUri], or key fingerprint do not match the stored values.
      */
-    fun loadCache(context: Context, currentRootUri: String, validateFolders: Boolean = true): CachedLibraryIndex? {
+    fun loadCache(context: Context, currentRootUri: String, validateFolders: Boolean = false): CachedLibraryIndex? {
         val file = cacheFile(context)
         if (!file.exists()) {
             return null
@@ -137,6 +141,18 @@ object LibraryIndexCache {
                 groups.add(parseGroupDescriptor(groupsArray.getJSONObject(i)))
             }
 
+            val topArr = json.optJSONArray("topLevelFolders")
+            val topLevelFolders = if (topArr != null) {
+                val list = ArrayList<String>(topArr.length())
+                for (i in 0 until topArr.length()) {
+                    val s = topArr.optString(i, "").trim()
+                    if (s.isNotEmpty()) list.add(s)
+                }
+                list
+            } else {
+                emptyList()
+            }
+
             if (validateFolders) {
                 for (g in groups) {
                     if (g.folderFingerprint.isNotEmpty() && g.folderUri.isNotBlank()) {
@@ -152,15 +168,15 @@ object LibraryIndexCache {
             val rawTheme = json.opt("themeDirUri")
             val themeDirUri = if (rawTheme == null || rawTheme == JSONObject.NULL) null else rawTheme.toString()
 
-            val index = CachedLibraryIndex(
+            CachedLibraryIndex(
                 cacheVersion = storedVersion,
                 rootUri = storedRootUri,
                 audioDirUri = json.optString("audioDirUri", ""),
                 themeDirUri = themeDirUri,
                 keyFingerprint = storedFingerprint,
-                groups = groups
+                groups = groups,
+                topLevelFolders = topLevelFolders
             )
-            index
         } catch (e: Exception) {
             GTRadioLogger.log("[SCAN] LibraryIndexCache: cache miss – failed to parse", e)
             null
@@ -168,14 +184,102 @@ object LibraryIndexCache {
     }
 
     /**
-     * Serialises the current list of [StationGroup]s to the cache file.
+     * Lightweight ~30 ms top-level SAF folder check (1 directory listing, zero recursion).
+     * Lists direct child directory names under `Audio/` (when present) or directly under [rootUriStr].
+     */
+    fun listTopLevelSeriesFolders(
+        context: Context,
+        rootUriStr: String,
+        cachedAudioDirUri: String = ""
+    ): Pair<String, List<String>>? {
+        if (rootUriStr.isBlank()) return null
+        return try {
+            val targetAudioDoc = if (cachedAudioDirUri.isNotBlank()) {
+                runCatching { DocumentFile.fromTreeUri(context, Uri.parse(cachedAudioDirUri)) }.getOrNull()
+            } else null
+
+            if (targetAudioDoc != null) {
+                val children = targetAudioDoc.listSimpleFiles(context)
+                if (children.isNotEmpty()) {
+                    val tokens = normalizeTopLevelFolderTokens(
+                        children.filter { it.isDirectory && !it.name.startsWith(".") }
+                            .map { "${it.name.trim().lowercase(Locale.ROOT)}|${it.uri}" }
+                    )
+                    return cachedAudioDirUri to tokens
+                }
+            }
+
+            val rootDoc = DocumentFile.fromTreeUri(context, Uri.parse(rootUriStr)) ?: return null
+            val rootChildren = rootDoc.listSimpleFiles(context)
+            val audioChild = rootChildren.firstOrNull { it.isDirectory && it.name.equals("Audio", ignoreCase = true) }
+            if (audioChild != null) {
+                val audioDoc = DocumentFile.fromTreeUri(context, audioChild.uri) ?: return null
+                val audioChildren = audioDoc.listSimpleFiles(context)
+                val tokens = normalizeTopLevelFolderTokens(
+                    audioChildren.filter { it.isDirectory && !it.name.startsWith(".") }
+                        .map { "${it.name.trim().lowercase(Locale.ROOT)}|${it.uri}" }
+                )
+                return audioChild.uri.toString() to tokens
+            }
+
+            val tokens = normalizeTopLevelFolderTokens(
+                rootChildren.filter { it.isDirectory && !it.name.startsWith(".") }
+                    .map { "${it.name.trim().lowercase(Locale.ROOT)}|${it.uri}" }
+            )
+            "" to tokens
+        } catch (e: Exception) {
+            GTRadioLogger.log("[SCAN] LibraryIndexCache: top-level folder check failed", e)
+            null
+        }
+    }
+
+    internal fun normalizeTopLevelFolderTokens(rawTokens: Collection<String>): List<String> {
+        return rawTokens.asSequence()
+            .map { it.trim().lowercase(Locale.ROOT) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .sorted()
+            .toList()
+    }
+
+    /**
+     * Pure JVM-testable check for whether top-level series directories were added, removed, or renamed.
+     */
+    internal fun didTopLevelFoldersChange(cachedFolders: List<String>, currentFolders: List<String>): Boolean {
+        return normalizeTopLevelFolderTokens(cachedFolders) != normalizeTopLevelFolderTokens(currentFolders)
+    }
+
+    /**
+     * Deterministic, order-independent structural signature of cached groups.
+     * Ignores transient artwork URI differences so identical libraries never trigger a false `changed=true` UI flash.
+     */
+    internal fun computeStructuralSignature(groups: List<CachedGroupDescriptor>): List<String> {
+        return groups.map { g ->
+            val stationsSig = g.stations
+                .map { st ->
+                    "${st.mediaId.trim().lowercase(Locale.ROOT)}:${st.name.trim().lowercase(Locale.ROOT)}:${st.fileUri.trim()}"
+                }
+                .sorted()
+                .joinToString(",")
+            "${g.folderUri.trim()}|${g.groupName.trim().lowercase(Locale.ROOT)}|${g.formatType}|${g.generation}|${g.stations.size}|$stationsSig"
+        }.sorted()
+    }
+
+    internal fun areGroupsStructurallyEqual(
+        a: List<CachedGroupDescriptor>,
+        b: List<CachedGroupDescriptor>
+    ): Boolean = computeStructuralSignature(a) == computeStructuralSignature(b)
+
+    /**
+     * Serialises the current list of [StationGroup]s to the cache file atomically.
      */
     fun saveCache(
         context: Context,
         rootUri: String,
         groups: List<StationGroup>,
         audioDirUri: String = "",
-        themeDirUri: String? = null
+        themeDirUri: String? = null,
+        topLevelFolders: List<String> = emptyList()
     ) {
         try {
             val fingerprint = computeKeyFingerprint(context)
@@ -186,15 +290,23 @@ object LibraryIndexCache {
             root.put("themeDirUri", themeDirUri ?: JSONObject.NULL)
             root.put("keyFingerprint", fingerprint)
 
+            val normFolders = normalizeTopLevelFolderTokens(topLevelFolders)
+            val topArr = JSONArray()
+            for (tok in normFolders) topArr.put(tok)
+            root.put("topLevelFolders", topArr)
+
             val groupsArray = JSONArray()
-            for (group in groups) {
+            for (group in groups.sortedBy { it.groupName.lowercase(Locale.ROOT) }) {
                 groupsArray.put(serialiseGroup(group.toCachedDescriptor()))
             }
             root.put("groups", groupsArray)
 
             val file = cacheFile(context)
-            file.writeText(root.toString(), Charsets.UTF_8)
-            GTRadioLogger.log("[SCAN] LibraryIndexCache: saved ${groups.size} group(s) to cache")
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            tmp.writeText(root.toString(), Charsets.UTF_8)
+            if (file.exists()) file.delete()
+            tmp.renameTo(file)
+            GTRadioLogger.log("[SCAN] LibraryIndexCache: saved ${groups.size} group(s) to cache (topFolders=${normFolders.size})")
         } catch (e: Exception) {
             GTRadioLogger.log("[SCAN] LibraryIndexCache: failed to save cache", e)
         }

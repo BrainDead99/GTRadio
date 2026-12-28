@@ -58,7 +58,10 @@ data class DynamicThemePack(
     val autoArcAbove: Int = 18,
     val showSettingsPanel: Boolean = false,
     val hideArtOnNonSong: Boolean = false,
-    val matchAliases: List<String> = emptyList()
+    val matchAliases: List<String> = emptyList(),
+    val headerFontPath: String? = null,
+    val bodyFontPath: String? = null,
+    val metadataFontPath: String? = null
 ) {
     val hasFullThemeUi: Boolean
         get() = hasThemeJson && (portraitBgUris.isNotEmpty() || landscapeBgUris.isNotEmpty())
@@ -90,12 +93,447 @@ object DynamicThemeManager {
         }
     }
 
+    private const val MANIFEST_CACHE_FILE_NAME = "dynamic_theme_cache.json"
+    internal const val MANIFEST_CACHE_VERSION = 1
+
     private val scanLock = Any()
     private val asyncRefreshInFlight = AtomicBoolean(false)
     @Volatile
     private var scannedPacks: List<DynamicThemePack>? = null
     private var lastScannedThemeUri: String? = null
     private var lastThemeUriString: String? = null
+    @Volatile
+    private var resolvedThemeRootUriCache: String? = null
+    @Volatile
+    private var resolvedThemeRootKey: String? = null
+
+    internal data class ManifestPackEntry(
+        val seriesName: String,
+        val headerTitle: String,
+        val bgIntervalMs: Long,
+        val bgFadeMs: Long,
+        val headerColor: Int,
+        val labelColor: Int,
+        val activeTextColor: Int,
+        val volumeBarColor: Int,
+        val headerFontPath: String?,
+        val bodyFontPath: String?,
+        val metadataFontPath: String?,
+        val portraitBgUris: List<String>,
+        val landscapeBgUris: List<String>,
+        val groupLogoUri: String?,
+        val stationIconUris: Map<String, String>,
+        val stationOffIconUris: Map<String, String>,
+        val noiseSoundUris: List<String>,
+        val layoutStyle: String,
+        val hasThemeJson: Boolean,
+        val bleedStatusBar: Boolean,
+        val accentColor: Int,
+        val metadataStrokeColor: Int,
+        val metadataStrokeWidthDp: Float,
+        val sfxMode: String,
+        val clickSoundUris: List<String>,
+        val autoArcAbove: Int,
+        val showSettingsPanel: Boolean,
+        val hideArtOnNonSong: Boolean,
+        val matchAliases: List<String>
+    )
+
+    internal data class ManifestCacheData(
+        val version: Int,
+        val libraryRootUri: String,
+        val themeOverrideUri: String,
+        val resolvedThemeRootUri: String,
+        val packs: List<ManifestPackEntry>
+    )
+
+    private fun manifestCacheFile(context: Context): File =
+        File((context.applicationContext ?: context).filesDir, MANIFEST_CACHE_FILE_NAME)
+
+    private fun appendJsonString(sb: StringBuilder, value: String) {
+        sb.append('"')
+        for (i in 0 until value.length) {
+            when (val c = value[i]) {
+                '"' -> sb.append("\\\"")
+                '\\' -> sb.append("\\\\")
+                '\b' -> sb.append("\\b")
+                '\u000C' -> sb.append("\\f")
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\t' -> sb.append("\\t")
+                else -> if (c.code < 0x20) {
+                    sb.append(String.format(Locale.ROOT, "\\u%04x", c.code))
+                } else {
+                    sb.append(c)
+                }
+            }
+        }
+        sb.append('"')
+    }
+
+    internal fun serializeManifestToJson(data: ManifestCacheData): String {
+        val sb = StringBuilder(4096)
+        fun field(name: String, first: Boolean = false) {
+            if (!first) sb.append(',')
+            appendJsonString(sb, name)
+            sb.append(':')
+        }
+        fun strField(name: String, value: String?, first: Boolean = false) {
+            field(name, first)
+            if (value == null) sb.append("null") else appendJsonString(sb, value)
+        }
+        fun listField(name: String, list: List<String>) {
+            field(name)
+            sb.append('[')
+            for (i in list.indices) {
+                if (i > 0) sb.append(',')
+                appendJsonString(sb, list[i])
+            }
+            sb.append(']')
+        }
+        fun mapField(name: String, map: Map<String, String>) {
+            field(name)
+            sb.append('{')
+            var first = true
+            for ((k, v) in map) {
+                if (!first) sb.append(',')
+                first = false
+                appendJsonString(sb, k)
+                sb.append(':')
+                appendJsonString(sb, v)
+            }
+            sb.append('}')
+        }
+
+        sb.append('{')
+        field("version", first = true); sb.append(data.version)
+        strField("libraryRootUri", data.libraryRootUri)
+        strField("themeOverrideUri", data.themeOverrideUri)
+        strField("resolvedThemeRootUri", data.resolvedThemeRootUri)
+        field("packs")
+        sb.append('[')
+        for ((idx, p) in data.packs.withIndex()) {
+            if (idx > 0) sb.append(',')
+            sb.append('{')
+            strField("seriesName", p.seriesName, first = true)
+            strField("headerTitle", p.headerTitle)
+            field("bgIntervalMs"); sb.append(p.bgIntervalMs)
+            field("bgFadeMs"); sb.append(p.bgFadeMs)
+            field("headerColor"); sb.append(p.headerColor)
+            field("labelColor"); sb.append(p.labelColor)
+            field("activeTextColor"); sb.append(p.activeTextColor)
+            field("volumeBarColor"); sb.append(p.volumeBarColor)
+            strField("headerFontPath", p.headerFontPath)
+            strField("bodyFontPath", p.bodyFontPath)
+            strField("metadataFontPath", p.metadataFontPath)
+            strField("groupLogoUri", p.groupLogoUri)
+            strField("layoutStyle", p.layoutStyle)
+            field("hasThemeJson"); sb.append(p.hasThemeJson)
+            field("bleedStatusBar"); sb.append(p.bleedStatusBar)
+            field("accentColor"); sb.append(p.accentColor)
+            field("metadataStrokeColor"); sb.append(p.metadataStrokeColor)
+            field("metadataStrokeWidthDp"); sb.append(p.metadataStrokeWidthDp)
+            strField("sfxMode", p.sfxMode)
+            field("autoArcAbove"); sb.append(p.autoArcAbove)
+            field("showSettingsPanel"); sb.append(p.showSettingsPanel)
+            field("hideArtOnNonSong"); sb.append(p.hideArtOnNonSong)
+            listField("portraitBgUris", p.portraitBgUris)
+            listField("landscapeBgUris", p.landscapeBgUris)
+            listField("noiseSoundUris", p.noiseSoundUris)
+            listField("clickSoundUris", p.clickSoundUris)
+            listField("matchAliases", p.matchAliases)
+            mapField("stationIconUris", p.stationIconUris)
+            mapField("stationOffIconUris", p.stationOffIconUris)
+            sb.append('}')
+        }
+        sb.append("]}")
+        return sb.toString()
+    }
+
+    private class SimpleJsonReader(private val src: String) {
+        private var pos = 0
+        private fun skipWs() {
+            while (pos < src.length && src[pos] <= ' ') pos++
+        }
+        fun readValue(): Any? {
+            skipWs()
+            if (pos >= src.length) return null
+            return when (src[pos]) {
+                '{' -> readObject()
+                '[' -> readArray()
+                '"' -> readString()
+                't' -> { pos += 4; true }
+                'f' -> { pos += 5; false }
+                'n' -> { pos += 4; null }
+                else -> readNumber()
+            }
+        }
+        fun readObject(): Map<String, Any?> {
+            val map = LinkedHashMap<String, Any?>()
+            pos++ // '{'
+            skipWs()
+            if (pos < src.length && src[pos] == '}') { pos++; return map }
+            while (pos < src.length) {
+                skipWs()
+                val k = readString()
+                skipWs()
+                if (pos < src.length && src[pos] == ':') pos++
+                map[k] = readValue()
+                skipWs()
+                if (pos < src.length && src[pos] == ',') { pos++; continue }
+                if (pos < src.length && src[pos] == '}') { pos++; break }
+                break
+            }
+            return map
+        }
+        private fun readArray(): List<Any?> {
+            val list = ArrayList<Any?>()
+            pos++ // '['
+            skipWs()
+            if (pos < src.length && src[pos] == ']') { pos++; return list }
+            while (pos < src.length) {
+                list.add(readValue())
+                skipWs()
+                if (pos < src.length && src[pos] == ',') { pos++; continue }
+                if (pos < src.length && src[pos] == ']') { pos++; break }
+                break
+            }
+            return list
+        }
+        private fun readString(): String {
+            pos++ // '"'
+            val sb = StringBuilder()
+            while (pos < src.length) {
+                val c = src[pos++]
+                if (c == '"') return sb.toString()
+                if (c == '\\' && pos < src.length) {
+                    when (val e = src[pos++]) {
+                        '"', '\\', '/' -> sb.append(e)
+                        'b' -> sb.append('\b')
+                        'f' -> sb.append('\u000C')
+                        'n' -> sb.append('\n')
+                        'r' -> sb.append('\r')
+                        't' -> sb.append('\t')
+                        'u' -> if (pos + 4 <= src.length) {
+                            val code = src.substring(pos, pos + 4).toIntOrNull(16) ?: 0
+                            sb.append(code.toChar())
+                            pos += 4
+                        }
+                        else -> sb.append(e)
+                    }
+                } else {
+                    sb.append(c)
+                }
+            }
+            return sb.toString()
+        }
+        private fun readNumber(): Number {
+            val start = pos
+            while (pos < src.length) {
+                val c = src[pos]
+                if (c in '0'..'9' || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E') pos++ else break
+            }
+            val token = src.substring(start, pos)
+            return if (token.contains('.') || token.contains('e') || token.contains('E')) {
+                token.toDouble()
+            } else {
+                token.toLong()
+            }
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    internal fun deserializeManifestFromJson(
+        jsonStr: String,
+        expectedLibraryRootUri: String,
+        expectedThemeOverrideUri: String
+    ): ManifestCacheData? {
+        return try {
+            val root = SimpleJsonReader(jsonStr).readValue() as? Map<String, Any?> ?: return null
+            val ver = (root["version"] as? Number)?.toInt() ?: -1
+            if (ver != MANIFEST_CACHE_VERSION) return null
+            val storedLib = root["libraryRootUri"] as? String ?: ""
+            val storedOverride = root["themeOverrideUri"] as? String ?: ""
+            if (storedLib != expectedLibraryRootUri || storedOverride != expectedThemeOverrideUri) return null
+            val resolvedRoot = root["resolvedThemeRootUri"] as? String ?: ""
+
+            fun str(m: Map<String, Any?>, k: String, def: String = ""): String = (m[k] as? String) ?: def
+            fun nullableStr(m: Map<String, Any?>, k: String): String? = (m[k] as? String)?.ifBlank { null }
+            fun num(m: Map<String, Any?>, k: String): Number? = m[k] as? Number
+            fun bool(m: Map<String, Any?>, k: String, def: Boolean): Boolean = (m[k] as? Boolean) ?: def
+            fun strList(m: Map<String, Any?>, k: String): List<String> =
+                (m[k] as? List<Any?>)?.mapNotNull { (it as? String)?.takeIf { s -> s.isNotEmpty() } } ?: emptyList()
+            fun strMap(m: Map<String, Any?>, k: String): Map<String, String> {
+                val raw = m[k] as? Map<String, Any?> ?: return emptyMap()
+                val out = HashMap<String, String>(raw.size * 2)
+                for ((mk, mv) in raw) {
+                    val s = mv as? String
+                    if (!s.isNullOrEmpty()) out[mk] = s
+                }
+                return out
+            }
+
+            val packsRaw = root["packs"] as? List<Any?> ?: emptyList()
+            val packs = ArrayList<ManifestPackEntry>(packsRaw.size)
+            for (item in packsRaw) {
+                val o = item as? Map<String, Any?> ?: continue
+                packs.add(
+                    ManifestPackEntry(
+                        seriesName = str(o, "seriesName"),
+                        headerTitle = str(o, "headerTitle"),
+                        bgIntervalMs = num(o, "bgIntervalMs")?.toLong() ?: 8000L,
+                        bgFadeMs = num(o, "bgFadeMs")?.toLong() ?: 1000L,
+                        headerColor = num(o, "headerColor")?.toInt() ?: 0,
+                        labelColor = num(o, "labelColor")?.toInt() ?: 0,
+                        activeTextColor = num(o, "activeTextColor")?.toInt() ?: 0,
+                        volumeBarColor = num(o, "volumeBarColor")?.toInt() ?: 0,
+                        headerFontPath = nullableStr(o, "headerFontPath"),
+                        bodyFontPath = nullableStr(o, "bodyFontPath"),
+                        metadataFontPath = nullableStr(o, "metadataFontPath"),
+                        portraitBgUris = strList(o, "portraitBgUris"),
+                        landscapeBgUris = strList(o, "landscapeBgUris"),
+                        groupLogoUri = nullableStr(o, "groupLogoUri"),
+                        stationIconUris = strMap(o, "stationIconUris"),
+                        stationOffIconUris = strMap(o, "stationOffIconUris"),
+                        noiseSoundUris = strList(o, "noiseSoundUris"),
+                        layoutStyle = str(o, "layoutStyle", "grid"),
+                        hasThemeJson = bool(o, "hasThemeJson", true),
+                        bleedStatusBar = bool(o, "bleedStatusBar", true),
+                        accentColor = num(o, "accentColor")?.toInt() ?: 0,
+                        metadataStrokeColor = num(o, "metadataStrokeColor")?.toInt() ?: 0,
+                        metadataStrokeWidthDp = num(o, "metadataStrokeWidthDp")?.toFloat() ?: 0f,
+                        sfxMode = str(o, "sfxMode", "tuning_noise"),
+                        clickSoundUris = strList(o, "clickSoundUris"),
+                        autoArcAbove = num(o, "autoArcAbove")?.toInt() ?: 18,
+                        showSettingsPanel = bool(o, "showSettingsPanel", false),
+                        hideArtOnNonSong = bool(o, "hideArtOnNonSong", false),
+                        matchAliases = strList(o, "matchAliases")
+                    )
+                )
+            }
+            ManifestCacheData(
+                version = ver,
+                libraryRootUri = storedLib,
+                themeOverrideUri = storedOverride,
+                resolvedThemeRootUri = resolvedRoot,
+                packs = packs
+            )
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    internal fun writeManifestCacheToFile(file: File, data: ManifestCacheData): Boolean {
+        val parent = file.parentFile
+        if (parent != null && !parent.exists()) parent.mkdirs()
+        val tmp = File(parent, "${file.name}.tmp")
+        return try {
+            tmp.writeText(serializeManifestToJson(data), Charsets.UTF_8)
+            if (file.exists()) file.delete()
+            tmp.renameTo(file)
+        } catch (_: Throwable) {
+            runCatching { tmp.delete() }
+            false
+        }
+    }
+
+    internal fun readManifestCacheFromFile(
+        file: File,
+        expectedLibraryRootUri: String,
+        expectedThemeOverrideUri: String
+    ): ManifestCacheData? {
+        if (!file.isFile || file.length() < 16L) return null
+        return try {
+            deserializeManifestFromJson(
+                file.readText(Charsets.UTF_8),
+                expectedLibraryRootUri,
+                expectedThemeOverrideUri
+            )
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun toManifestEntry(pack: DynamicThemePack): ManifestPackEntry = ManifestPackEntry(
+        seriesName = pack.seriesName,
+        headerTitle = pack.headerTitle,
+        bgIntervalMs = pack.bgIntervalMs,
+        bgFadeMs = pack.bgFadeMs,
+        headerColor = pack.headerColor,
+        labelColor = pack.labelColor,
+        activeTextColor = pack.activeTextColor,
+        volumeBarColor = pack.volumeBarColor,
+        headerFontPath = pack.headerFontPath,
+        bodyFontPath = pack.bodyFontPath,
+        metadataFontPath = pack.metadataFontPath,
+        portraitBgUris = pack.portraitBgUris.map { it.toString() },
+        landscapeBgUris = pack.landscapeBgUris.map { it.toString() },
+        groupLogoUri = pack.groupLogoUri?.toString(),
+        stationIconUris = pack.stationIconUris.mapValues { it.value.toString() },
+        stationOffIconUris = pack.stationOffIconUris.mapValues { it.value.toString() },
+        noiseSoundUris = pack.noiseSoundUris.map { it.toString() },
+        layoutStyle = pack.layoutStyle,
+        hasThemeJson = pack.hasThemeJson,
+        bleedStatusBar = pack.bleedStatusBar,
+        accentColor = pack.accentColor,
+        metadataStrokeColor = pack.metadataStrokeColor,
+        metadataStrokeWidthDp = pack.metadataStrokeWidthDp,
+        sfxMode = pack.sfxMode,
+        clickSoundUris = pack.clickSoundUris.map { it.toString() },
+        autoArcAbove = pack.autoArcAbove,
+        showSettingsPanel = pack.showSettingsPanel,
+        hideArtOnNonSong = pack.hideArtOnNonSong,
+        matchAliases = pack.matchAliases
+    )
+
+    private fun fromManifestEntry(entry: ManifestPackEntry): DynamicThemePack {
+        fun loadCachedTypeface(path: String?): Typeface? {
+            if (path.isNullOrBlank()) return null
+            val f = File(path)
+            return if (f.isFile) runCatching { Typeface.createFromFile(f) }.getOrNull() else null
+        }
+        return DynamicThemePack(
+            seriesName = entry.seriesName,
+            headerTitle = entry.headerTitle,
+            bgIntervalMs = entry.bgIntervalMs,
+            bgFadeMs = entry.bgFadeMs,
+            headerColor = entry.headerColor,
+            labelColor = entry.labelColor,
+            activeTextColor = entry.activeTextColor,
+            volumeBarColor = entry.volumeBarColor,
+            headerTypeface = loadCachedTypeface(entry.headerFontPath),
+            bodyTypeface = loadCachedTypeface(entry.bodyFontPath),
+            portraitBgUris = entry.portraitBgUris.map { Uri.parse(it) },
+            landscapeBgUris = entry.landscapeBgUris.map { Uri.parse(it) },
+            groupLogoUri = entry.groupLogoUri?.let { Uri.parse(it) },
+            stationIconUris = entry.stationIconUris.mapValues { Uri.parse(it.value) },
+            stationOffIconUris = entry.stationOffIconUris.mapValues { Uri.parse(it.value) },
+            noiseSoundUris = entry.noiseSoundUris.map { Uri.parse(it) },
+            layoutStyle = entry.layoutStyle,
+            hasThemeJson = entry.hasThemeJson,
+            bleedStatusBar = entry.bleedStatusBar,
+            accentColor = entry.accentColor,
+            metadataTypeface = loadCachedTypeface(entry.metadataFontPath),
+            metadataStrokeColor = entry.metadataStrokeColor,
+            metadataStrokeWidthDp = entry.metadataStrokeWidthDp,
+            sfxMode = entry.sfxMode,
+            clickSoundUris = entry.clickSoundUris.map { Uri.parse(it) },
+            autoArcAbove = entry.autoArcAbove,
+            showSettingsPanel = entry.showSettingsPanel,
+            hideArtOnNonSong = entry.hideArtOnNonSong,
+            matchAliases = entry.matchAliases,
+            headerFontPath = entry.headerFontPath,
+            bodyFontPath = entry.bodyFontPath,
+            metadataFontPath = entry.metadataFontPath
+        )
+    }
+
+    fun invalidateDiskManifestCache(context: Context) {
+        runCatching {
+            val f = manifestCacheFile(context)
+            if (f.exists()) f.delete()
+        }
+    }
 
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val rng = Random()
@@ -179,7 +617,7 @@ object DynamicThemeManager {
         return prefs.getBoolean("dynamic_theme_enabled", true)
     }
 
-    fun invalidateCache() {
+    fun invalidateCache(context: Context? = null) {
         synchronized(packCache) {
             packCache.clear()
             negativePackCache.clear()
@@ -193,7 +631,12 @@ object DynamicThemeManager {
         releaseClickSound()
         scannedPacks = null
         lastScannedThemeUri = null
+        resolvedThemeRootUriCache = null
+        resolvedThemeRootKey = null
         asyncRefreshInFlight.set(false)
+        if (context != null) {
+            invalidateDiskManifestCache(context)
+        }
     }
 
     /**
@@ -224,10 +667,38 @@ object DynamicThemeManager {
     }
 
     fun refreshIfNeeded(context: Context, themeDirUriStr: String? = null) {
-        if (scannedPacks != null) return
+        val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+        val currentLibUri = prefs.getString("radio_folders_uri", "") ?: ""
+        val currentThemeUri = prefs.getString("dynamic_theme_uri", "") ?: ""
+        val combinedKey = "$currentThemeUri|$currentLibUri"
+
+        if (scannedPacks != null && lastThemeUriString == combinedKey) return
         synchronized(scanLock) {
-            if (scannedPacks != null) return
+            if (scannedPacks != null && lastThemeUriString == combinedKey) return
             try {
+                // Fast zero-SAF path: hydrate directly from dynamic_theme_cache.json
+                val t0 = SystemClock.uptimeMillis()
+                val manifest = readManifestCacheFromFile(manifestCacheFile(context), currentLibUri, currentThemeUri)
+                if (manifest != null) {
+                    val hydrated = manifest.packs.map { fromManifestEntry(it) }
+                    synchronized(packCache) {
+                        packCache.clear()
+                        negativePackCache.clear()
+                        for (pack in hydrated) {
+                            packCache[pack.seriesName] = pack
+                        }
+                        scannedPacks = hydrated
+                    }
+                    lastThemeUriString = combinedKey
+                    lastScannedThemeUri = manifest.resolvedThemeRootUri
+                    resolvedThemeRootKey = combinedKey
+                    resolvedThemeRootUriCache = manifest.resolvedThemeRootUri
+                    GTRadioLogger.log(
+                        "DynamicThemeManager: Manifest cache HIT — hydrated ${hydrated.size} theme pack(s) in ${SystemClock.uptimeMillis() - t0}ms (0 SAF calls)"
+                    )
+                    return
+                }
+
                 val rootDoc = if (!themeDirUriStr.isNullOrBlank()) {
                     try {
                         val doc = DocumentFile.fromTreeUri(context, Uri.parse(themeDirUriStr))
@@ -241,6 +712,7 @@ object DynamicThemeManager {
                         packCache[pack.seriesName] = pack
                     }
                 }
+                lastThemeUriString = combinedKey
                 GTRadioLogger.log("DynamicThemeManager: Pre-warmed ${packs.size} theme pack(s)")
             } catch (e: Exception) {
                 GTRadioLogger.log("DynamicThemeManager: refreshIfNeeded failed", e)
@@ -253,7 +725,7 @@ object DynamicThemeManager {
     }
 
     fun forceRescan(context: Context? = null) {
-        invalidateCache()
+        invalidateCache(context)
         if (context != null) {
             try {
                 scannedPacks = scanAllThemePacks(context, null, forceRefresh = true)
@@ -583,7 +1055,7 @@ object DynamicThemeManager {
         val currentLibUri = prefs.getString("radio_folders_uri", "") ?: ""
         val combinedKey = "$currentThemeUri|$currentLibUri"
         if (combinedKey != lastThemeUriString) {
-            invalidateCache()
+            invalidateCache(context)
             lastThemeUriString = combinedKey
         }
 
@@ -609,27 +1081,66 @@ object DynamicThemeManager {
         libraryRootDoc: DocumentFile?,
         forceRefresh: Boolean = false
     ): List<DynamicThemePack> = synchronized(scanLock) {
-        val root = resolveDynamicThemeRoot(context, libraryRootDoc)
-        val currentUriStr = root?.uri?.toString() ?: ""
+        val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+        val currentLibUri = prefs.getString("radio_folders_uri", "") ?: ""
+        val currentThemeUri = prefs.getString("dynamic_theme_uri", "") ?: ""
+        val combinedKey = "$currentThemeUri|$currentLibUri"
 
-        if (!forceRefresh && scannedPacks != null && currentUriStr.isNotBlank() && currentUriStr == lastScannedThemeUri) {
+        if (!forceRefresh && scannedPacks != null && lastThemeUriString == combinedKey) {
             return scannedPacks!!
         }
 
-        if (forceRefresh) {
+        if (!forceRefresh) {
+            val t0 = SystemClock.uptimeMillis()
+            val manifest = readManifestCacheFromFile(manifestCacheFile(context), currentLibUri, currentThemeUri)
+            if (manifest != null) {
+                val hydrated = manifest.packs.map { fromManifestEntry(it) }
+                synchronized(packCache) {
+                    packCache.clear()
+                    negativePackCache.clear()
+                    for (pack in hydrated) {
+                        packCache[pack.seriesName] = pack
+                    }
+                    scannedPacks = hydrated
+                }
+                lastThemeUriString = combinedKey
+                lastScannedThemeUri = manifest.resolvedThemeRootUri
+                resolvedThemeRootKey = combinedKey
+                resolvedThemeRootUriCache = manifest.resolvedThemeRootUri
+                GTRadioLogger.log(
+                    "DynamicThemeManager: Manifest cache HIT — hydrated ${hydrated.size} theme pack(s) in ${SystemClock.uptimeMillis() - t0}ms (0 SAF calls)"
+                )
+                return hydrated
+            }
+        } else {
+            invalidateDiskManifestCache(context)
             scannedPacks = null
+            resolvedThemeRootUriCache = null
+            resolvedThemeRootKey = null
             synchronized(packCache) {
                 packCache.clear()
                 negativePackCache.clear()
             }
-        } else if (scannedPacks != null && currentUriStr == lastScannedThemeUri) {
-            return scannedPacks!!
         }
+
+        val root = resolveDynamicThemeRoot(context, libraryRootDoc)
+        val currentUriStr = root?.uri?.toString() ?: ""
 
         val results = ArrayList<DynamicThemePack>()
         if (root == null) {
             scannedPacks = results
             lastScannedThemeUri = currentUriStr
+            lastThemeUriString = combinedKey
+            writeManifestCacheToFile(
+                manifestCacheFile(context),
+                ManifestCacheData(
+                    version = MANIFEST_CACHE_VERSION,
+                    libraryRootUri = currentLibUri,
+                    themeOverrideUri = currentThemeUri,
+                    resolvedThemeRootUri = "",
+                    packs = emptyList()
+                )
+            )
             return results
         }
 
@@ -650,24 +1161,47 @@ object DynamicThemeManager {
         }
         scannedPacks = results
         lastScannedThemeUri = currentUriStr
+        lastThemeUriString = combinedKey
+        writeManifestCacheToFile(
+            manifestCacheFile(context),
+            ManifestCacheData(
+                version = MANIFEST_CACHE_VERSION,
+                libraryRootUri = currentLibUri,
+                themeOverrideUri = currentThemeUri,
+                resolvedThemeRootUri = currentUriStr,
+                packs = results.map { toManifestEntry(it) }
+            )
+        )
         results
     }
 
     fun resolveDynamicThemeRoot(context: Context, libraryRootDoc: DocumentFile? = null): DocumentFile? {
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+        val customUri = prefs.getString("dynamic_theme_uri", "") ?: ""
+        val libUriStr = prefs.getString("radio_folders_uri", "") ?: ""
+        val combinedKey = "$customUri|$libUriStr"
+
+        val cachedRootUri = resolvedThemeRootUriCache
+        if (resolvedThemeRootKey == combinedKey && !cachedRootUri.isNullOrBlank()) {
+            val cachedDoc = runCatching {
+                val u = Uri.parse(cachedRootUri)
+                if (u.scheme == "file") DocumentFile.fromFile(File(u.path ?: "")) else DocumentFile.fromTreeUri(context, u)
+            }.getOrNull()
+            if (cachedDoc != null) return cachedDoc
+        }
 
         // 1. Explicit user override from "dynamic_theme_uri" (if set and still persisted/valid)
-        val customUri = prefs.getString("dynamic_theme_uri", "") ?: ""
         if (customUri.isNotBlank()) {
             try {
                 val doc = DocumentFile.fromTreeUri(context, Uri.parse(customUri))
                 if (doc != null && doc.isDirectory && doc.canRead()) {
-                    // If "dynamic_theme_uri" points to parent GTRadio root instead of Dynamic Theme, look for child "Dynamic Theme"
                     val dtChild = runCatching {
                         doc.listSimpleFiles(context).firstOrNull { it.isDirectory && it.name.equals("Dynamic Theme", ignoreCase = true) }
                             ?.let { DocumentFile.fromTreeUri(context, it.uri) }
                     }.getOrNull()
                     val resolved = dtChild ?: doc
+                    resolvedThemeRootKey = combinedKey
+                    resolvedThemeRootUriCache = resolved.uri.toString()
                     GTRadioLogger.log("DynamicThemeManager: Resolved root from user override dynamic_theme_uri: ${resolved.uri}")
                     return resolved
                 }
@@ -678,7 +1212,6 @@ object DynamicThemeManager {
 
         // 2. Auto-discover "Dynamic Theme" directly inside selected Library root (radio_folders_uri)
         val libDoc = libraryRootDoc ?: run {
-            val libUriStr = prefs.getString("radio_folders_uri", "") ?: ""
             if (libUriStr.isNotBlank()) {
                 try {
                     val d = DocumentFile.fromTreeUri(context, Uri.parse(libUriStr))
@@ -692,6 +1225,8 @@ object DynamicThemeManager {
                     ?.let { DocumentFile.fromTreeUri(context, it.uri) }
             }.getOrNull()
             if (dtChild != null && dtChild.canRead()) {
+                resolvedThemeRootKey = combinedKey
+                resolvedThemeRootUriCache = dtChild.uri.toString()
                 GTRadioLogger.log("DynamicThemeManager: Auto-discovered Dynamic Theme inside library root: ${dtChild.uri}")
                 return dtChild
             }
@@ -707,12 +1242,16 @@ object DynamicThemeManager {
                 val f = File(p)
                 if (f.exists() && f.isDirectory && f.canRead()) {
                     val doc = DocumentFile.fromFile(f)
+                    resolvedThemeRootKey = combinedKey
+                    resolvedThemeRootUriCache = doc.uri.toString()
                     GTRadioLogger.log("DynamicThemeManager: Resolved root from legacy filesystem path: $p")
                     return doc
                 }
             } catch (_: Exception) {}
         }
 
+        resolvedThemeRootKey = combinedKey
+        resolvedThemeRootUriCache = ""
         return null
     }
 
@@ -818,6 +1357,9 @@ object DynamicThemeManager {
         var headerTf: Typeface? = null
         var bodyTf: Typeface? = null
         var metadataTf: Typeface? = null
+        var headerFontPath: String? = null
+        var bodyFontPath: String? = null
+        var metadataFontPath: String? = null
 
         if (configuredLogoFile.isNotEmpty() && !configuredLogoFile.contains('/')) {
             groupLogoUri = simpleChildren.firstOrNull {
@@ -910,6 +1452,7 @@ object DynamicThemeManager {
                             }
                             if (matchesHeader && headerTf == null) {
                                 headerTf = tf
+                                headerFontPath = cachedFile.absolutePath
                             }
                             val matchesBody = if (bodyFontName.isNotBlank()) {
                                 ff.name.equals(bodyFontName, ignoreCase = true)
@@ -918,15 +1461,26 @@ object DynamicThemeManager {
                             }
                             if (matchesBody && bodyTf == null) {
                                 bodyTf = tf
+                                bodyFontPath = cachedFile.absolutePath
                             }
                             if (metadataFontName.isNotBlank() && ff.name.equals(metadataFontName, ignoreCase = true)) {
                                 metadataTf = tf
+                                metadataFontPath = cachedFile.absolutePath
                             }
                         } catch (_: Exception) {}
                     }
-                    if (headerTf == null && bodyTf != null) headerTf = bodyTf
-                    if (bodyTf == null && headerTf != null) bodyTf = headerTf
-                    if (metadataTf == null) metadataTf = bodyTf
+                    if (headerTf == null && bodyTf != null) {
+                        headerTf = bodyTf
+                        headerFontPath = bodyFontPath
+                    }
+                    if (bodyTf == null && headerTf != null) {
+                        bodyTf = headerTf
+                        bodyFontPath = headerFontPath
+                    }
+                    if (metadataTf == null) {
+                        metadataTf = bodyTf
+                        metadataFontPath = bodyFontPath
+                    }
                 }
                 "sounds", "sound" -> {
                     subChildren
@@ -1003,7 +1557,10 @@ object DynamicThemeManager {
             autoArcAbove = autoArcAbove,
             showSettingsPanel = showSettingsPanel,
             hideArtOnNonSong = hideArtOnNonSong,
-            matchAliases = matchAliases
+            matchAliases = matchAliases,
+            headerFontPath = headerFontPath,
+            bodyFontPath = bodyFontPath,
+            metadataFontPath = metadataFontPath
         )
     }
 

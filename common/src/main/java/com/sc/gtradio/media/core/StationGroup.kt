@@ -1142,8 +1142,9 @@ init {
                 emptyArray()
             }
             // Run RPF7 / RPF3 detection ONCE to avoid redundant legacy guard passes inside detectRpf9Archives
+            val rpf7DirChildrenCache = HashMap<String, Array<SimpleFileInfo>>()
             val detectedRpf7Files = detectRpf7Rpfs(rpfScanFiles)
-            val detectedRpf7Dlc = detectRpf7DlcStations(rpfScanFiles)
+            val detectedRpf7Dlc = detectRpf7DlcStations(rpfScanFiles, rpf7DirChildrenCache)
             val hasRpf7 = detectedRpf7Files.isNotEmpty() || detectedRpf7Dlc.isNotEmpty()
             val detectedRpfFiles = if (!hasRpf7) detectRpf3Rpfs(rpfScanFiles) else emptyList()
             val detectedRpf9Source = if (!hasRpf7 && detectedRpfFiles.isEmpty()) {
@@ -1163,7 +1164,7 @@ init {
                     setupRpf9Group(rpfScanFiles, detectedRpf9Source)
                 }
             } else if (hasRpf7) {
-                setupRpf7Group(rpfScanFiles, detectedRpf7Files, detectedRpf7Dlc)
+                setupRpf7Group(rpfScanFiles, detectedRpf7Files, detectedRpf7Dlc, rpf7DirChildrenCache)
             } else if (detectedRpfFiles.isNotEmpty()) {
                 setupRpf3Group(rpfScanFiles, detectedRpfFiles)
             } else if (detectedGen1Pair != null) {
@@ -2495,7 +2496,8 @@ init {
     }
 
     private fun buildRpf7DirIndex(
-        allFiles: Array<SimpleFileInfo>
+        allFiles: Array<SimpleFileInfo>,
+        sharedDirChildrenCache: HashMap<String, Array<SimpleFileInfo>> = HashMap()
     ): Pair<HashMap<String, SimpleFileInfo>, (String, SimpleFileInfo) -> Array<SimpleFileInfo>> {
         val directDirs = HashMap<String, SimpleFileInfo>()
         for (f in allFiles) {
@@ -2503,15 +2505,17 @@ init {
                 directDirs[f.name.lowercase(Locale.ROOT)] = f
             }
         }
-        val dirChildrenCache = HashMap<String, Array<SimpleFileInfo>>()
         val getChildren: (String, SimpleFileInfo) -> Array<SimpleFileInfo> = { cacheKey, dirInfo ->
-            dirChildrenCache.getOrPut(cacheKey) { listChildFilesForDoc(folderDoc, context, dirInfo) }
+            sharedDirChildrenCache.getOrPut(cacheKey) { listChildFilesForDoc(folderDoc, context, dirInfo) }
         }
         return directDirs to getChildren
     }
 
-    private fun detectRpf7DlcStations(allFiles: Array<SimpleFileInfo>): List<DetectedRpf7DlcStation> {
-        val (directDirs, getChildren) = buildRpf7DirIndex(allFiles)
+    private fun detectRpf7DlcStations(
+        allFiles: Array<SimpleFileInfo>,
+        sharedDirChildrenCache: HashMap<String, Array<SimpleFileInfo>> = HashMap()
+    ): List<DetectedRpf7DlcStation> {
+        val (directDirs, getChildren) = buildRpf7DirIndex(allFiles, sharedDirChildrenCache)
 
         directDirs.values.firstOrNull {
             val n = it.name.lowercase(Locale.ROOT)
@@ -2535,14 +2539,15 @@ init {
 
     private fun resolveRpf7BaseExpansions(
         allFiles: Array<SimpleFileInfo>,
-        stationRpfFiles: List<SimpleFileInfo>
+        stationRpfFiles: List<SimpleFileInfo>,
+        sharedDirChildrenCache: HashMap<String, Array<SimpleFileInfo>> = HashMap()
     ): Map<String, List<Rpf7ArchiveSource>> {
         if (stationRpfFiles.isEmpty()) return emptyMap()
         val presentKeys = stationRpfFiles.map { it.name.lowercase(Locale.ROOT) }.toSet()
         val relevant = RPF7_BASE_EXPANSIONS.filterKeys { it in presentKeys }
         if (relevant.isEmpty()) return emptyMap()
 
-        val (directDirs, getChildren) = buildRpf7DirIndex(allFiles)
+        val (directDirs, getChildren) = buildRpf7DirIndex(allFiles, sharedDirChildrenCache)
         val result = HashMap<String, List<Rpf7ArchiveSource>>()
         for ((stKey, specs) in relevant) {
             val sources = ArrayList<Rpf7ArchiveSource>()
@@ -2587,7 +2592,8 @@ init {
     private fun setupRpf7Group(
         allFiles: Array<SimpleFileInfo>,
         stationRpfFiles: List<SimpleFileInfo>,
-        dlcStations: List<DetectedRpf7DlcStation> = emptyList()
+        dlcStations: List<DetectedRpf7DlcStation> = emptyList(),
+        sharedDirChildrenCache: HashMap<String, Array<SimpleFileInfo>> = HashMap()
     ) {
         isRpf7Group = true
         generation = 3
@@ -2613,7 +2619,7 @@ init {
             }
         }
 
-        val baseExpansions = resolveRpf7BaseExpansions(allFiles, stationRpfFiles)
+        val baseExpansions = resolveRpf7BaseExpansions(allFiles, stationRpfFiles, sharedDirChildrenCache)
 
         data class PendingRpf7Station(val order: Int, val stKey: String, val arch: Rpf7Archive)
         val seenKeys = HashSet<String>()

@@ -37,6 +37,8 @@ import androidx.preference.PreferenceManager
 import androidx.preference.PreferenceScreen
 import com.sc.gtradio.common.DynamicThemeManager
 import com.sc.gtradio.common.GTRadioLogger
+import com.sc.gtradio.media.core.LibraryIndexCache
+import com.sc.gtradio.media.core.TracklistCatalogCache
 import com.sc.gtradio.media.rpf3.Rpf3KeyManager
 import com.sc.gtradio.media.rpf3.Rpf3MetadataRepository
 import com.sc.gtradio.media.rpf7.Rpf7KeyManager
@@ -240,7 +242,27 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
                 lifecycleScope.launch(Dispatchers.IO) {
                     DynamicThemeManager.forceRescan(ctx)
                     withContext(Dispatchers.Main.immediate) {
-                        val themePathPref = findPreference<Preference>(getString(R.string.dynamic_theme_uri_key))
+                        val rescanPref = findPreference<Preference>("rescan_library_themes")
+            rescanPref?.setOnPreferenceClickListener {
+                val ctx = context?.applicationContext ?: return@setOnPreferenceClickListener true
+                rescanPref.summary = "Rescanning audio library & themes..."
+                Toast.makeText(ctx, "Rescanning audio library & themes...", Toast.LENGTH_SHORT).show()
+                lifecycleScope.launch(Dispatchers.IO) {
+                    LibraryIndexCache.invalidate(ctx)
+                    DynamicThemeManager.invalidateCache(ctx)
+                    TracklistCatalogCache.invalidateAll(ctx)
+                    PreferenceManager.getDefaultSharedPreferences(ctx)
+                        .edit()
+                        .putLong("library_rescan_requested_at", System.currentTimeMillis())
+                        .apply()
+                    withContext(Dispatchers.Main.immediate) {
+                        rescanPref.summary = getString(R.string.rescan_library_summary)
+                    }
+                }
+                true
+            }
+
+            val themePathPref = findPreference<Preference>(getString(R.string.dynamic_theme_uri_key))
                         themePathPref?.summary = result.toString()
                     }
                 }
@@ -417,6 +439,26 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
                 }
             }
 
+            val rescanPref = findPreference<Preference>("rescan_library_themes")
+            rescanPref?.setOnPreferenceClickListener {
+                val ctx = context?.applicationContext ?: return@setOnPreferenceClickListener true
+                rescanPref.summary = "Rescanning audio library & themes..."
+                Toast.makeText(ctx, "Rescanning audio library & themes...", Toast.LENGTH_SHORT).show()
+                lifecycleScope.launch(Dispatchers.IO) {
+                    LibraryIndexCache.invalidate(ctx)
+                    DynamicThemeManager.invalidateCache(ctx)
+                    TracklistCatalogCache.invalidateAll(ctx)
+                    PreferenceManager.getDefaultSharedPreferences(ctx)
+                        .edit()
+                        .putLong("library_rescan_requested_at", System.currentTimeMillis())
+                        .apply()
+                    withContext(Dispatchers.Main.immediate) {
+                        rescanPref.summary = getString(R.string.rescan_library_summary)
+                    }
+                }
+                true
+            }
+
             val themePathPref = findPreference<Preference>(getString(R.string.dynamic_theme_uri_key))
             themePathPref?.setOnPreferenceClickListener {
                 themeResultLauncher.launch(null)
@@ -466,7 +508,7 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
 
             val verbosePref = findPreference<Preference>(getString(R.string.verbose_logging_key))
             verbosePref?.setOnPreferenceChangeListener { _, newValue ->
-                val enabled = newValue as? Boolean ?: false
+                val enabled = newValue as? Boolean ?: true
                 GTRadioLogger.setVerboseEnabled(enabled)
                 GTRadioLogger.syncMainThreadWatchdog()
                 if (enabled) {

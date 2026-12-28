@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 object GTRadioLogger {
     private const val TAG = "GTRadioDiag"
     private const val PREF_VERBOSE_LOGGING = "verbose_logging_enabled"
+    internal const val DEFAULT_VERBOSE_LOGGING = true
     private const val PREF_LAST_EXIT_TIMESTAMP = "last_logged_exit_timestamp"
     private const val RING_BUFFER_CAPACITY = 1200
     private const val ART_BUFFER_CAPACITY = 150
@@ -96,8 +97,10 @@ object GTRadioLogger {
             loadPreviousSessionLog(ctx)
             try {
                 isVerboseCached = PreferenceManager.getDefaultSharedPreferences(ctx)
-                    .getBoolean(PREF_VERBOSE_LOGGING, false)
-            } catch (_: Exception) {}
+                    .getBoolean(PREF_VERBOSE_LOGGING, DEFAULT_VERBOSE_LOGGING)
+            } catch (_: Exception) {
+                isVerboseCached = DEFAULT_VERBOSE_LOGGING
+            }
             syncMainThreadWatchdog()
             checkHistoricalExitReasons(ctx)
         }
@@ -115,14 +118,20 @@ object GTRadioLogger {
     fun isVerboseEnabled(context: Context? = null): Boolean {
         val cached = isVerboseCached
         if (cached != null) return cached
-        val ctx = context ?: appContext ?: return false
+        val ctx = context ?: appContext ?: return DEFAULT_VERBOSE_LOGGING
         return try {
-            val enabled = PreferenceManager.getDefaultSharedPreferences(ctx).getBoolean(PREF_VERBOSE_LOGGING, false)
+            val enabled = PreferenceManager.getDefaultSharedPreferences(ctx)
+                .getBoolean(PREF_VERBOSE_LOGGING, DEFAULT_VERBOSE_LOGGING)
             isVerboseCached = enabled
             enabled
         } catch (_: Exception) {
-            false
+            DEFAULT_VERBOSE_LOGGING
         }
+    }
+
+    internal fun resetVerboseForTest() {
+        isVerboseCached = null
+        appContext = null
     }
 
     fun setVerboseEnabled(enabled: Boolean) {

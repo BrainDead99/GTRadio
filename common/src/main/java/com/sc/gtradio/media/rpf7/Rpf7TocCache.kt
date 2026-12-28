@@ -22,7 +22,7 @@ import java.util.Locale
 object Rpf7TocCache {
 
     internal const val CACHE_MAGIC = 0x52503743 // "RP7C"
-    internal const val CACHE_VERSION = 1
+    internal const val CACHE_VERSION = 2
 
     data class CachedEntryRecord(
         val entry: Rpf7Entry,
@@ -108,7 +108,7 @@ object Rpf7TocCache {
             val sortedLoose = looseAwcFiles.sortedBy { it.name.lowercase(Locale.ROOT) }
             tokens.add("L0:count=${sortedLoose.size}")
             for (f in sortedLoose) {
-                tokens.add("L0:${f.name.lowercase(Locale.ROOT)}:${queryUriSize(context, f.uri)}")
+                tokens.add("L0:${f.name.lowercase(Locale.ROOT)}:${f.id}:${f.uri}")
             }
         } else {
             tokens.add("R0:${rpfName.lowercase(Locale.ROOT)}:${queryUriSize(context, sourceUri)}:${innerDirFilter.orEmpty().lowercase(Locale.ROOT)}")
@@ -121,7 +121,7 @@ object Rpf7TocCache {
                 val sortedLoose = src.looseAwcFiles.sortedBy { it.name.lowercase(Locale.ROOT) }
                 tokens.add("L${idx + 1}:count=${sortedLoose.size}:${src.entryNamePrefixOnCollision.orEmpty()}")
                 for (f in sortedLoose) {
-                    tokens.add("L${idx + 1}:${f.name.lowercase(Locale.ROOT)}:${queryUriSize(context, f.uri)}")
+                    tokens.add("L${idx + 1}:${f.name.lowercase(Locale.ROOT)}:${f.id}:${f.uri}")
                 }
             } else {
                 tokens.add(
