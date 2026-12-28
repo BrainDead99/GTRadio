@@ -131,6 +131,15 @@
                     android:key="@string/rpf3_broadcast_engine_mode_key"
                     android:title="@string/rpf3_broadcast_engine_mode_title"
                     app:iconSpaceReserved="false" />
+                <ListPreference
+                    android:defaultValue="off"
+                    android:dialogTitle="@string/rpf3_headset_polish_mode_dialog_title"
+                    android:entries="@array/rpf3_headset_polish_entries"
+                    android:entryValues="@array/rpf3_headset_polish_values"
+                    android:key="@string/rpf3_headset_polish_mode_key"
+                    android:title="@string/rpf3_headset_polish_mode_title"
+                    app:iconSpaceReserved="false"
+                    app:useSimpleSummaryProvider="true" />
             </PreferenceCategory>
             <PreferenceCategory
                 app:iconSpaceReserved="false"

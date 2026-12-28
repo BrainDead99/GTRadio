@@ -407,6 +407,14 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
                 }
             }
 
+            val rpf3HeadsetPolishPref = findPreference<ListPreference>(getString(R.string.rpf3_headset_polish_mode_key))
+            rpf3HeadsetPolishPref?.let { pref ->
+                pref.summaryProvider = Preference.SummaryProvider<ListPreference> { listPref ->
+                    val label = listPref.entry ?: getString(R.string.rpf3_headset_polish_mode_off)
+                    "$label — ${getString(R.string.rpf3_headset_polish_mode_summary_note)}"
+                }
+            }
+
             val rpf7EnginePref = findPreference<ListPreference>(getString(R.string.rpf7_broadcast_engine_mode_key))
             rpf7EnginePref?.let { pref ->
                 pref.summaryProvider = Preference.SummaryProvider<ListPreference> { listPref ->

@@ -47,6 +47,13 @@
     <string name="rpf3_broadcast_engine_mode_dialog_title">Choose Gen3.1 Engine Mode</string>
     <string name="rpf3_broadcast_engine_mode_hybrid">Enhanced Hybrid (Default)</string>
     <string name="rpf3_broadcast_engine_mode_authentic">Authentic 1:1 (Original Engine)</string>
+    <string name="rpf3_headset_polish_mode_key">rpf3_headset_polish_mode</string>
+    <string name="rpf3_headset_polish_mode_title">Gen3.1 (RPF3) Headset Audio Polish</string>
+    <string name="rpf3_headset_polish_mode_dialog_title">Gen3.1 (RPF3) Headset Audio Polish</string>
+    <string name="rpf3_headset_polish_mode_off">Off (Original Audio)</string>
+    <string name="rpf3_headset_polish_mode_subtle">Subtle (De-Harsh)</string>
+    <string name="rpf3_headset_polish_mode_warm">Warm (De-Harsh + Bass)</string>
+    <string name="rpf3_headset_polish_mode_summary_note">Softens harsh 32 kHz ADPCM upper-mids and grain on headsets for Gen3.1 (RPF3) series only. Applies live mid-song.</string>
     <string name="rpf7_broadcast_engine_category_title">Gen3.2 / Gen3.3 (RPF7)</string>
     <string name="rpf7_broadcast_engine_mode_key">rpf7_broadcast_engine_mode</string>
     <string name="rpf7_broadcast_engine_mode_title">Gen3.2 / Gen3.3 (RPF7) Engine</string>

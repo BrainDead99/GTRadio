@@ -24,6 +24,16 @@
         <item>enhanced_hybrid</item>
         <item>authentic_1to1</item>
     </string-array>
+    <string-array name="rpf3_headset_polish_entries">
+        <item>@string/rpf3_headset_polish_mode_off</item>
+        <item>@string/rpf3_headset_polish_mode_subtle</item>
+        <item>@string/rpf3_headset_polish_mode_warm</item>
+    </string-array>
+    <string-array name="rpf3_headset_polish_values">
+        <item>off</item>
+        <item>subtle</item>
+        <item>warm</item>
+    </string-array>
     <string-array name="rpf7_broadcast_engine_entries">
         <item>@string/rpf7_broadcast_engine_mode_hybrid</item>
         <item>@string/rpf7_broadcast_engine_mode_authentic</item>

@@ -399,6 +399,13 @@ open class GTRadioMusicService : MediaLibraryService() {
                         (this@GTRadioMusicService.activeStation as? Rpf3RadioStation)?.refreshVolumeTrim()
                         (this@GTRadioMusicService.activeStation as? Rpf9RadioStation)?.refreshVolumeTrim()
                     }
+                    Rpf3HeadsetPolishMode.PREF_KEY -> {
+                        val mode = Rpf3HeadsetPolishMode.fromPref(
+                            prefs.getString(Rpf3HeadsetPolishMode.PREF_KEY, Rpf3HeadsetPolishMode.OFF.prefValue)
+                        )
+                        radioAudioProcessor.setRpf3HeadsetPolishMode(mode)
+                        logRpf3PolishState("pref_changed")
+                    }
                     resources.getString(R.string.news_reports_preference_key) -> {
                         if (this@GTRadioMusicService.activeStation != null) {
                             val newValue = prefs.getBoolean(key, false)
@@ -428,6 +435,24 @@ open class GTRadioMusicService : MediaLibraryService() {
         }
     }
 
+    private fun updateRpf3PolishEngineScope(isRpf3: Boolean, source: String) {
+        val prevEngine = radioAudioProcessor.isRpf3EngineActive
+        val prevEffective = radioAudioProcessor.isRpf3PolishEffectivelyActive()
+        radioAudioProcessor.setRpf3EngineActive(isRpf3)
+        val nowEffective = radioAudioProcessor.isRpf3PolishEffectivelyActive()
+        if (prevEngine != isRpf3 || prevEffective != nowEffective) {
+            GTRadioLogger.logVerbose("DSP") {
+                "RPF3 headset polish scope [$source]: rpf3Engine=$isRpf3, mode=${radioAudioProcessor.rpf3HeadsetPolishMode.prefValue}, effective=$nowEffective"
+            }
+        }
+    }
+
+    private fun logRpf3PolishState(source: String) {
+        GTRadioLogger.logVerbose("DSP") {
+            "RPF3 headset polish [$source]: mode=${radioAudioProcessor.rpf3HeadsetPolishMode.prefValue}, rpf3Engine=${radioAudioProcessor.isRpf3EngineActive}, effective=${radioAudioProcessor.isRpf3PolishEffectivelyActive()}"
+        }
+    }
+
     private fun applyGen2EngineModeChange(mode: Gen2BroadcastEngineMode) {
         serviceScope.launch(Dispatchers.Main.immediate) {
             cancelPendingSeamlessSwitch(restoreFadeGain = true)
@@ -444,6 +469,7 @@ open class GTRadioMusicService : MediaLibraryService() {
                 radioPlayer.setStreamMuted(false)
                 currentSt?.stop()
                 activeStation = null
+                updateRpf3PolishEngineScope(false, "gen2_engine_mode_change_stop")
             }
 
             val iter = stationCache.entries.iterator()
@@ -483,6 +509,7 @@ open class GTRadioMusicService : MediaLibraryService() {
                 radioPlayer.setStreamMuted(false)
                 currentSt?.stop()
                 activeStation = null
+                updateRpf3PolishEngineScope(false, "rpf3_engine_mode_change_stop")
             }
 
             val iter = stationCache.entries.iterator()
@@ -522,6 +549,7 @@ open class GTRadioMusicService : MediaLibraryService() {
                 radioPlayer.setStreamMuted(false)
                 currentSt?.stop()
                 activeStation = null
+                updateRpf3PolishEngineScope(false, "rpf7_engine_mode_change_stop")
             }
 
             val iter = stationCache.entries.iterator()
@@ -566,6 +594,7 @@ open class GTRadioMusicService : MediaLibraryService() {
         }
         activeStation?.stop()
         activeStation = null
+        updateRpf3PolishEngineScope(false, "reload_library")
         stationCache.clear()
         synchronized(this) {
             groupsLoaded = false
@@ -604,6 +633,12 @@ open class GTRadioMusicService : MediaLibraryService() {
         serviceScope.launch(Dispatchers.IO) {
             val sharedPref = PreferenceManager.getDefaultSharedPreferences(applicationContext)
             sharedPref.registerOnSharedPreferenceChangeListener(sharedPrefListener)
+            val initialPolishMode = Rpf3HeadsetPolishMode.fromPref(
+                sharedPref.getString(Rpf3HeadsetPolishMode.PREF_KEY, Rpf3HeadsetPolishMode.OFF.prefValue)
+            )
+            radioAudioProcessor.setRpf3HeadsetPolishMode(initialPolishMode)
+            radioAudioProcessor.setRpf3EngineActive(false)
+            logRpf3PolishState("service_init")
             TalkShowRepository.ensureLoaded(applicationContext)
             BroadcastAtmosphereClock.ensureEraRegionsLoaded(applicationContext)
             val currentUri = sharedPref.getString(getString(R.string.radio_folders_uri_key), "") ?: ""
@@ -1020,6 +1055,12 @@ open class GTRadioMusicService : MediaLibraryService() {
     private fun handlePlay() {
         if (playbackMode == PlaybackMode.TRACKLIST) {
             if (exoPlayer.playbackState == Player.STATE_READY || exoPlayer.playbackState == Player.STATE_BUFFERING) {
+                val activeSt: Any? = if (isTalkPlayback) {
+                    if (isPodcastPlayback) null else activeTalkStation
+                } else {
+                    activeTracklistStation
+                }
+                updateRpf3PolishEngineScope(activeSt is Rpf3RadioStation, "tracklist_resume")
                 radioPlayer.playInternal()
                 mediaLibrarySession.setSessionExtras(buildSessionExtras())
             } else if (exoPlayer.playbackState == Player.STATE_IDLE || exoPlayer.playbackState == Player.STATE_ENDED) {
@@ -1390,6 +1431,7 @@ open class GTRadioMusicService : MediaLibraryService() {
         try {
             cancelPendingSeamlessSwitch(restoreFadeGain = true)
             cancelNeighborPrewarm(discardSnapshots = true)
+            updateRpf3PolishEngineScope(false, "stop")
             RadioTelemetryBridge.setTuningOrPreparing(false)
             RadioTelemetryBridge.setPlaybackActive(false)
             Gen3StreamBlockCache.clear()
@@ -1655,6 +1697,7 @@ open class GTRadioMusicService : MediaLibraryService() {
 
             radioPlayer.resetForStationSwitch(keepFadeMuted = false)
             radioPlayer.setStreamMuted(true)
+            updateRpf3PolishEngineScope(station is Rpf3RadioStation, "radio_tune_noise:${station.stationName}")
             station.play()
 
             DynamicThemeManager.playTuningNoiseUntilReady(
@@ -1733,6 +1776,7 @@ open class GTRadioMusicService : MediaLibraryService() {
                         radioPlayer.hasActiveQueueOrStation = true
                         radioPlayer.updateNavigationCommands(canCycle, canCycle)
 
+                        updateRpf3PolishEngineScope(station is Rpf3RadioStation, "radio_seamless_commit:${station.stationName}")
                         commit()
                         prewarmedNeighbors.remove(station)
                         radioPlayer.updateSessionMetadata(station.metadata)
@@ -1769,6 +1813,7 @@ open class GTRadioMusicService : MediaLibraryService() {
                         radioPlayer.hasActiveQueueOrStation = true
                         radioPlayer.updateNavigationCommands(canCycle, canCycle)
 
+                        updateRpf3PolishEngineScope(station is Rpf3RadioStation, "radio_seamless_fallback:${station.stationName}")
                         station.play()
                         radioPlayer.updateSessionMetadata(station.metadata)
                         radioPlayer.playInternal()
@@ -1806,6 +1851,7 @@ open class GTRadioMusicService : MediaLibraryService() {
         radioPlayer.resetForStationSwitch(keepFadeMuted = false)
         DynamicThemeManager.stopTuningNoise("no_noise_pack")
         radioPlayer.setStreamMuted(false)
+        updateRpf3PolishEngineScope(station is Rpf3RadioStation, "radio_tune_direct:${station.stationName}")
         station.play()
         val elapsedMs = SystemClock.uptimeMillis() - switchStartTime
         GTRadioLogger.log("[TUNE] Play ($trigger) for '${station.stationName}' in ${elapsedMs}ms (no noise pack)")
@@ -1938,6 +1984,7 @@ open class GTRadioMusicService : MediaLibraryService() {
 
         if (tracklistRequestGen.get() != reqGen) return
 
+        updateRpf3PolishEngineScope(station is Rpf3RadioStation, "tracklist_song:${station.stationName}")
         station.playCleanTrack(
             track.id,
             radioPlayer,
@@ -2015,6 +2062,7 @@ open class GTRadioMusicService : MediaLibraryService() {
                 if (nextIdx != null) {
                     playTracklistTrack(nextIdx)
                 } else {
+                    updateRpf3PolishEngineScope(false, "tracklist_song_queue_ended")
                     radioPlayer.stopCleanQueue()
                 }
             }
@@ -2023,6 +2071,7 @@ open class GTRadioMusicService : MediaLibraryService() {
                 if (nextIdx != null) {
                     playTracklistTrack(nextIdx)
                 } else {
+                    updateRpf3PolishEngineScope(false, "tracklist_song_queue_ended")
                     radioPlayer.stopCleanQueue()
                 }
             }
@@ -2136,6 +2185,7 @@ open class GTRadioMusicService : MediaLibraryService() {
             radioPlayer.resetStationTrimGain()
             radioPlayer.setSwitchFadeGainImmediate(1.0f)
             RadioTelemetryBridge.updateAudioFormat(clip.channels, clip.sampleRate)
+            updateRpf3PolishEngineScope(false, "tracklist_podcast:${show.displayName}")
             radioPlayer.playCleanQueue(
                 uris = listOf(uri),
                 segmentDurationsMs = listOf(clip.durationMs),
@@ -2198,6 +2248,7 @@ open class GTRadioMusicService : MediaLibraryService() {
 
         if (tracklistRequestGen.get() != reqGen) return
 
+        updateRpf3PolishEngineScope(station is Rpf3RadioStation, "tracklist_talk:${station.stationName}")
         station.playTalkEpisode(
             ep.episodeKey,
             radioPlayer,
@@ -2287,6 +2338,7 @@ open class GTRadioMusicService : MediaLibraryService() {
         if (nextIdx < activeTalkEpisodes.size) {
             playTalkEpisodeAtIndex(nextIdx)
         } else {
+            updateRpf3PolishEngineScope(false, "tracklist_talk_queue_ended")
             radioPlayer.stopCleanQueue()
             mediaLibrarySession.setSessionExtras(buildSessionExtras())
         }
@@ -3706,6 +3758,7 @@ open class GTRadioMusicService : MediaLibraryService() {
         mediaLibrarySession.run {
             release()
         }
+        radioAudioProcessor.setRpf3EngineActive(false)
         radioPlayer.removeListener(playerListener)
         radioPlayer.release()
         djVoiceOverlayPlayer.release()
