@@ -1,0 +1,266 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/showDetailRoot"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#FFFFFF"
+    android:clickable="true"
+    android:focusable="true">
+
+    <com.sc.gtradio.ui.RevampedAuroraBackgroundView
+        android:id="@+id/showDetailAurora"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <androidx.core.widget.NestedScrollView
+        android:id="@+id/showDetailScroll"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:clipToPadding="false"
+        android:overScrollMode="never"
+        android:paddingBottom="28dp">
+
+        <LinearLayout
+            android:id="@+id/showDetailColumn"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingHorizontal="20dp"
+            android:paddingTop="14dp">
+
+            <!-- Top Back button -->
+            <FrameLayout
+                android:id="@+id/showDetailBackBtn"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:background="@drawable/bg_revamped_circle_btn"
+                android:clickable="true"
+                android:contentDescription="@string/hub_content_desc_back"
+                android:elevation="3dp"
+                android:focusable="true">
+
+                <ImageView
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:layout_gravity="center"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_revamped_back_24" />
+            </FrameLayout>
+
+            <!-- Luminary-Inspired Floating Gradient Hero Card -->
+            <FrameLayout
+                android:id="@+id/showHeroCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:background="@drawable/bg_luminary_hero_card"
+                android:elevation="8dp">
+
+                <ImageView
+                    android:id="@+id/showHeroDecor"
+                    android:layout_width="136dp"
+                    android:layout_height="96dp"
+                    android:layout_gravity="top|end"
+                    android:layout_marginTop="8dp"
+                    android:layout_marginEnd="6dp"
+                    android:alpha="0.45"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_revamped_decor_broadcast" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="20dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <ImageView
+                            android:id="@+id/showHeroArt"
+                            android:layout_width="96dp"
+                            android:layout_height="96dp"
+                            android:background="@drawable/bg_revamped_icon_tile"
+                            android:contentDescription="@null"
+                            android:elevation="6dp" />
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="16dp"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:id="@+id/showHeroTitle"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:ellipsize="end"
+                                android:maxLines="2"
+                                android:textColor="#FFFFFF"
+                                android:textSize="21sp"
+                                android:textStyle="bold"
+                                tools:text="Featured Show Title" />
+
+                            <TextView
+                                android:id="@+id/showHeroBadgePill"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="7dp"
+                                android:background="@drawable/bg_luminary_badge_pill"
+                                android:ellipsize="end"
+                                android:maxLines="1"
+                                android:paddingHorizontal="10dp"
+                                android:paddingVertical="4dp"
+                                android:textColor="#FFFFFF"
+                                android:textSize="12sp"
+                                android:textStyle="bold"
+                                tools:text="Host • Network" />
+
+                            <TextView
+                                android:id="@+id/showHeroStats"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="7dp"
+                                android:textColor="#E9D5FF"
+                                android:textSize="12.5sp"
+                                tools:text="5 Episodes • 40m" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <!-- Luminous Play Episode 1 / Resume CTA -->
+                    <LinearLayout
+                        android:id="@+id/showHeroPlayCta"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:layout_marginTop="18dp"
+                        android:background="@drawable/bg_luminary_white_cta"
+                        android:clickable="true"
+                        android:elevation="4dp"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:orientation="horizontal">
+
+                        <ImageView
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:layout_marginEnd="6dp"
+                            android:contentDescription="@null"
+                            android:src="@drawable/play_arrow_24px"
+                            app:tint="#7C3AED" />
+
+                        <TextView
+                            android:id="@+id/showHeroPlayCtaText"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Play Episode 1"
+                            android:textColor="#7C3AED"
+                            android:textSize="15sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+            </FrameLayout>
+
+            <!-- Spring-Sliding 2-Pill Switcher (Episodes | About the Show) -->
+            <com.sc.gtradio.ui.RevampedSegmentedTabBar
+                android:id="@+id/showDetailTabs"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="18dp"
+                android:layout_marginBottom="14dp" />
+
+            <ProgressBar
+                android:id="@+id/showDetailLoading"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:layout_gravity="center_horizontal"
+                android:layout_marginTop="20dp"
+                android:indeterminateTint="#7C3AED"
+                android:visibility="gone" />
+
+            <!-- Episodes List -->
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/showEpisodesRecycler"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:nestedScrollingEnabled="false"
+                android:overScrollMode="never" />
+
+            <!-- About the Show Frosted Editorial Card -->
+            <LinearLayout
+                android:id="@+id/showAboutCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_revamped_card_idle"
+                android:elevation="2dp"
+                android:orientation="vertical"
+                android:padding="20dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Synopsis"
+                    android:textColor="#7C3AED"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/showAboutSynopsis"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:lineSpacingExtra="4dp"
+                    android:textColor="#1F2937"
+                    android:textSize="14.5sp"
+                    tools:text="Show synopsis details appear here." />
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginVertical="14dp"
+                    android:background="#EFE9FF" />
+
+                <TextView
+                    android:id="@+id/showAboutHost"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textColor="#374151"
+                    android:textSize="13.5sp"
+                    tools:text="Host: Host Name" />
+
+                <TextView
+                    android:id="@+id/showAboutNetwork"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:textColor="#374151"
+                    android:textSize="13.5sp"
+                    tools:text="Network: Talk Network" />
+
+                <TextView
+                    android:id="@+id/showAboutSeries"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:textColor="#374151"
+                    android:textSize="13.5sp"
+                    tools:text="Library: Series Library" />
+
+                <TextView
+                    android:id="@+id/showAboutRuntime"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:textColor="#6B7280"
+                    android:textSize="13.5sp"
+                    tools:text="Catalog: 5 Episodes • 40m" />
+            </LinearLayout>
+        </LinearLayout>
+    </androidx.core.widget.NestedScrollView>
+</FrameLayout>

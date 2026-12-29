@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/songRowRoot"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginBottom="9dp"
+    android:background="@drawable/bg_revamped_card_idle"
+    android:clickable="true"
+    android:elevation="1dp"
+    android:focusable="true"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingHorizontal="11dp"
+    android:paddingVertical="10dp">
+
+    <ImageView
+        android:id="@+id/songRowArt"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:background="@drawable/bg_revamped_icon_tile"
+        android:contentDescription="@null" />
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="12dp"
+        android:layout_marginEnd="8dp"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/songRowTitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="#0F0D1A"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            tools:text="Song Title" />
+
+        <TextView
+            android:id="@+id/songRowSubtitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="#6B7280"
+            android:textSize="12.5sp"
+            tools:text="Artist • Album" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/songRowIndexOrDuration"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:fontFeatureSettings="tnum"
+        android:textColor="#6B7280"
+        android:textSize="12.5sp"
+        tools:text="01" />
+
+    <com.sc.gtradio.ui.RevampedMiniEqView
+        android:id="@+id/songRowMiniEq"
+        android:layout_width="16dp"
+        android:layout_height="15dp"
+        android:visibility="gone" />
+</LinearLayout>

@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="#FFFFFF"
+    android:orientation="vertical"
+    android:paddingHorizontal="20dp"
+    android:paddingTop="14dp"
+    android:paddingBottom="24dp">
+
+    <View
+        android:layout_width="36dp"
+        android:layout_height="4dp"
+        android:layout_gravity="center_horizontal"
+        android:layout_marginBottom="14dp"
+        android:background="@drawable/bg_revamped_more_pill" />
+
+    <TextView
+        android:id="@+id/queueSheetTitle"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:textColor="#0F0D1A"
+        android:textSize="19sp"
+        android:textStyle="bold"
+        tools:text="Up Next" />
+
+    <TextView
+        android:id="@+id/queueSheetSubtitle"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:layout_marginBottom="12dp"
+        android:textColor="#6B7280"
+        android:textSize="13sp"
+        tools:text="17 Tracks" />
+
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/queueSheetRecycler"
+        android:layout_width="match_parent"
+        android:layout_height="360dp"
+        android:overScrollMode="never" />
+</LinearLayout>

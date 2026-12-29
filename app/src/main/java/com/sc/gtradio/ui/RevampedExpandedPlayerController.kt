@@ -1,0 +1,908 @@
+package com.sc.gtradio.ui
+
+import android.animation.ValueAnimator
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.LayoutInflater
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.SeekBar
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.updatePadding
+import androidx.core.widget.ImageViewCompat
+import androidx.dynamicanimation.animation.DynamicAnimation
+import androidx.dynamicanimation.animation.SpringAnimation
+import androidx.interpolator.view.animation.FastOutSlowInInterpolator
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.preference.PreferenceManager
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.ListAdapter
+import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.sc.gtradio.R
+import com.sc.gtradio.databinding.ItemRevampedSongRowBinding
+import com.sc.gtradio.databinding.SheetRevampedDspOptionsBinding
+import com.sc.gtradio.databinding.SheetRevampedQueueBinding
+import com.sc.gtradio.databinding.ViewRevampedExpandedPlayerBinding
+import com.sc.gtradio.media.EMPTY_PLAYBACK_STATE
+import com.sc.gtradio.media.GTRadioPlaybackState
+import com.sc.gtradio.media.MusicServiceConnection
+import com.sc.gtradio.media.NOTHING_PLAYING
+import com.sc.gtradio.media.PlaybackMode
+import com.sc.gtradio.media.Rpf3HeadsetPolishMode
+import com.sc.gtradio.media.SeriesEra
+import com.sc.gtradio.media.artwork.AlbumArtDownloader
+import com.sc.gtradio.media.core.ExpandedPlayerMode
+import com.sc.gtradio.media.core.RadioTelemetryBridge
+import com.sc.gtradio.media.core.RevampedHubLogic
+import com.sc.gtradio.media.core.RevampedPlayerLogic
+import com.sc.gtradio.media.core.StationInfoRepository
+import com.sc.gtradio.media.core.TracklistContract
+import com.sc.gtradio.media.groupName
+import com.sc.gtradio.media.iconBitmap
+import com.sc.gtradio.media.mediaId
+import com.sc.gtradio.media.stationName
+import com.sc.gtradio.skins.AudioOutputRouteMonitor
+import com.sc.gtradio.skins.AudioRouteState
+import com.sc.gtradio.skins.AudioRouteType
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
+
+/**
+ * Phase R3 Expanded Fullscreen Player controller.
+ *
+ * Features:
+ * - Pearl-White + static top Aurora canvas with Mesh-style bottom Silk-Wave visualizer
+ * - Material 3 Expressive 68dp Play/Pause button morphing between 20dp squircle & 34dp circle
+ * - Strict mode distinction: Live Radio hides SeekBar, timestamps, Shuffle/Repeat, and Queue
+ * - Zero Heart button; every visible button performs a real working action
+ * - Interactive rubber-band swipe-down dismissal + Android 16 Predictive Back support
+ */
+class RevampedExpandedPlayerController(
+    private val context: Context,
+    private val hostContainer: FrameLayout,
+    private val scope: CoroutineScope,
+    private val musicServiceConnection: MusicServiceConnection,
+    private val onVisibilityChanged: (Boolean) -> Unit
+) {
+    private val density = context.resources.displayMetrics.density
+    private val binding: ViewRevampedExpandedPlayerBinding = ViewRevampedExpandedPlayerBinding.inflate(
+        LayoutInflater.from(context),
+        hostContainer,
+        true
+    )
+
+    private val playPauseBgDrawable = GradientDrawable(
+        GradientDrawable.Orientation.TL_BR,
+        intArrayOf(
+            RevampedBrandPalette.VIOLET,
+            RevampedBrandPalette.MAGENTA,
+            RevampedBrandPalette.PINK
+        )
+    ).apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = 34f * density
+    }
+    private var playPauseCornerAnim: ValueAnimator? = null
+    private var lastMorphIsPlaying: Boolean? = null
+
+    private var isOpen = false
+    private var isUserSeeking = false
+    private var lastSeekRequestMs = 0L
+    private var currentPlaybackState: GTRadioPlaybackState = EMPTY_PLAYBACK_STATE
+    private var currentNowPlaying: MediaMetadata = NOTHING_PLAYING
+    private var currentSessionExtras: Bundle? = null
+    private var lastArtPopKey: String? = null
+    private var seekTickerJob: Job? = null
+
+    private var audioRouteMonitor: AudioOutputRouteMonitor? = null
+    private var latestRoute = AudioRouteState(AudioRouteType.SPEAKER, "Phone Speaker")
+
+    init {
+        hostContainer.visibility = View.GONE
+        binding.expandedAuroraBackground.setAuroraMode(AuroraMode.TOP_ONLY)
+        binding.expandedAuroraBackground.setStaticMode(true)
+        binding.expandedPlayPauseBtn.background = playPauseBgDrawable
+        binding.expandedTrackTitle.isSelected = true
+        binding.expandedTrackSubtitle.isSelected = true
+
+        setupInsets()
+        setupControls()
+        setupSwipeDownGesture()
+    }
+
+    private fun setupInsets() {
+        val basePadH = (24f * density).roundToInt()
+        val basePadTop = (12f * density).roundToInt()
+        val basePadBottom = (92f * density).roundToInt()
+        ViewCompat.setOnApplyWindowInsetsListener(binding.expandedPlayerRoot) { _, insets ->
+            val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            binding.expandedContentColumn.updatePadding(
+                left = basePadH + sys.left,
+                top = basePadTop + sys.top,
+                right = basePadH + sys.right,
+                bottom = basePadBottom + sys.bottom
+            )
+            val waveLp = binding.expandedSilkWave.layoutParams
+            val targetWaveH = (92f * density).roundToInt() + sys.bottom
+            if (waveLp.height != targetWaveH) {
+                waveLp.height = targetWaveH
+                binding.expandedSilkWave.layoutParams = waveLp
+            }
+            insets
+        }
+    }
+
+    private fun setupControls() {
+        RevampedArtworkLoader.attachSpringPress(binding.expandedCollapseBtn, 0.90f)
+        RevampedArtworkLoader.attachSpringPress(binding.expandedMoreBtn, 0.90f)
+        RevampedArtworkLoader.attachSpringPress(binding.expandedPlayPauseBtn, 0.91f)
+        RevampedArtworkLoader.attachSpringPress(binding.expandedInnerLeftBtn, 0.88f)
+        RevampedArtworkLoader.attachSpringPress(binding.expandedInnerRightBtn, 0.88f)
+        RevampedArtworkLoader.attachSpringPress(binding.expandedOuterLeftBtn, 0.88f)
+        RevampedArtworkLoader.attachSpringPress(binding.expandedOuterRightBtn, 0.88f)
+        RevampedArtworkLoader.attachSpringPress(binding.expandedDspQuickBtn, 0.90f)
+        RevampedArtworkLoader.attachSpringPress(binding.expandedQueueBtn, 0.90f)
+
+        binding.expandedCollapseBtn.setOnClickListener { collapse() }
+        binding.expandedMoreBtn.setOnClickListener { showDspOptionsSheet() }
+        binding.expandedDspQuickBtn.setOnClickListener { showDspOptionsSheet() }
+        binding.expandedQueueBtn.setOnClickListener { showQueueBottomSheet() }
+
+        binding.expandedPlayPauseBtn.setOnClickListener {
+            if (currentPlaybackState.isPlaying) {
+                musicServiceConnection.transportControls.pause()
+            } else {
+                musicServiceConnection.transportControls.play()
+            }
+        }
+
+        binding.expandedInnerLeftBtn.setOnClickListener {
+            when (resolveCurrentMode()) {
+                ExpandedPlayerMode.PODCAST_TALK ->
+                    musicServiceConnection.transportControls.sendCustomAction(TracklistContract.ACTION_SEEK_BACK_15, null)
+                else -> musicServiceConnection.transportControls.skipToPrevious()
+            }
+        }
+
+        binding.expandedInnerRightBtn.setOnClickListener {
+            when (resolveCurrentMode()) {
+                ExpandedPlayerMode.PODCAST_TALK ->
+                    musicServiceConnection.transportControls.sendCustomAction(TracklistContract.ACTION_SEEK_FORWARD_15, null)
+                else -> musicServiceConnection.transportControls.skipToNext()
+            }
+        }
+
+        binding.expandedOuterLeftBtn.setOnClickListener {
+            when (resolveCurrentMode()) {
+                ExpandedPlayerMode.PODCAST_TALK -> musicServiceConnection.transportControls.skipToPrevious()
+                ExpandedPlayerMode.TRACKLIST_MUSIC ->
+                    musicServiceConnection.transportControls.sendCustomAction(TracklistContract.ACTION_TOGGLE_SHUFFLE, null)
+                ExpandedPlayerMode.LIVE_RADIO -> Unit
+            }
+        }
+
+        binding.expandedOuterRightBtn.setOnClickListener {
+            when (resolveCurrentMode()) {
+                ExpandedPlayerMode.PODCAST_TALK -> musicServiceConnection.transportControls.skipToNext()
+                ExpandedPlayerMode.TRACKLIST_MUSIC ->
+                    musicServiceConnection.transportControls.sendCustomAction(TracklistContract.ACTION_CYCLE_REPEAT, null)
+                ExpandedPlayerMode.LIVE_RADIO -> Unit
+            }
+        }
+
+        binding.expandedSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) {
+                    binding.expandedElapsedTime.text = RevampedHubLogic.formatDurationMmSs(progress.toLong())
+                }
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {
+                isUserSeeking = true
+            }
+
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                isUserSeeking = false
+                lastSeekRequestMs = SystemClock.elapsedRealtime()
+                musicServiceConnection.transportControls.seekTo((seekBar?.progress ?: 0).toLong())
+            }
+        })
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupSwipeDownGesture() {
+        var downRawY = 0f
+        var dragging = false
+        val dismissThresholdPx = 110f * density
+        val dragListener = View.OnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawY = event.rawY
+                    dragging = false
+                    false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dy = event.rawY - downRawY
+                    if (dy > 14f * density) {
+                        dragging = true
+                        binding.expandedPlayerRoot.translationY = dy * 0.85f
+                        val fade = (1f - (dy / (hostContainer.height.coerceAtLeast(1) * 1.4f))).coerceIn(0.6f, 1f)
+                        binding.expandedPlayerRoot.alpha = fade
+                        true
+                    } else {
+                        false
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (dragging) {
+                        val dy = event.rawY - downRawY
+                        dragging = false
+                        if (dy >= dismissThresholdPx) {
+                            collapse()
+                        } else {
+                            binding.expandedPlayerRoot.animate().alpha(1f).setDuration(180L).start()
+                            SpringAnimation(binding.expandedPlayerRoot, DynamicAnimation.TRANSLATION_Y, 0f).apply {
+                                spring.dampingRatio = 0.72f
+                                spring.stiffness = 380f
+                                start()
+                            }
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
+                else -> false
+            }
+        }
+        binding.expandedDragHeader.setOnTouchListener(dragListener)
+        binding.expandedArtCard.setOnTouchListener(dragListener)
+    }
+
+    fun expand() {
+        if (isOpen) return
+        isOpen = true
+        hostContainer.visibility = View.VISIBLE
+        binding.expandedPlayerRoot.alpha = 0f
+        val startOffset = (hostContainer.height.takeIf { it > 0 }?.toFloat() ?: (480f * density)) * 0.25f
+        binding.expandedPlayerRoot.translationY = startOffset
+        binding.expandedPlayerRoot.animate().alpha(1f).setDuration(220L).start()
+        SpringAnimation(binding.expandedPlayerRoot, DynamicAnimation.TRANSLATION_Y, 0f).apply {
+            spring.dampingRatio = 0.78f
+            spring.stiffness = 320f
+            start()
+        }
+        animateArtworkPop()
+        renderFullState()
+        syncSilkWaveAndTicker()
+        onVisibilityChanged(true)
+    }
+
+    fun collapse() {
+        if (!isOpen) return
+        isOpen = false
+        binding.expandedSilkWave.setPlaybackActive(false)
+        seekTickerJob?.cancel()
+        seekTickerJob = null
+        val endOffset = (hostContainer.height.takeIf { it > 0 }?.toFloat() ?: (520f * density)) * 0.35f
+        binding.expandedPlayerRoot.animate()
+            .translationY(endOffset)
+            .alpha(0f)
+            .setDuration(200L)
+            .setInterpolator(FastOutSlowInInterpolator())
+            .withEndAction {
+                hostContainer.visibility = View.GONE
+                binding.expandedPlayerRoot.translationY = 0f
+                binding.expandedPlayerRoot.alpha = 1f
+                onVisibilityChanged(false)
+            }
+            .start()
+    }
+
+    fun isExpanded(): Boolean = isOpen
+
+    fun handleBackPress(): Boolean {
+        if (isOpen) {
+            collapse()
+            return true
+        }
+        return false
+    }
+
+    fun onStart() {
+        audioRouteMonitor = AudioOutputRouteMonitor(context) { route ->
+            latestRoute = route
+            renderAudioRoute(route)
+        }.also { it.start() }
+    }
+
+    fun onStop() {
+        audioRouteMonitor?.stop()
+        audioRouteMonitor = null
+        binding.expandedSilkWave.setPlaybackActive(false)
+        seekTickerJob?.cancel()
+        seekTickerJob = null
+    }
+
+    fun onResume() {
+        syncSilkWaveAndTicker()
+    }
+
+    fun onPause() {
+        binding.expandedSilkWave.setPlaybackActive(false)
+        seekTickerJob?.cancel()
+        seekTickerJob = null
+    }
+
+    fun onPlaybackStateUpdated(state: GTRadioPlaybackState) {
+        currentPlaybackState = state
+        if (isOpen) {
+            renderTransportState()
+            syncSilkWaveAndTicker()
+        }
+    }
+
+    fun onNowPlayingUpdated(metadata: MediaMetadata) {
+        currentNowPlaying = metadata
+        if (isOpen) {
+            renderFullState()
+            syncSilkWaveAndTicker()
+        }
+    }
+
+    fun onSessionExtrasUpdated(extras: Bundle?) {
+        currentSessionExtras = extras
+        if (isOpen) {
+            renderFullState()
+            syncSilkWaveAndTicker()
+        }
+    }
+
+    private fun isCurrentModeTracklist(): Boolean {
+        val mode = currentSessionExtras?.getString(TracklistContract.EXTRA_PLAYBACK_MODE)
+            ?: currentPlaybackState.extras?.getString(TracklistContract.EXTRA_PLAYBACK_MODE)
+        if (mode == PlaybackMode.TRACKLIST.name) return true
+        val mId = currentNowPlaying.mediaId.orEmpty()
+        return mId.startsWith(TracklistContract.SONG_PREFIX) ||
+            mId.startsWith(TracklistContract.TALK_EPISODE_PREFIX) ||
+            mId.startsWith(TracklistContract.PODCAST_EPISODE_PREFIX)
+    }
+
+    private fun resolveSpokenWordFlags(): Pair<Boolean, Boolean> {
+        val nowExtras = currentNowPlaying.extras
+        val nowIsTalk = if (nowExtras?.containsKey(TracklistContract.EXTRA_IS_TALK_EPISODE) == true) {
+            nowExtras.getBoolean(TracklistContract.EXTRA_IS_TALK_EPISODE, false)
+        } else null
+        val nowIsPod = if (nowExtras?.containsKey(TracklistContract.EXTRA_IS_PODCAST_EPISODE) == true) {
+            nowExtras.getBoolean(TracklistContract.EXTRA_IS_PODCAST_EPISODE, false)
+        } else null
+        return TracklistContract.resolveSpokenWordFlags(
+            nowPlayingMediaId = currentNowPlaying.mediaId,
+            nowPlayingIsTalk = nowIsTalk,
+            nowPlayingIsPodcast = nowIsPod,
+            sessionIsTalk = currentSessionExtras?.getBoolean(TracklistContract.EXTRA_IS_TALK_EPISODE, false) == true,
+            sessionIsPodcast = currentSessionExtras?.getBoolean(TracklistContract.EXTRA_IS_PODCAST_EPISODE, false) == true,
+            stateIsTalk = currentPlaybackState.extras?.getBoolean(TracklistContract.EXTRA_IS_TALK_EPISODE, false) == true,
+            stateIsPodcast = currentPlaybackState.extras?.getBoolean(TracklistContract.EXTRA_IS_PODCAST_EPISODE, false) == true
+        )
+    }
+
+    private fun resolveCurrentMode(): ExpandedPlayerMode {
+        val (isTalk, isPod) = resolveSpokenWordFlags()
+        return RevampedPlayerLogic.resolveExpandedPlayerVisibility(
+            isTracklistMode = isCurrentModeTracklist(),
+            isTalkEpisode = isTalk,
+            isPodcastEpisode = isPod
+        ).mode
+    }
+
+    private fun renderFullState() {
+        val (isTalk, isPod) = resolveSpokenWordFlags()
+        val vis = RevampedPlayerLogic.resolveExpandedPlayerVisibility(
+            isTracklistMode = isCurrentModeTracklist(),
+            isTalkEpisode = isTalk,
+            isPodcastEpisode = isPod
+        )
+
+        val stationLabel = currentNowPlaying.stationName?.takeIf { it.isNotBlank() }
+            ?: currentNowPlaying.albumTitle?.toString()?.takeIf { it.isNotBlank() }
+            ?: currentNowPlaying.groupName?.takeIf { it.isNotBlank() }
+            ?: context.getString(R.string.app_name)
+        val title = currentNowPlaying.title?.toString()?.takeIf { it.isNotBlank() }
+            ?: context.getString(R.string.nothing_playing)
+
+        binding.expandedStationName.text = stationLabel
+        binding.expandedModeBadge.text = vis.modeBadgeText
+        binding.expandedTrackTitle.text = title
+
+        val artist = currentNowPlaying.artist?.toString()?.trim().orEmpty()
+        val album = currentNowPlaying.albumTitle?.toString()?.trim()?.takeIf {
+            it.isNotEmpty() && !it.equals(artist, ignoreCase = true) && !it.equals(stationLabel, ignoreCase = true)
+        }.orEmpty()
+        val rawSub = currentNowPlaying.subtitle?.toString()?.trim().orEmpty()
+
+        val displaySubtitle = when (vis.mode) {
+            ExpandedPlayerMode.PODCAST_TALK -> {
+                listOf(artist, stationLabel).filter { it.isNotBlank() }.distinct().joinToString(" • ")
+            }
+            ExpandedPlayerMode.TRACKLIST_MUSIC -> {
+                listOf(artist.ifBlank { rawSub }, album).filter { it.isNotBlank() }.joinToString(" • ")
+            }
+            ExpandedPlayerMode.LIVE_RADIO -> {
+                val isSong = currentNowPlaying.extras?.getBoolean("is_song", false) == true || currentNowPlaying.trackNumber == 1
+                if (isSong && artist.isNotBlank()) {
+                    listOf(artist, album).filter { it.isNotBlank() }.joinToString(" • ")
+                } else {
+                    val info = StationInfoRepository.lookup(
+                        context = context.applicationContext,
+                        stationName = stationLabel,
+                        seriesHint = currentNowPlaying.groupName
+                    )
+                    if (info != null) {
+                        RevampedHubLogic.formatStationSubtitle(info.genre, info.djHost)
+                    } else {
+                        rawSub.ifBlank { artist }
+                    }
+                }
+            }
+        }
+        binding.expandedTrackSubtitle.text = displaySubtitle
+        binding.expandedTrackSubtitle.visibility = if (displaySubtitle.isBlank()) View.GONE else View.VISIBLE
+
+        // Strict Mode Visibility
+        binding.expandedSeekContainer.visibility = if (vis.showSeekBarAndTimestamps) View.VISIBLE else View.GONE
+        binding.expandedQueueBtn.visibility = if (vis.showQueueButton) View.VISIBLE else View.INVISIBLE
+        binding.expandedDspQuickBtn.visibility = if (vis.showQueueButton) View.VISIBLE else View.INVISIBLE
+
+        when (vis.mode) {
+            ExpandedPlayerMode.LIVE_RADIO -> {
+                binding.expandedOuterLeftBtn.visibility = View.GONE
+                binding.expandedOuterRightBtn.visibility = View.GONE
+                binding.expandedInnerLeftBtn.setImageResource(R.drawable.skip_previous_24px)
+                binding.expandedInnerRightBtn.setImageResource(R.drawable.skip_next_24px)
+            }
+            ExpandedPlayerMode.TRACKLIST_MUSIC -> {
+                binding.expandedOuterLeftBtn.visibility = View.VISIBLE
+                binding.expandedOuterRightBtn.visibility = View.VISIBLE
+                binding.expandedOuterLeftBtn.setImageResource(R.drawable.shuffle_24px)
+                binding.expandedInnerLeftBtn.setImageResource(R.drawable.skip_previous_24px)
+                binding.expandedInnerRightBtn.setImageResource(R.drawable.skip_next_24px)
+                val repeatMode = currentSessionExtras?.getInt(TracklistContract.EXTRA_REPEAT_MODE, TracklistContract.REPEAT_MODE_NONE)
+                    ?: TracklistContract.REPEAT_MODE_NONE
+                binding.expandedOuterRightBtn.setImageResource(
+                    if (repeatMode == TracklistContract.REPEAT_MODE_ONE) R.drawable.repeat_one_24px else R.drawable.repeat_24px
+                )
+            }
+            ExpandedPlayerMode.PODCAST_TALK -> {
+                binding.expandedOuterLeftBtn.visibility = View.VISIBLE
+                binding.expandedOuterRightBtn.visibility = View.VISIBLE
+                binding.expandedOuterLeftBtn.setImageResource(R.drawable.skip_previous_24px)
+                binding.expandedInnerLeftBtn.setImageResource(R.drawable.replay_15_24px)
+                binding.expandedInnerRightBtn.setImageResource(R.drawable.forward_15_24px)
+                binding.expandedOuterRightBtn.setImageResource(R.drawable.skip_next_24px)
+            }
+        }
+
+        renderHeroArtwork(title = title, artist = artist, isTalk = isTalk, isPod = isPod)
+        renderTransportState()
+        renderAudioRoute(latestRoute)
+        if (vis.showSeekBarAndTimestamps) {
+            updateSeekBarAndTimestamps()
+        }
+    }
+
+    private fun renderHeroArtwork(title: String, artist: String, isTalk: Boolean, isPod: Boolean) {
+        val popKey = "${currentNowPlaying.mediaId}|$title|$artist"
+        if (popKey != lastArtPopKey) {
+            lastArtPopKey = popKey
+            animateArtworkPop()
+        }
+
+        val isSong = currentNowPlaying.extras?.getBoolean("is_song", false) == true || currentNowPlaying.trackNumber == 1
+        val albumArtEnabled = PreferenceManager.getDefaultSharedPreferences(context)
+            .getBoolean("download_album_art_enabled", true)
+        val isPlaceholder = currentNowPlaying.extras?.getBoolean("is_placeholder_art", false) == true
+
+        fun applySquareCover(bmp: Bitmap) {
+            binding.expandedArtCard.setCardBackgroundColor(Color.parseColor("#180A33"))
+            ImageViewCompat.setImageTintList(binding.expandedHeroArt, null)
+            binding.expandedHeroArt.setPadding(0, 0, 0, 0)
+            binding.expandedHeroArt.scaleType = ImageView.ScaleType.CENTER_CROP
+            binding.expandedHeroArt.setImageBitmap(bmp)
+        }
+
+        fun applyLogoBitmap(bmp: Bitmap) {
+            val pad = (22f * density).roundToInt()
+            binding.expandedArtCard.setCardBackgroundColor(Color.parseColor("#240A4E"))
+            ImageViewCompat.setImageTintList(binding.expandedHeroArt, null)
+            binding.expandedHeroArt.setPadding(pad, pad, pad, pad)
+            binding.expandedHeroArt.scaleType = ImageView.ScaleType.FIT_CENTER
+            binding.expandedHeroArt.setImageBitmap(bmp)
+        }
+
+        fun applyFallbackGlyph() {
+            val pad = (52f * density).roundToInt()
+            binding.expandedArtCard.setCardBackgroundColor(Color.parseColor("#240A4E"))
+            binding.expandedHeroArt.setPadding(pad, pad, pad, pad)
+            binding.expandedHeroArt.scaleType = ImageView.ScaleType.FIT_CENTER
+            binding.expandedHeroArt.setImageResource(
+                if (isPod || isTalk) R.drawable.ic_revamped_mic_20 else R.drawable.ic_revamped_radio_20
+            )
+            ImageViewCompat.setImageTintList(
+                binding.expandedHeroArt,
+                ColorStateList.valueOf(Color.parseColor("#E9D5FF"))
+            )
+        }
+
+        // Prefer full crisp 600x600 disk/memory cover for songs
+        if (isSong && !isTalk && albumArtEnabled && artist.isNotBlank() && title.isNotBlank()) {
+            val memArt = AlbumArtDownloader.getMemoryCachedAlbumArt(artist, title)
+            if (memArt != null && !memArt.isRecycled) {
+                applySquareCover(memArt)
+                return
+            }
+            val reqTag = "hero|$popKey"
+            binding.expandedHeroArt.tag = reqTag
+            val metaBmp = currentNowPlaying.iconBitmap
+            if (metaBmp != null && !isPlaceholder) {
+                applySquareCover(metaBmp)
+            } else {
+                applyFallbackGlyph()
+            }
+            scope.launch(Dispatchers.IO) {
+                val diskBmp = AlbumArtDownloader.getCachedAlbumArt(context.applicationContext, artist, title)
+                if (diskBmp != null && !diskBmp.isRecycled) {
+                    withContext(Dispatchers.Main.immediate) {
+                        if (binding.expandedHeroArt.tag == reqTag) {
+                            applySquareCover(diskBmp)
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        val metaBmp = currentNowPlaying.iconBitmap
+        if (metaBmp != null && !isPlaceholder) {
+            val isSquarePhoto = !isTalk &&
+                kotlin.math.abs(metaBmp.width - metaBmp.height) <= (minOf(metaBmp.width, metaBmp.height) * 0.12f) &&
+                isSong
+            if (isSquarePhoto) applySquareCover(metaBmp) else applyLogoBitmap(metaBmp)
+        } else {
+            applyFallbackGlyph()
+        }
+    }
+
+    private fun animateArtworkPop() {
+        binding.expandedArtCard.scaleX = 0.94f
+        binding.expandedArtCard.scaleY = 0.94f
+        SpringAnimation(binding.expandedArtCard, DynamicAnimation.SCALE_X, 1.0f).apply {
+            spring.dampingRatio = 0.62f
+            spring.stiffness = 320f
+            start()
+        }
+        SpringAnimation(binding.expandedArtCard, DynamicAnimation.SCALE_Y, 1.0f).apply {
+            spring.dampingRatio = 0.62f
+            spring.stiffness = 320f
+            start()
+        }
+    }
+
+    private fun renderTransportState() {
+        val playing = currentPlaybackState.isPlaying
+        binding.expandedPlayPauseIcon.setImageResource(
+            if (playing) R.drawable.pause_24px else R.drawable.play_arrow_24px
+        )
+        animatePlayPauseMorph(playing)
+
+        val mode = resolveCurrentMode()
+        if (mode == ExpandedPlayerMode.TRACKLIST_MUSIC) {
+            val shuffleOn = currentSessionExtras?.getBoolean(TracklistContract.EXTRA_SHUFFLE_ENABLED, false) == true
+            val repeatMode = currentSessionExtras?.getInt(TracklistContract.EXTRA_REPEAT_MODE, TracklistContract.REPEAT_MODE_NONE)
+                ?: TracklistContract.REPEAT_MODE_NONE
+            ImageViewCompat.setImageTintList(
+                binding.expandedOuterLeftBtn,
+                ColorStateList.valueOf(Color.parseColor(if (shuffleOn) "#7C3AED" else "#6B7280"))
+            )
+            ImageViewCompat.setImageTintList(
+                binding.expandedOuterRightBtn,
+                ColorStateList.valueOf(Color.parseColor(if (repeatMode != TracklistContract.REPEAT_MODE_NONE) "#7C3AED" else "#6B7280"))
+            )
+        } else if (mode == ExpandedPlayerMode.PODCAST_TALK) {
+            ImageViewCompat.setImageTintList(
+                binding.expandedOuterLeftBtn,
+                ColorStateList.valueOf(Color.parseColor("#374151"))
+            )
+            ImageViewCompat.setImageTintList(
+                binding.expandedOuterRightBtn,
+                ColorStateList.valueOf(Color.parseColor("#374151"))
+            )
+        }
+    }
+
+    private fun animatePlayPauseMorph(isPlaying: Boolean) {
+        if (lastMorphIsPlaying == isPlaying) return
+        lastMorphIsPlaying = isPlaying
+        val targetRadius = (if (isPlaying) 20f else 34f) * density
+        val currentRadius = playPauseBgDrawable.cornerRadius
+        playPauseCornerAnim?.cancel()
+        playPauseCornerAnim = ValueAnimator.ofFloat(currentRadius, targetRadius).apply {
+            duration = 220L
+            interpolator = FastOutSlowInInterpolator()
+            addUpdateListener { anim ->
+                playPauseBgDrawable.cornerRadius = anim.animatedValue as Float
+            }
+            start()
+        }
+    }
+
+    private fun renderAudioRoute(route: AudioRouteState) {
+        binding.expandedRouteIcon.setImageResource(route.iconRes())
+        binding.expandedRouteText.text = route.label
+    }
+
+    private fun updateSeekBarAndTimestamps() {
+        val dur = musicServiceConnection.durationMs()
+        if (dur > 0L) {
+            binding.expandedSeekBar.isEnabled = true
+            val maxInt = dur.toInt()
+            if (binding.expandedSeekBar.max != maxInt) {
+                binding.expandedSeekBar.max = maxInt
+            }
+            binding.expandedTotalTime.text = RevampedHubLogic.formatDurationMmSs(dur)
+        } else {
+            binding.expandedSeekBar.isEnabled = false
+            binding.expandedSeekBar.max = 0
+            binding.expandedTotalTime.text = "-:--"
+        }
+
+        val settling = isUserSeeking || (SystemClock.elapsedRealtime() - lastSeekRequestMs < 800L)
+        if (!settling) {
+            val pos = musicServiceConnection.currentPositionMs().coerceAtLeast(0L)
+            val clamped = if (dur > 0L) pos.coerceIn(0L, dur) else pos
+            binding.expandedSeekBar.progress = clamped.toInt()
+            binding.expandedElapsedTime.text = RevampedHubLogic.formatDurationMmSs(clamped)
+        }
+    }
+
+    private fun syncSilkWaveAndTicker() {
+        binding.expandedSilkWave.setPlaybackActive(isOpen && currentPlaybackState.isPlaying)
+        val shouldTick = isOpen && isCurrentModeTracklist()
+        if (shouldTick) {
+            if (seekTickerJob?.isActive != true) {
+                seekTickerJob = scope.launch {
+                    while (isActive) {
+                        updateSeekBarAndTimestamps()
+                        delay(500L)
+                    }
+                }
+            }
+        } else {
+            seekTickerJob?.cancel()
+            seekTickerJob = null
+        }
+    }
+
+    private fun showDspOptionsSheet() {
+        val dialog = BottomSheetDialog(context)
+        val sheetBinding = SheetRevampedDspOptionsBinding.inflate(LayoutInflater.from(context))
+        dialog.setContentView(sheetBinding.root)
+
+        val prefs = PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
+        sheetBinding.dspCarEqSwitch.isChecked = prefs.getBoolean("car_stereo_eq_enabled", false)
+        sheetBinding.dspLoudnessSwitch.isChecked = prefs.getBoolean("loudness_normalization_enabled", true)
+
+        sheetBinding.dspCarEqSwitch.setOnCheckedChangeListener { _, isChecked ->
+            prefs.edit().putBoolean("car_stereo_eq_enabled", isChecked).apply()
+        }
+        sheetBinding.dspLoudnessSwitch.setOnCheckedChangeListener { _, isChecked ->
+            prefs.edit().putBoolean("loudness_normalization_enabled", isChecked).apply()
+        }
+
+        val isRpf3 = RadioTelemetryBridge.telemetry.value.era == SeriesEra.GEN3_RPF3
+        if (isRpf3) {
+            sheetBinding.dspRpf3PolishSection.visibility = View.VISIBLE
+            val curMode = Rpf3HeadsetPolishMode.fromPref(
+                prefs.getString(Rpf3HeadsetPolishMode.PREF_KEY, Rpf3HeadsetPolishMode.OFF.prefValue)
+            )
+            val initIdx = when (curMode) {
+                Rpf3HeadsetPolishMode.OFF -> 0
+                Rpf3HeadsetPolishMode.SUBTLE -> 1
+                Rpf3HeadsetPolishMode.WARM -> 2
+            }
+            sheetBinding.dspRpf3PolishBar.setTabs(
+                labels = listOf("Off", "Subtle", "Warm"),
+                initialIndex = initIdx
+            ) { idx ->
+                val next = when (idx) {
+                    1 -> Rpf3HeadsetPolishMode.SUBTLE
+                    2 -> Rpf3HeadsetPolishMode.WARM
+                    else -> Rpf3HeadsetPolishMode.OFF
+                }
+                prefs.edit().putString(Rpf3HeadsetPolishMode.PREF_KEY, next.prefValue).apply()
+            }
+        } else {
+            sheetBinding.dspRpf3PolishSection.visibility = View.GONE
+        }
+
+        dialog.show()
+    }
+
+    private fun showQueueBottomSheet() {
+        val mId = currentNowPlaying.mediaId.orEmpty()
+        val (isTalk, isPod) = resolveSpokenWordFlags()
+        val browseId = when {
+            mId.startsWith(TracklistContract.PODCAST_EPISODE_PREFIX) -> {
+                val parts = mId.removePrefix(TracklistContract.PODCAST_EPISODE_PREFIX).split("::", limit = 3)
+                if (parts.size >= 2) "${TracklistContract.PODCAST_SHOW_PREFIX}${parts[0]}::${parts[1]}" else null
+            }
+            mId.startsWith(TracklistContract.TALK_EPISODE_PREFIX) -> {
+                val parts = mId.removePrefix(TracklistContract.TALK_EPISODE_PREFIX).split("::", limit = 3)
+                if (parts.size >= 2) "${TracklistContract.TALK_SHOW_PREFIX}${parts[0]}::${parts[1]}" else null
+            }
+            mId.startsWith(TracklistContract.SONG_PREFIX) -> {
+                val stationId = mId.removePrefix(TracklistContract.SONG_PREFIX).substringBefore("::")
+                if (stationId.isNotBlank()) TracklistContract.STATION_PREFIX + stationId else null
+            }
+            else -> {
+                val stId = currentSessionExtras?.getString(TracklistContract.EXTRA_STATION_ID).orEmpty()
+                if (stId.isNotBlank()) TracklistContract.STATION_PREFIX + stId else null
+            }
+        } ?: return
+
+        val dialog = BottomSheetDialog(context)
+        val sheetBinding = SheetRevampedQueueBinding.inflate(LayoutInflater.from(context))
+        dialog.setContentView(sheetBinding.root)
+
+        sheetBinding.queueSheetTitle.text = if (isTalk || isPod) "Episodes Queue" else "Up Next"
+        sheetBinding.queueSheetSubtitle.text = "Loading..."
+
+        val queueAdapter = QueueSheetAdapter(
+            imageScope = scope,
+            activeMediaId = mId,
+            isPlaying = currentPlaybackState.isPlaying,
+            isSpokenWord = isTalk || isPod
+        ) { clicked ->
+            musicServiceConnection.transportControls.playFromMediaId(clicked.mediaId, null)
+            dialog.dismiss()
+        }
+        sheetBinding.queueSheetRecycler.layoutManager = LinearLayoutManager(context)
+        sheetBinding.queueSheetRecycler.adapter = queueAdapter
+
+        musicServiceConnection.fetchChildrenOnce(browseId, onResult = { items ->
+            val unit = if (isTalk || isPod) {
+                if (items.size == 1) "Episode" else "Episodes"
+            } else {
+                if (items.size == 1) "Track" else "Tracks"
+            }
+            sheetBinding.queueSheetSubtitle.text = "${items.size} $unit"
+            queueAdapter.submitList(items)
+            val curIdx = items.indexOfFirst { it.mediaId == mId }
+            if (curIdx > 0) {
+                sheetBinding.queueSheetRecycler.scrollToPosition((curIdx - 1).coerceAtLeast(0))
+            }
+        })
+
+        dialog.show()
+    }
+
+    private class QueueSheetAdapter(
+        private val imageScope: CoroutineScope,
+        private val activeMediaId: String,
+        private val isPlaying: Boolean,
+        private val isSpokenWord: Boolean,
+        private val onItemClick: (MediaItem) -> Unit
+    ) : ListAdapter<MediaItem, QueueSheetAdapter.QueueVH>(QUEUE_DIFF) {
+
+        init {
+            setHasStableIds(true)
+        }
+
+        override fun getItemId(position: Int): Long = getItem(position).mediaId.hashCode().toLong()
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): QueueVH {
+            val b = ItemRevampedSongRowBinding.inflate(LayoutInflater.from(parent.context), parent, false)
+            return QueueVH(b, imageScope, activeMediaId, isPlaying, isSpokenWord, onItemClick)
+        }
+
+        override fun onBindViewHolder(holder: QueueVH, position: Int) {
+            holder.bind(getItem(position), position)
+        }
+
+        class QueueVH(
+            private val b: ItemRevampedSongRowBinding,
+            private val imageScope: CoroutineScope,
+            private val activeMediaId: String,
+            private val isPlaying: Boolean,
+            private val isSpokenWord: Boolean,
+            private val onItemClick: (MediaItem) -> Unit
+        ) : RecyclerView.ViewHolder(b.root) {
+            private var item: MediaItem? = null
+
+            init {
+                b.songRowRoot.setOnClickListener { item?.let(onItemClick) }
+            }
+
+            fun bind(mediaItem: MediaItem, position: Int) {
+                item = mediaItem
+                val meta = mediaItem.mediaMetadata
+                val title = meta.title?.toString().orEmpty()
+                val artist = meta.artist?.toString().orEmpty()
+                val isActive = mediaItem.mediaId == activeMediaId
+
+                b.songRowRoot.setBackgroundResource(
+                    if (isActive) R.drawable.bg_revamped_card_active else R.drawable.bg_revamped_card_idle
+                )
+                b.songRowTitle.text = title
+                b.songRowSubtitle.text = artist.ifBlank { meta.subtitle?.toString().orEmpty() }
+                b.songRowSubtitle.setTextColor(Color.parseColor(if (isActive) "#7C3AED" else "#6B7280"))
+
+                val durSec = meta.extras?.getInt(TracklistContract.EXTRA_EPISODE_DURATION_SEC, 0) ?: 0
+                if (isActive) {
+                    b.songRowIndexOrDuration.visibility = View.GONE
+                    b.songRowMiniEq.visibility = View.VISIBLE
+                    b.songRowMiniEq.setAnimating(isPlaying)
+                } else {
+                    b.songRowMiniEq.visibility = View.GONE
+                    b.songRowMiniEq.setAnimating(false)
+                    b.songRowIndexOrDuration.visibility = View.VISIBLE
+                    b.songRowIndexOrDuration.text = if (durSec > 0) {
+                        RevampedPlayerLogic.formatEpisodeDurationPill(durSec)
+                    } else {
+                        String.format("%02d", position + 1)
+                    }
+                }
+
+                if (isSpokenWord) {
+                    RevampedArtworkLoader.bindStationOrShowIcon(
+                        imageView = b.songRowArt,
+                        scope = imageScope,
+                        explicitUri = meta.artworkUri,
+                        seriesName = meta.extras?.getString("series_title").orEmpty(),
+                        label = meta.albumTitle?.toString() ?: title,
+                        fallbackRes = R.drawable.ic_revamped_mic_20
+                    )
+                } else {
+                    val skipArt = meta.extras?.getBoolean(TracklistContract.EXTRA_SKIP_ALBUM_ART, false) == true
+                    RevampedArtworkLoader.bindSongAlbumArt(
+                        imageView = b.songRowArt,
+                        scope = imageScope,
+                        artist = artist,
+                        songTitle = title,
+                        skipAlbumArt = skipArt,
+                        fallbackStationUri = meta.artworkUri,
+                        seriesName = "",
+                        stationName = meta.albumTitle?.toString().orEmpty()
+                    )
+                }
+            }
+        }
+
+        companion object {
+            private val QUEUE_DIFF = object : DiffUtil.ItemCallback<MediaItem>() {
+                override fun areItemsTheSame(a: MediaItem, b: MediaItem): Boolean = a.mediaId == b.mediaId
+                override fun areContentsTheSame(a: MediaItem, b: MediaItem): Boolean =
+                    a.mediaId == b.mediaId && a.mediaMetadata.title == b.mediaMetadata.title
+            }
+        }
+    }
+}

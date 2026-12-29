@@ -37,12 +37,17 @@ import com.sc.gtradio.common.DynamicThemeManager
 import com.sc.gtradio.common.GTRadioLogger
 import com.sc.gtradio.databinding.FragmentGrouplistBinding
 import com.sc.gtradio.databinding.FragmentStationgroupitemBinding
+import com.sc.gtradio.media.EMPTY_PLAYBACK_STATE
 import com.sc.gtradio.media.MusicServiceConnection
+import com.sc.gtradio.media.NOTHING_PLAYING
 import com.sc.gtradio.media.SubscriptionCallback
 import com.sc.gtradio.media.core.LibraryScanStage
 import com.sc.gtradio.media.core.RadioTelemetryBridge
+import com.sc.gtradio.media.core.TracklistContract
 import com.sc.gtradio.skins.BuiltInSkin
 import com.sc.gtradio.skins.SkinStyleTokens
+import com.sc.gtradio.ui.RevampedDetailPagesController
+import com.sc.gtradio.ui.RevampedExpandedPlayerController
 import com.sc.gtradio.ui.RevampedHubController
 import com.sc.gtradio.utils.InjectorUtils
 import kotlinx.coroutines.CoroutineScope
@@ -63,11 +68,15 @@ class GroupList : Fragment() {
     private var lastHandledManualRescanSeq: Long = 0L
     private var scannerDismissJob: Job? = null
     private var revampedHubController: RevampedHubController? = null
+    private var revampedDetailController: RevampedDetailPagesController? = null
+    private var revampedExpandedPlayerController: RevampedExpandedPlayerController? = null
     private var revampedHubRevealed = false
 
     private val revampedBackCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
-            val handled = revampedHubController?.handleBackPress() == true
+            val handled = revampedExpandedPlayerController?.handleBackPress() == true ||
+                revampedDetailController?.handleBackPress() == true ||
+                revampedHubController?.handleBackPress() == true
             if (!handled) {
                 isEnabled = false
                 activity?.onBackPressedDispatcher?.onBackPressed()
@@ -431,15 +440,61 @@ class GroupList : Fragment() {
                     scope = viewLifecycleOwner.lifecycleScope,
                     musicServiceConnection = conn
                 )
+                val detailController = RevampedDetailPagesController(
+                    context = requireContext(),
+                    detailHost = controller.detailHostContainer,
+                    scope = viewLifecycleOwner.lifecycleScope,
+                    musicServiceConnection = conn,
+                    onVisibilityChanged = { syncBackCallbackEnabled() }
+                )
+                val expandedController = RevampedExpandedPlayerController(
+                    context = requireContext(),
+                    hostContainer = controller.expandedPlayerHostContainer,
+                    scope = viewLifecycleOwner.lifecycleScope,
+                    musicServiceConnection = conn,
+                    onVisibilityChanged = { syncBackCallbackEnabled() }
+                )
+
+                controller.onOpenMusicStationDetail = { station ->
+                    detailController.openStationDetail(station)
+                }
+                controller.onOpenShowDetail = { show ->
+                    detailController.openShowDetail(show)
+                }
+                controller.onExpandMiniPlayer = {
+                    expandedController.expand()
+                }
+
                 revampedHubController = controller
+                revampedDetailController = detailController
+                revampedExpandedPlayerController = expandedController
+
+                fun pushPlaybackToDetail() {
+                    val state = conn.playbackState.value ?: EMPTY_PLAYBACK_STATE
+                    val meta = conn.nowPlaying.value ?: NOTHING_PLAYING
+                    val shuffle = conn.sessionExtras.value?.getBoolean(TracklistContract.EXTRA_SHUFFLE_ENABLED, false) == true
+                    detailController.onPlaybackUpdated(
+                        state = state,
+                        nowPlaying = meta,
+                        shuffleEnabled = shuffle,
+                        miniPlayerShown = controller.isMiniPlayerShown()
+                    )
+                }
+
                 conn.playbackState.observe(viewLifecycleOwner) { state ->
                     controller.onPlaybackStateUpdated(state)
+                    expandedController.onPlaybackStateUpdated(state)
+                    pushPlaybackToDetail()
                 }
                 conn.nowPlaying.observe(viewLifecycleOwner) { meta ->
                     controller.onNowPlayingUpdated(meta)
+                    expandedController.onNowPlayingUpdated(meta)
+                    pushPlaybackToDetail()
                 }
                 conn.sessionExtras.observe(viewLifecycleOwner) { extras ->
                     controller.onSessionExtrasUpdated(extras)
+                    expandedController.onSessionExtrasUpdated(extras)
+                    pushPlaybackToDetail()
                 }
             }
             requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, revampedBackCallback)
@@ -507,6 +562,7 @@ class GroupList : Fragment() {
 
     override fun onStart() {
         super.onStart()
+        revampedExpandedPlayerController?.onStart()
         musicServiceConnection?.unsubscribe("root", subscriptionCallback)
         musicServiceConnection?.subscribe("root", subscriptionCallback)
     }
@@ -515,6 +571,7 @@ class GroupList : Fragment() {
         super.onResume()
         applySkinTokens()
         revampedHubController?.onResume()
+        revampedExpandedPlayerController?.onResume()
         if (RadioTelemetryBridge.manualRescanSequence.value > lastHandledManualRescanSeq && hasValidLibraryPermission()) {
             lastHandledManualRescanSeq = RadioTelemetryBridge.manualRescanSequence.value
             isFolderScanPending = true
@@ -529,6 +586,7 @@ class GroupList : Fragment() {
 
     override fun onPause() {
         revampedHubController?.onPause()
+        revampedExpandedPlayerController?.onPause()
         super.onPause()
     }
 
@@ -557,6 +615,7 @@ class GroupList : Fragment() {
 
     override fun onStop() {
         super.onStop()
+        revampedExpandedPlayerController?.onStop()
         musicServiceConnection?.unsubscribe("root", subscriptionCallback)
     }
 
@@ -609,6 +668,9 @@ class GroupList : Fragment() {
         scannerDismissJob = null
         revampedHubController?.destroy()
         revampedHubController = null
+        revampedDetailController = null
+        revampedExpandedPlayerController?.onStop()
+        revampedExpandedPlayerController = null
         revampedHubRevealed = false
         (activity as? MainActivity)?.setRevampedOverlayChromeMode(false)
         musicServiceConnection?.unsubscribe("root", subscriptionCallback)
