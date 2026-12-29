@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/libraryCardRoot"
+    android:layout_width="160dp"
+    android:layout_height="104dp"
+    android:layout_marginEnd="12dp"
+    android:clickable="true"
+    android:elevation="4dp"
+    android:focusable="true">
+
+    <!-- Subtle decorative translucent waves -->
+    <ImageView
+        android:id="@+id/libraryCardDecor"
+        android:layout_width="86dp"
+        android:layout_height="64dp"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="6dp"
+        android:layout_marginEnd="6dp"
+        android:alpha="0.45"
+        android:contentDescription="@null"
+        android:src="@drawable/ic_revamped_decor_waves" />
+
+    <ProgressBar
+        android:id="@+id/libraryCardIndexingSpinner"
+        android:layout_width="18dp"
+        android:layout_height="18dp"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="12dp"
+        android:layout_marginEnd="12dp"
+        android:indeterminateTint="#FFFFFF"
+        android:visibility="gone" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:orientation="vertical"
+        android:paddingHorizontal="14dp"
+        android:paddingBottom="13dp">
+
+        <TextView
+            android:id="@+id/libraryCardTitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="#FFFFFF"
+            android:textSize="16.5sp"
+            android:textStyle="bold"
+            tools:text="Series Library" />
+
+        <TextView
+            android:id="@+id/libraryCardSubtitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="#E6FFFFFF"
+            android:textSize="12.5sp"
+            tools:text="11 Stations" />
+    </LinearLayout>
+</FrameLayout>

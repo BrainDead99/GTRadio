@@ -21,6 +21,7 @@ class RevampedAuroraBackgroundView @JvmOverloads constructor(
     private var auroraPainter = AuroraBackdropPainter(AuroraMode.TOP_ONLY)
     private var animTimeSeconds = 0f
     private var lastFrameMs = 0L
+    private var isStaticOnly = false
 
     private val driftAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
         duration = 16_000L
@@ -42,6 +43,22 @@ class RevampedAuroraBackgroundView @JvmOverloads constructor(
             auroraPainter.configure(width, height)
         }
         invalidate()
+    }
+
+    /**
+     * Locks the aurora backdrop into a zero-CPU static wash (used on browsing hub tabs and
+     * expanded player headers to guarantee 60 fps scrolling on budget devices).
+     */
+    fun setStaticMode(staticOnly: Boolean) {
+        if (isStaticOnly == staticOnly) return
+        isStaticOnly = staticOnly
+        if (staticOnly) {
+            stopDrift()
+            animTimeSeconds = 0.85f
+            invalidate()
+        } else if (visibility == VISIBLE && isAttachedToWindow) {
+            startDrift()
+        }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -75,6 +92,7 @@ class RevampedAuroraBackgroundView @JvmOverloads constructor(
     }
 
     private fun startDrift() {
+        if (isStaticOnly) return
         if (!driftAnimator.isStarted) {
             lastFrameMs = 0L
             driftAnimator.start()

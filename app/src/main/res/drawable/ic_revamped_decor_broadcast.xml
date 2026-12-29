@@ -1,0 +1,16 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="84dp"
+    android:height="56dp"
+    android:viewportWidth="84"
+    android:viewportHeight="56">
+    <!-- Subtle translucent broadcast tower & rings decoration -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M48,28 A8,8 0 0,1 56,36 M48,20 A16,16 0 0,1 64,36 M48,12 A24,24 0 0,1 72,36 M48,28 A8,8 0 0,0 40,36 M48,20 A16,16 0 0,0 32,36 M48,12 A24,24 0 0,0 24,36"
+        android:strokeColor="#2EFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.4" />
+    <path
+        android:fillColor="#38FFFFFF"
+        android:pathData="M48,32 A4,4 0 1,0 48,40 A4,4 0 1,0 48,32 Z M46.5,38 h3 v16 h-3 z" />
+</vector>

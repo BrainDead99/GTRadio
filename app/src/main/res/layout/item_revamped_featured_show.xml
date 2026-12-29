@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/featuredShowRoot"
+    android:layout_width="match_parent"
+    android:layout_height="84dp"
+    android:clickable="true"
+    android:elevation="4dp"
+    android:focusable="true">
+
+    <ImageView
+        android:id="@+id/featuredShowDecor"
+        android:layout_width="82dp"
+        android:layout_height="56dp"
+        android:layout_gravity="center_vertical|end"
+        android:layout_marginEnd="6dp"
+        android:alpha="0.7"
+        android:contentDescription="@null"
+        android:src="@drawable/ic_revamped_decor_waves" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_vertical"
+        android:orientation="vertical"
+        android:paddingHorizontal="14dp">
+
+        <TextView
+            android:id="@+id/featuredShowTitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="#FFFFFF"
+            android:textSize="15.5sp"
+            android:textStyle="bold"
+            tools:text="Featured Show" />
+
+        <TextView
+            android:id="@+id/featuredShowSubtitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="#D8D0F8"
+            android:textSize="12.5sp"
+            tools:text="Podcast" />
+    </LinearLayout>
+</FrameLayout>

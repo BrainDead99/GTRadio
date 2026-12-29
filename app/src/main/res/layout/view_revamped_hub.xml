@@ -1,0 +1,515 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/revampedHubRoot"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#FFFFFF">
+
+    <!-- Static soft diffused Pearl-Aurora top wash (zero continuous CPU loop on browsing tabs) -->
+    <com.sc.gtradio.ui.RevampedAuroraBackgroundView
+        android:id="@+id/hubAuroraBackground"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- Main 3-Tab Hub Layer -->
+    <LinearLayout
+        android:id="@+id/hubMainLayer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical">
+
+        <!-- Header Row: Emblem + Dynamic Title + Frosted Settings Button -->
+        <LinearLayout
+            android:id="@+id/hubHeaderRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="20dp"
+            android:paddingTop="14dp"
+            android:paddingBottom="10dp">
+
+            <ImageView
+                android:id="@+id/hubBrandEmblem"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:contentDescription="@string/app_name"
+                android:src="@drawable/ic_revamped_emblem" />
+
+            <TextView
+                android:id="@+id/hubHeaderTitle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="#0F0D1A"
+                android:textSize="24sp"
+                android:textStyle="bold"
+                tools:text="Good evening" />
+
+            <FrameLayout
+                android:id="@+id/hubSettingsBtn"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:background="@drawable/bg_revamped_circle_btn"
+                android:clickable="true"
+                android:contentDescription="@string/hub_content_desc_settings"
+                android:elevation="3dp"
+                android:focusable="true">
+
+                <ImageView
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:layout_gravity="center"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_revamped_settings_24" />
+            </FrameLayout>
+        </LinearLayout>
+
+        <!-- Connected 3-Pill Segmented Capsule (Home | Radio | Tracklist) -->
+        <com.sc.gtradio.ui.RevampedSegmentedTabBar
+            android:id="@+id/hubSegmentedTabs"
+            android:layout_width="match_parent"
+            android:layout_height="46dp"
+            android:layout_marginHorizontal="20dp"
+            android:layout_marginTop="4dp"
+            android:layout_marginBottom="10dp" />
+
+        <!-- Tab Content Host -->
+        <FrameLayout
+            android:id="@+id/hubTabContentHost"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <!-- TAB 1: HOME (100% Offline Discovery Hub) -->
+            <androidx.core.widget.NestedScrollView
+                android:id="@+id/homeTabContainer"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipToPadding="false"
+                android:overScrollMode="never"
+                android:paddingBottom="24dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingTop="6dp">
+
+                    <!-- Section 1: Your Libraries -->
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginHorizontal="20dp"
+                        android:layout_marginBottom="10dp"
+                        android:text="@string/hub_section_your_libraries"
+                        android:textColor="#0F0D1A"
+                        android:textSize="19sp"
+                        android:textStyle="bold" />
+
+                    <androidx.recyclerview.widget.RecyclerView
+                        android:id="@+id/homeLibrariesRecycler"
+                        android:layout_width="match_parent"
+                        android:layout_height="112dp"
+                        android:clipToPadding="false"
+                        android:overScrollMode="never"
+                        android:paddingHorizontal="20dp" />
+
+                    <!-- Section 2: Tune In Now (2x2 Randomized Stations) -->
+                    <TextView
+                        android:id="@+id/homeTuneInTitle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginHorizontal="20dp"
+                        android:layout_marginTop="22dp"
+                        android:layout_marginBottom="10dp"
+                        android:text="@string/hub_section_tune_in_now"
+                        android:textColor="#0F0D1A"
+                        android:textSize="19sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:id="@+id/homeTuneInContainer"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:paddingHorizontal="20dp">
+
+                        <include
+                            android:id="@+id/homeTuneInRow1"
+                            layout="@layout/item_revamped_grid_card_pair" />
+
+                        <include
+                            android:id="@+id/homeTuneInRow2"
+                            layout="@layout/item_revamped_grid_card_pair" />
+                    </LinearLayout>
+
+                    <!-- Section 3: Featured Shows & Podcasts -->
+                    <LinearLayout
+                        android:id="@+id/homeFeaturedSection"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="20dp"
+                        android:orientation="vertical"
+                        android:paddingHorizontal="20dp"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="10dp"
+                            android:text="@string/hub_section_featured_shows"
+                            android:textColor="#0F0D1A"
+                            android:textSize="19sp"
+                            android:textStyle="bold" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:baselineAligned="false"
+                            android:orientation="horizontal">
+
+                            <include
+                                android:id="@+id/homeFeaturedLeft"
+                                layout="@layout/item_revamped_featured_show"
+                                android:layout_width="0dp"
+                                android:layout_height="84dp"
+                                android:layout_marginEnd="6dp"
+                                android:layout_weight="1" />
+
+                            <include
+                                android:id="@+id/homeFeaturedRight"
+                                layout="@layout/item_revamped_featured_show"
+                                android:layout_width="0dp"
+                                android:layout_height="84dp"
+                                android:layout_marginStart="6dp"
+                                android:layout_weight="1" />
+                        </LinearLayout>
+                    </LinearLayout>
+                </LinearLayout>
+            </androidx.core.widget.NestedScrollView>
+
+            <!-- TAB 2: RADIO (Series-Grouped Live Stations) -->
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/radioFeedRecycler"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipToPadding="false"
+                android:overScrollMode="never"
+                android:paddingTop="4dp"
+                android:paddingBottom="24dp"
+                android:visibility="gone" />
+
+            <!-- TAB 3: TRACKLIST (Music + Podcast / Talk Radio) -->
+            <LinearLayout
+                android:id="@+id/tracklistTabContainer"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <!-- Left-aligned 2-pill sub-filter -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="20dp"
+                    android:paddingTop="4dp"
+                    android:paddingBottom="8dp">
+
+                    <LinearLayout
+                        android:id="@+id/tracklistFilterMusic"
+                        android:layout_width="wrap_content"
+                        android:layout_height="38dp"
+                        android:background="@drawable/bg_revamped_filter_active"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingHorizontal="14dp">
+
+                        <ImageView
+                            android:id="@+id/tracklistFilterMusicIcon"
+                            android:layout_width="17dp"
+                            android:layout_height="17dp"
+                            android:layout_marginEnd="6dp"
+                            android:contentDescription="@null"
+                            android:src="@drawable/ic_revamped_music_note_20" />
+
+                        <TextView
+                            android:id="@+id/tracklistFilterMusicText"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/hub_filter_music"
+                            android:textColor="#7C3AED"
+                            android:textSize="13.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/tracklistFilterShows"
+                        android:layout_width="wrap_content"
+                        android:layout_height="38dp"
+                        android:layout_marginStart="10dp"
+                        android:background="@drawable/bg_revamped_filter_idle"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingHorizontal="14dp">
+
+                        <ImageView
+                            android:id="@+id/tracklistFilterShowsIcon"
+                            android:layout_width="17dp"
+                            android:layout_height="17dp"
+                            android:layout_marginEnd="6dp"
+                            android:contentDescription="@null"
+                            android:src="@drawable/ic_revamped_mic_20" />
+
+                        <TextView
+                            android:id="@+id/tracklistFilterShowsText"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/hub_filter_podcast_talk"
+                            android:textColor="#374151"
+                            android:textSize="13.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <androidx.recyclerview.widget.RecyclerView
+                    android:id="@+id/tracklistFeedRecycler"
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1"
+                    android:clipToPadding="false"
+                    android:overScrollMode="never"
+                    android:paddingBottom="24dp" />
+            </LinearLayout>
+        </FrameLayout>
+    </LinearLayout>
+
+    <!-- Series "Show All" Drill-Down Overlay (hides 3-pill capsule cleanly) -->
+    <FrameLayout
+        android:id="@+id/drillDownLayer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#FFFFFF"
+        android:clickable="true"
+        android:focusable="true"
+        android:visibility="gone">
+
+        <com.sc.gtradio.ui.RevampedAuroraBackgroundView
+            android:id="@+id/drillDownAuroraBackground"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical">
+
+            <LinearLayout
+                android:id="@+id/drillDownHeaderRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="20dp"
+                android:paddingTop="14dp"
+                android:paddingBottom="12dp">
+
+                <FrameLayout
+                    android:id="@+id/drillDownBackBtn"
+                    android:layout_width="42dp"
+                    android:layout_height="42dp"
+                    android:background="@drawable/bg_revamped_circle_btn"
+                    android:clickable="true"
+                    android:contentDescription="@string/hub_content_desc_back"
+                    android:elevation="3dp"
+                    android:focusable="true">
+
+                    <ImageView
+                        android:layout_width="22dp"
+                        android:layout_height="22dp"
+                        android:layout_gravity="center"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_revamped_back_24" />
+                </FrameLayout>
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="14dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/drillDownTitle"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:textColor="#0F0D1A"
+                        android:textSize="22sp"
+                        android:textStyle="bold"
+                        tools:text="Series Library" />
+
+                    <TextView
+                        android:id="@+id/drillDownSubtitle"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:textColor="#4B5563"
+                        android:textSize="13.5sp"
+                        tools:text="Live Radio • 12 Stations" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/drillDownRecycler"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:clipToPadding="false"
+                android:overScrollMode="never"
+                android:paddingTop="4dp"
+                android:paddingBottom="24dp" />
+        </LinearLayout>
+    </FrameLayout>
+
+    <!-- Detail Page Host (Phase R3: Station Song List & Luminary Show Detail) -->
+    <FrameLayout
+        android:id="@+id/revampedDetailHost"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
+    <!-- Shared Floating Frosted-Glass Mini-Player -->
+    <FrameLayout
+        android:id="@+id/miniPlayerContainer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:clipToPadding="false"
+        android:paddingHorizontal="14dp"
+        android:paddingBottom="12dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/miniPlayerCard"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_revamped_mini_player"
+            android:clickable="true"
+            android:elevation="8dp"
+            android:focusable="true"
+            android:orientation="vertical">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="10dp">
+
+                <ImageView
+                    android:id="@+id/miniPlayerArt"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="@drawable/bg_revamped_icon_tile"
+                    android:contentDescription="@null"
+                    android:scaleType="centerCrop" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/miniPlayerTitle"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="marquee"
+                        android:focusable="true"
+                        android:focusableInTouchMode="true"
+                        android:marqueeRepeatLimit="marquee_forever"
+                        android:singleLine="true"
+                        android:textColor="#0F0D1A"
+                        android:textSize="15.5sp"
+                        android:textStyle="bold"
+                        tools:text="Now Playing Track" />
+
+                    <TextView
+                        android:id="@+id/miniPlayerSubtitle"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:textColor="#7C3AED"
+                        android:textSize="13sp"
+                        tools:text="Station • On Air" />
+                </LinearLayout>
+
+                <ImageButton
+                    android:id="@+id/miniPlayerPlayPauseBtn"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/hub_content_desc_play_pause"
+                    android:padding="7dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/pause_24px"
+                    android:tint="#0F0D1A" />
+
+                <ImageButton
+                    android:id="@+id/miniPlayerNextBtn"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:layout_marginStart="2dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/hub_content_desc_next"
+                    android:padding="7dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/skip_next_24px"
+                    android:tint="#0F0D1A" />
+            </LinearLayout>
+
+            <!-- Slim 3dp bottom inner gradient progress bar (Tracklist / Podcast ONLY; GONE in Live Radio) -->
+            <FrameLayout
+                android:id="@+id/miniPlayerProgressTrack"
+                android:layout_width="match_parent"
+                android:layout_height="3dp"
+                android:background="#247C3AED"
+                android:visibility="gone">
+
+                <View
+                    android:id="@+id/miniPlayerProgressFill"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:background="@drawable/bg_revamped_cta_pill" />
+            </FrameLayout>
+        </LinearLayout>
+    </FrameLayout>
+
+    <!-- Expanded Fullscreen Player Host (Phase R3) -->
+    <FrameLayout
+        android:id="@+id/revampedExpandedPlayerHost"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:elevation="24dp"
+        android:visibility="gone" />
+
+</FrameLayout>

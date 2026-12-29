@@ -65,7 +65,8 @@
     <string name="built_in_skin_key">built_in_ui_skin</string>
     <string name="built_in_skin_title">Built-In UI Skin</string>
     <string name="built_in_skin_dialog_title">Choose Built-In UI Skin</string>
-    <string name="built_in_skin_classic">Classic (Default)</string>
+    <string name="built_in_skin_revamped">GTRadio Revamped (Default)</string>
+    <string name="built_in_skin_classic">Classic (Original)</string>
     <string name="built_in_skin_modern_head_unit">Modern Car Head Unit</string>
 
     <string name="theme_header">Dynamic Theme</string>
@@ -121,4 +122,36 @@
     <string name="scanner_stage_stations">Stations &amp; Broadcasts</string>
     <string name="scanner_stage_metadata">Tracklists &amp; Metadata</string>
     <string name="scanner_stage_themes">Themes &amp; Icons</string>
+
+    <string name="hub_tab_home">Home</string>
+    <string name="hub_tab_radio">Radio</string>
+    <string name="hub_tab_tracklist">Tracklist</string>
+    <string name="hub_section_your_libraries">Your Libraries</string>
+    <string name="hub_section_tune_in_now">Tune In Now</string>
+    <string name="hub_section_featured_shows">Featured Shows &amp; Podcasts</string>
+    <string name="hub_eyebrow_series">Series</string>
+    <string name="hub_sub_stations">Stations</string>
+    <string name="hub_sub_talk_radio">Talk Radio</string>
+    <string name="hub_sub_podcasts">Podcasts</string>
+    <string name="hub_sub_podcasts_and_talk">Podcasts &amp; Talk Radio</string>
+    <string name="hub_sub_club_mixes">Club &amp; Venue Mixes</string>
+    <string name="hub_sub_ambient_venue">Ambient &amp; Venue</string>
+    <string name="hub_filter_music">Music</string>
+    <string name="hub_filter_podcast_talk">Podcast / Talk Radio</string>
+    <string name="hub_more">More</string>
+    <string name="hub_empty_radio">No live radio stations available in your library yet.</string>
+    <string name="hub_empty_tracklist_music">No music tracklists found in your installed series.</string>
+    <string name="hub_empty_tracklist_shows">No podcasts or talk radio shows found in your installed series.</string>
+    <string name="hub_content_desc_settings">Settings</string>
+    <string name="hub_content_desc_back">Back</string>
+    <string name="hub_content_desc_play_pause">Play or pause</string>
+    <string name="hub_content_desc_next">Next</string>
+    <string name="hub_content_desc_prev">Previous</string>
+    <string name="hub_content_desc_more_options">Audio and DSP options</string>
+    <string name="hub_content_desc_collapse">Collapse player</string>
+    <string name="hub_content_desc_queue">Up Next Queue</string>
+    <string name="hub_mode_on_air">ON AIR</string>
+    <string name="hub_mode_tracklist">TRACKLIST</string>
+    <string name="hub_mode_podcast">PODCAST</string>
+    <string name="hub_mode_talk_radio">TALK RADIO</string>
 </resources>

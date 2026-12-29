@@ -140,7 +140,7 @@ class RadioList : Fragment() {
                 if (activeThemePack == null) {
                     val selectedSkin = BuiltInSkin.fromPrefs(requireContext())
                     if (selectedSkin != activeBuiltInSkin) {
-                        if (selectedSkin == BuiltInSkin.CLASSIC) {
+                        if (selectedSkin != BuiltInSkin.MODERN_HEAD_UNIT) {
                             detachBuiltInSkin()
                             binding.defaultRadioContainer.visibility = View.VISIBLE
                             (activity as? MainActivity)?.setFullscreenThemeMode(false)
@@ -657,9 +657,9 @@ class RadioList : Fragment() {
             binding.radioListLoadingProgress.visibility = View.GONE
             detachBuiltInSkin()
             applyDynamicThemeShell(cachedPack)
-        } else if (!dynamicEnabled && BuiltInSkin.fromPrefs(requireContext()) != BuiltInSkin.CLASSIC) {
+        } else if (!dynamicEnabled && BuiltInSkin.fromPrefs(requireContext()) == BuiltInSkin.MODERN_HEAD_UNIT) {
             binding.radioListLoadingProgress.visibility = View.GONE
-            attachBuiltInSkin(BuiltInSkin.fromPrefs(requireContext()), emptyList())
+            attachBuiltInSkin(BuiltInSkin.MODERN_HEAD_UNIT, emptyList())
         } else {
             binding.radioListLoadingProgress.visibility = View.VISIBLE
         }
@@ -1020,6 +1020,7 @@ class RadioList : Fragment() {
 
     private fun createSkinController(skin: BuiltInSkin): BuiltInSkinController? {
         return when (skin) {
+            BuiltInSkin.REVAMPED,
             BuiltInSkin.CLASSIC -> null
             BuiltInSkin.MODERN_HEAD_UNIT -> ModernHeadUnitSkinController()
         }
@@ -1241,7 +1242,7 @@ class RadioList : Fragment() {
             activeThemePack = null
             binding.dynamicThemeRoot.visibility = View.GONE
             val selectedSkin = BuiltInSkin.fromPrefs(requireContext())
-            if (selectedSkin != BuiltInSkin.CLASSIC) {
+            if (selectedSkin == BuiltInSkin.MODERN_HEAD_UNIT) {
                 attachBuiltInSkin(selectedSkin, children)
             } else {
                 detachBuiltInSkin()

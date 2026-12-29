@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="84dp"
+    android:height="56dp"
+    android:viewportWidth="84"
+    android:viewportHeight="56">
+    <!-- Subtle translucent equalizer waveform decoration for Featured Shows / Podcast cards -->
+    <path
+        android:fillColor="#2EFFFFFF"
+        android:pathData="M8,24 h3 v8 h-3 z M15,18 h3 v20 h-3 z M22,12 h3 v32 h-3 z M29,20 h3 v16 h-3 z M36,7 h3 v42 h-3 z M43,15 h3 v26 h-3 z M50,4 h3 v48 h-3 z M57,16 h3 v24 h-3 z M64,11 h3 v34 h-3 z M71,21 h3 v14 h-3 z" />
+</vector>

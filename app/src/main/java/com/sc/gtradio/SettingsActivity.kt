@@ -171,7 +171,7 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
         super.onResume()
         val curSkin = BuiltInSkin.fromPrefs(this)
         val curDay = SkinStyleTokens.isDayMode(this)
-        if (curSkin != appliedSkin || (curSkin != BuiltInSkin.CLASSIC && curDay != appliedDayMode)) {
+        if (curSkin != appliedSkin || (curSkin == BuiltInSkin.MODERN_HEAD_UNIT && curDay != appliedDayMode)) {
             recreate()
         }
     }
@@ -358,7 +358,7 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
             val builtInSkinPref = findPreference<ListPreference>(BuiltInSkin.PREF_KEY)
             builtInSkinPref?.let { pref ->
                 pref.summaryProvider = Preference.SummaryProvider<ListPreference> { listPref ->
-                    val label = listPref.entry ?: BuiltInSkin.CLASSIC.displayName
+                    val label = listPref.entry ?: BuiltInSkin.REVAMPED.displayName
                     "$label — Matching Dynamic Themes automatically override the built-in skin on the Radio screen when Dynamic Theme is enabled."
                 }
             }

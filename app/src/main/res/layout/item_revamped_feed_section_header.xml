@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingHorizontal="20dp"
+    android:paddingTop="12dp"
+    android:paddingBottom="10dp">
+
+    <ImageView
+        android:id="@+id/sectionHeaderIcon"
+        android:layout_width="21dp"
+        android:layout_height="21dp"
+        android:layout_marginEnd="8dp"
+        android:contentDescription="@null"
+        android:src="@drawable/ic_revamped_radio_20" />
+
+    <TextView
+        android:id="@+id/sectionHeaderTitle"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:textColor="#0F0D1A"
+        android:textSize="18.5sp"
+        android:textStyle="bold"
+        tools:text="Talk Radio" />
+
+    <TextView
+        android:id="@+id/sectionHeaderCount"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:textColor="#6B7280"
+        android:textSize="13.5sp"
+        tools:text="5 Shows" />
+</LinearLayout>

@@ -127,6 +127,32 @@ class MusicServiceConnection(private val context: Context, serviceComponent: Com
         }
     }
 
+    fun fetchChildrenOnce(
+        parentId: String,
+        onResult: (List<MediaItem>) -> Unit,
+        onError: (() -> Unit)? = null
+    ) {
+        val browser = mediaBrowser
+        if (browser == null || !browser.isConnected) {
+            onError?.invoke() ?: onResult(emptyList())
+            return
+        }
+        val future = browser.getChildren(parentId, 0, Int.MAX_VALUE, null)
+        future.addListener({
+            try {
+                val res = future.get()
+                if (res != null && res.resultCode == LibraryResult.RESULT_SUCCESS) {
+                    onResult(res.value ?: emptyList())
+                } else {
+                    onError?.invoke() ?: onResult(emptyList())
+                }
+            } catch (e: Exception) {
+                GTRadioLogger.log("MusicServiceConnection: fetchChildrenOnce failed for $parentId", e)
+                onError?.invoke() ?: onResult(emptyList())
+            }
+        }, ContextCompat.getMainExecutor(context))
+    }
+
     private fun fetchChildren(parentId: String) {
         val browser = mediaBrowser ?: return
         val callbacks: List<SubscriptionCallback> = synchronized(subscriptions) {

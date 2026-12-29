@@ -37,13 +37,21 @@
             app:layout_constraintTop_toTopOf="parent" />
     </androidx.constraintlayout.widget.ConstraintLayout>
 
-    <!-- Main Series Library List -->
+    <!-- Main Series Library List (Classic & Modern Car Head Unit) -->
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/station_list"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
+
+    <!-- GTRadio Revamped 3-Tab Hub, Series Drill-Downs & Floating Mini-Player -->
+    <include
+        android:id="@+id/revampedHub"
+        layout="@layout/view_revamped_hub"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
 
     <!-- Classic quick warm-boot spinner (non-scan brief hydration fallback) -->
     <ProgressBar

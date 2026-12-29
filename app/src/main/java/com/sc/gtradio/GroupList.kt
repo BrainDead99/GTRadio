@@ -14,6 +14,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -42,6 +43,7 @@ import com.sc.gtradio.media.core.LibraryScanStage
 import com.sc.gtradio.media.core.RadioTelemetryBridge
 import com.sc.gtradio.skins.BuiltInSkin
 import com.sc.gtradio.skins.SkinStyleTokens
+import com.sc.gtradio.ui.RevampedHubController
 import com.sc.gtradio.utils.InjectorUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -60,6 +62,33 @@ class GroupList : Fragment() {
     private var lastSubmittedChildrenSig: String? = null
     private var lastHandledManualRescanSeq: Long = 0L
     private var scannerDismissJob: Job? = null
+    private var revampedHubController: RevampedHubController? = null
+    private var revampedHubRevealed = false
+
+    private val revampedBackCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            val handled = revampedHubController?.handleBackPress() == true
+            if (!handled) {
+                isEnabled = false
+                activity?.onBackPressedDispatcher?.onBackPressed()
+                syncBackCallbackEnabled()
+            }
+        }
+    }
+
+    private fun isRevampedHubSkin(): Boolean {
+        val ctx = context ?: return false
+        return BuiltInSkin.fromPrefs(ctx) == BuiltInSkin.REVAMPED
+    }
+
+    private fun syncBackCallbackEnabled() {
+        revampedBackCallback.isEnabled = _binding != null &&
+            isRevampedHubSkin() &&
+            binding.revampedHub.revampedHubRoot.visibility == View.VISIBLE &&
+            (binding.revampedHub.drillDownLayer.visibility == View.VISIBLE ||
+                binding.revampedHub.revampedDetailHost.visibility == View.VISIBLE ||
+                binding.revampedHub.revampedExpandedPlayerHost.visibility == View.VISIBLE)
+    }
 
     private fun buildChildrenSignature(children: List<MediaItem>): String {
         if (children.isEmpty()) return ""
@@ -83,6 +112,7 @@ class GroupList : Fragment() {
             val scanActive = isFolderScanPending || RadioTelemetryBridge.isLibraryScanning.value
             if (children.isEmpty()) {
                 binding.stationList.visibility = View.GONE
+                binding.revampedHub.revampedHubRoot.visibility = View.GONE
                 if (hasValidFolder) {
                     showWelcomeOverlay(false)
                     if (scanActive) {
@@ -118,9 +148,25 @@ class GroupList : Fragment() {
                 }
                 showLoadingOverlay(false)
                 showWelcomeOverlay(false)
-                binding.stationList.visibility = View.VISIBLE
                 binding.textviewNogroups.visibility = View.INVISIBLE
                 binding.sadFaceIcon.visibility = View.INVISIBLE
+                if (isRevampedHubSkin()) {
+                    binding.stationList.visibility = View.GONE
+                    val hubRoot = binding.revampedHub.revampedHubRoot
+                    if (hubRoot.visibility != View.VISIBLE) {
+                        hubRoot.visibility = View.VISIBLE
+                        if (!revampedHubRevealed) {
+                            revampedHubRevealed = true
+                            hubRoot.alpha = 0f
+                            hubRoot.animate().alpha(1f).setDuration(220L).start()
+                        }
+                    }
+                    revampedHubController?.onRootGroupsUpdated(children)
+                    syncRevampedChromeMode()
+                } else {
+                    binding.revampedHub.revampedHubRoot.visibility = View.GONE
+                    binding.stationList.visibility = View.VISIBLE
+                }
             }
             listAdapter.submitList(children)
         }
@@ -263,9 +309,13 @@ class GroupList : Fragment() {
 
     private fun syncRevampedChromeMode() {
         val b = _binding ?: return
-        val overlayVisible = b.welcomeOverlay.visibility == View.VISIBLE ||
+        val hubVisible = isRevampedHubSkin() &&
+            b.revampedHub.revampedHubRoot.visibility == View.VISIBLE
+        val overlayVisible = hubVisible ||
+            b.welcomeOverlay.visibility == View.VISIBLE ||
             b.revampedScannerOverlay.visibility == View.VISIBLE
         (activity as? MainActivity)?.setRevampedOverlayChromeMode(overlayVisible)
+        syncBackCallbackEnabled()
     }
 
     private fun showLoadingOverlay(show: Boolean) {
@@ -371,6 +421,33 @@ class GroupList : Fragment() {
 
         binding.stationList.layoutManager = LinearLayoutManager(context)
         binding.stationList.adapter = listAdapter
+
+        if (isRevampedHubSkin()) {
+            val conn = musicServiceConnection
+            if (conn != null) {
+                val controller = RevampedHubController(
+                    context = requireContext(),
+                    binding = binding.revampedHub,
+                    scope = viewLifecycleOwner.lifecycleScope,
+                    musicServiceConnection = conn
+                )
+                revampedHubController = controller
+                conn.playbackState.observe(viewLifecycleOwner) { state ->
+                    controller.onPlaybackStateUpdated(state)
+                }
+                conn.nowPlaying.observe(viewLifecycleOwner) { meta ->
+                    controller.onNowPlayingUpdated(meta)
+                }
+                conn.sessionExtras.observe(viewLifecycleOwner) { extras ->
+                    controller.onSessionExtrasUpdated(extras)
+                }
+            }
+            requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, revampedBackCallback)
+            binding.revampedHub.drillDownLayer.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                syncBackCallbackEnabled()
+            }
+        }
+
         applySkinTokens()
         updateLibrarySelectedComponents()
 
@@ -437,6 +514,7 @@ class GroupList : Fragment() {
     override fun onResume() {
         super.onResume()
         applySkinTokens()
+        revampedHubController?.onResume()
         if (RadioTelemetryBridge.manualRescanSequence.value > lastHandledManualRescanSeq && hasValidLibraryPermission()) {
             lastHandledManualRescanSeq = RadioTelemetryBridge.manualRescanSequence.value
             isFolderScanPending = true
@@ -446,6 +524,12 @@ class GroupList : Fragment() {
         } else {
             updateLibrarySelectedComponents()
         }
+        syncRevampedChromeMode()
+    }
+
+    override fun onPause() {
+        revampedHubController?.onPause()
+        super.onPause()
     }
 
     private fun applySkinTokens() {
@@ -491,6 +575,7 @@ class GroupList : Fragment() {
             dismissRadarScannerImmediate()
             showLoadingOverlay(false)
             binding.stationList.visibility = View.GONE
+            binding.revampedHub.revampedHubRoot.visibility = View.GONE
             binding.textviewNogroups.visibility = View.INVISIBLE
             binding.sadFaceIcon.visibility = View.INVISIBLE
             showWelcomeOverlay(true)
@@ -522,6 +607,9 @@ class GroupList : Fragment() {
         super.onDestroyView()
         scannerDismissJob?.cancel()
         scannerDismissJob = null
+        revampedHubController?.destroy()
+        revampedHubController = null
+        revampedHubRevealed = false
         (activity as? MainActivity)?.setRevampedOverlayChromeMode(false)
         musicServiceConnection?.unsubscribe("root", subscriptionCallback)
         val sharedPref = PreferenceManager.getDefaultSharedPreferences(requireActivity().applicationContext)

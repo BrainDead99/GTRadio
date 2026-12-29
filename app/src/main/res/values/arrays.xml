@@ -1,12 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string-array name="built_in_skin_entries">
-        <item>@string/built_in_skin_classic</item>
+        <item>@string/built_in_skin_revamped</item>
         <item>@string/built_in_skin_modern_head_unit</item>
+        <item>@string/built_in_skin_classic</item>
     </string-array>
     <string-array name="built_in_skin_values">
-        <item>classic</item>
+        <item>revamped</item>
         <item>modern_head_unit</item>
+        <item>classic</item>
     </string-array>
     <string-array name="gen2_broadcast_engine_entries">
         <item>@string/gen2_broadcast_engine_mode_hybrid</item>

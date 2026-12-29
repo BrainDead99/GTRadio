@@ -124,7 +124,7 @@ class MainActivity : AppCompatActivity() {
             if (destination.id == R.id.FirstFragment) {
                 val curSkin = BuiltInSkin.fromPrefs(this)
                 val curDay = SkinStyleTokens.isDayMode(this)
-                if (curSkin != appliedSkin || (curSkin != BuiltInSkin.CLASSIC && curDay != appliedDayMode)) {
+                if (curSkin != appliedSkin || (curSkin == BuiltInSkin.MODERN_HEAD_UNIT && curDay != appliedDayMode)) {
                     recreate()
                     return@addOnDestinationChangedListener
                 }
@@ -276,7 +276,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         val curSkin = BuiltInSkin.fromPrefs(this)
         val curDay = SkinStyleTokens.isDayMode(this)
-        if (curSkin != appliedSkin || (curSkin != BuiltInSkin.CLASSIC && curDay != appliedDayMode)) {
+        if (curSkin != appliedSkin || (curSkin == BuiltInSkin.MODERN_HEAD_UNIT && curDay != appliedDayMode)) {
             recreate()
         }
     }

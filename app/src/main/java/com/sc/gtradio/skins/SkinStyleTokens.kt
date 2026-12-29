@@ -144,6 +144,7 @@ data class SkinStyleTokens(
         }
 
         fun forSkin(skin: BuiltInSkin, isDayMode: Boolean = false): SkinStyleTokens? = when (skin) {
+            BuiltInSkin.REVAMPED,
             BuiltInSkin.CLASSIC -> null
             BuiltInSkin.MODERN_HEAD_UNIT -> if (isDayMode) MODERN_HEAD_UNIT_DAY_TOKENS else MODERN_HEAD_UNIT_TOKENS
         }
