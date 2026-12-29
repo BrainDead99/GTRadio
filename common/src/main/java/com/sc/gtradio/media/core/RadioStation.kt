@@ -95,7 +95,16 @@ private val compressedArtworkCache =
         ): Boolean = size > 32
     }
 
-fun compressArtworkToJpeg(bitmap: Bitmap?, maxDim: Int = 300, quality: Int = 85): ByteArray? {
+const val MEDIA_SESSION_ART_MAX_DIM_PX = 512
+const val MEDIA_SESSION_ART_JPEG_QUALITY = 88
+private const val MEDIA_SESSION_ART_SOFT_CAP_BYTES = 160 * 1024
+private const val MEDIA_SESSION_ART_HARD_CAP_BYTES = 240 * 1024
+
+fun compressArtworkToJpeg(
+    bitmap: Bitmap?,
+    maxDim: Int = MEDIA_SESSION_ART_MAX_DIM_PX,
+    quality: Int = MEDIA_SESSION_ART_JPEG_QUALITY
+): ByteArray? {
     if (bitmap == null || bitmap.isRecycled) return null
     val cacheKey = (System.identityHashCode(bitmap).toLong() shl 32) xor
         ((maxDim.toLong() shl 16) xor quality.toLong())
@@ -106,18 +115,21 @@ fun compressArtworkToJpeg(bitmap: Bitmap?, maxDim: Int = 300, quality: Int = 85)
         }
     }
     return try {
-        val scaled = if (bitmap.width > maxDim || bitmap.height > maxDim) {
-            val scale = maxDim.toFloat() / maxOf(bitmap.width, bitmap.height)
-            val w = (bitmap.width * scale).toInt().coerceAtLeast(1)
-            val h = (bitmap.height * scale).toInt().coerceAtLeast(1)
-            Bitmap.createScaledBitmap(bitmap, w, h, true)
+        val (targetW, targetH) = AlbumArtDownloader.computeScaledDimensions(bitmap.width, bitmap.height, maxDim)
+        val scaled = if (targetW != bitmap.width || targetH != bitmap.height) {
+            Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
         } else {
             bitmap
         }
         val baos = ByteArrayOutputStream()
         scaled.compress(Bitmap.CompressFormat.JPEG, quality, baos)
         var bytes = baos.toByteArray()
-        if (bytes.size > 40 * 1024 && quality > 60) {
+        if (bytes.size > MEDIA_SESSION_ART_SOFT_CAP_BYTES && quality > 75) {
+            baos.reset()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 75, baos)
+            bytes = baos.toByteArray()
+        }
+        if (bytes.size > MEDIA_SESSION_ART_HARD_CAP_BYTES && quality > 60) {
             baos.reset()
             scaled.compress(Bitmap.CompressFormat.JPEG, 60, baos)
             bytes = baos.toByteArray()

@@ -1,5 +1,6 @@
 package com.sc.gtradio
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -8,12 +9,19 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.updatePadding
 import androidx.core.widget.ImageViewCompat
+import androidx.dynamicanimation.animation.DynamicAnimation
+import androidx.dynamicanimation.animation.SpringAnimation
+import androidx.dynamicanimation.animation.SpringForce
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -30,12 +38,15 @@ import com.sc.gtradio.databinding.FragmentGrouplistBinding
 import com.sc.gtradio.databinding.FragmentStationgroupitemBinding
 import com.sc.gtradio.media.MusicServiceConnection
 import com.sc.gtradio.media.SubscriptionCallback
+import com.sc.gtradio.media.core.LibraryScanStage
 import com.sc.gtradio.media.core.RadioTelemetryBridge
 import com.sc.gtradio.skins.BuiltInSkin
 import com.sc.gtradio.skins.SkinStyleTokens
 import com.sc.gtradio.utils.InjectorUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -44,8 +55,11 @@ class GroupList : Fragment() {
     private var _binding: FragmentGrouplistBinding? = null
     private var musicServiceConnection: MusicServiceConnection? = null
     private var isFolderScanPending = false
+    private var isRadarScannerActive = false
     private var hasReceivedNonEmptyOrFinished = false
     private var lastSubmittedChildrenSig: String? = null
+    private var lastHandledManualRescanSeq: Long = 0L
+    private var scannerDismissJob: Job? = null
 
     private fun buildChildrenSignature(children: List<MediaItem>): String {
         if (children.isEmpty()) return ""
@@ -60,7 +74,7 @@ class GroupList : Fragment() {
         override fun onChildrenLoaded(parentId: String, children: List<MediaItem>) {
             if (_binding == null || !isAdded) return
             val sig = buildChildrenSignature(children)
-            if (sig == lastSubmittedChildrenSig && children.isNotEmpty()) {
+            if (sig == lastSubmittedChildrenSig && children.isNotEmpty() && !isRadarScannerActive) {
                 return
             }
             lastSubmittedChildrenSig = sig
@@ -70,36 +84,41 @@ class GroupList : Fragment() {
             if (children.isEmpty()) {
                 binding.stationList.visibility = View.GONE
                 if (hasValidFolder) {
+                    showWelcomeOverlay(false)
                     if (scanActive) {
-                        showLoadingOverlay(true)
+                        if (isRadarScannerActive) {
+                            showRadarScannerOverlay(true)
+                            showLoadingOverlay(false)
+                        } else {
+                            showLoadingOverlay(true)
+                        }
                         binding.textviewNogroups.visibility = View.INVISIBLE
                         binding.sadFaceIcon.visibility = View.INVISIBLE
                     } else {
                         hasReceivedNonEmptyOrFinished = true
+                        finishRadarScannerIfActive()
                         showLoadingOverlay(false)
                         binding.textviewNogroups.visibility = View.VISIBLE
                         binding.sadFaceIcon.visibility = View.VISIBLE
                     }
-                    binding.buttonSelect.visibility = View.GONE
-                    binding.textviewNofolder.visibility = View.GONE
-                    binding.textviewDisclaimer.visibility = View.GONE
                 } else {
                     isFolderScanPending = false
+                    dismissRadarScannerImmediate()
                     showLoadingOverlay(false)
                     binding.textviewNogroups.visibility = View.INVISIBLE
                     binding.sadFaceIcon.visibility = View.INVISIBLE
-                    binding.buttonSelect.visibility = View.VISIBLE
-                    binding.textviewNofolder.visibility = View.VISIBLE
-                    binding.textviewDisclaimer.visibility = View.VISIBLE
+                    showWelcomeOverlay(true)
                 }
             } else {
-                isFolderScanPending = false
-                hasReceivedNonEmptyOrFinished = true
+                val stillScanning = RadioTelemetryBridge.isLibraryScanning.value
+                if (!stillScanning) {
+                    isFolderScanPending = false
+                    hasReceivedNonEmptyOrFinished = true
+                    finishRadarScannerIfActive()
+                }
                 showLoadingOverlay(false)
+                showWelcomeOverlay(false)
                 binding.stationList.visibility = View.VISIBLE
-                binding.buttonSelect.visibility = View.GONE
-                binding.textviewNofolder.visibility = View.GONE
-                binding.textviewDisclaimer.visibility = View.GONE
                 binding.textviewNogroups.visibility = View.INVISIBLE
                 binding.sadFaceIcon.visibility = View.INVISIBLE
             }
@@ -138,17 +157,25 @@ class GroupList : Fragment() {
         }
         GTRadioLogger.log("GroupList: Folder selected: $result")
         try {
-            activity?.contentResolver?.takePersistableUriPermission(result, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        } catch (e: Exception) {
-            GTRadioLogger.log("GroupList: takePersistableUriPermission error", e)
+            activity?.contentResolver?.takePersistableUriPermission(
+                result,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        } catch (_: Exception) {
+            try {
+                activity?.contentResolver?.takePersistableUriPermission(result, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (e: Exception) {
+                GTRadioLogger.log("GroupList: takePersistableUriPermission error", e)
+            }
         }
+        isFolderScanPending = true
+        hasReceivedNonEmptyOrFinished = false
+        startRadarScannerForScan()
         val sharedPref = activity?.applicationContext?.let { PreferenceManager.getDefaultSharedPreferences(it) }
         with(sharedPref?.edit()) {
             this?.putString(getString(R.string.radio_folders_uri_key), result.toString())
             this?.apply()
         }
-        isFolderScanPending = true
-        hasReceivedNonEmptyOrFinished = false
         updateLibrarySelectedComponents()
         reloadRootSubscription()
     }
@@ -165,16 +192,86 @@ class GroupList : Fragment() {
 
     private fun reloadRootSubscription() {
         if (_binding != null && hasValidLibraryPermission() && listAdapter.currentList.isEmpty()) {
-            showLoadingOverlay(true)
+            if (isRadarScannerActive) {
+                showRadarScannerOverlay(true)
+            } else {
+                showLoadingOverlay(true)
+            }
         }
         musicServiceConnection?.unsubscribe("root", subscriptionCallback)
         musicServiceConnection?.subscribe("root", subscriptionCallback)
     }
 
+    private fun startRadarScannerForScan() {
+        val b = _binding ?: return
+        scannerDismissJob?.cancel()
+        scannerDismissJob = null
+        isRadarScannerActive = true
+        b.revampedScannerOverlay.alpha = 1f
+        b.revampedScannerOverlay.resetForNewScan()
+        showWelcomeOverlay(false)
+        showLoadingOverlay(false)
+        showRadarScannerOverlay(true)
+    }
+
+    private fun finishRadarScannerIfActive() {
+        if (!isRadarScannerActive) return
+        val b = _binding ?: return
+        if (scannerDismissJob?.isActive == true) return
+        b.revampedScannerOverlay.setScanStage(LibraryScanStage.COMPLETE)
+        scannerDismissJob = viewLifecycleOwner.lifecycleScope.launch {
+            delay(380L)
+            val currentBinding = _binding ?: return@launch
+            currentBinding.revampedScannerOverlay.animate()
+                .alpha(0f)
+                .setDuration(220L)
+                .withEndAction {
+                    if (_binding != null) {
+                        isRadarScannerActive = false
+                        currentBinding.revampedScannerOverlay.visibility = View.GONE
+                        currentBinding.revampedScannerOverlay.alpha = 1f
+                        syncRevampedChromeMode()
+                    }
+                }
+                .start()
+        }
+    }
+
+    private fun dismissRadarScannerImmediate() {
+        scannerDismissJob?.cancel()
+        scannerDismissJob = null
+        isRadarScannerActive = false
+        _binding?.revampedScannerOverlay?.apply {
+            animate().cancel()
+            visibility = View.GONE
+            alpha = 1f
+        }
+        syncRevampedChromeMode()
+    }
+
+    private fun showWelcomeOverlay(show: Boolean) {
+        val b = _binding ?: return
+        b.welcomeOverlay.visibility = if (show) View.VISIBLE else View.GONE
+        syncRevampedChromeMode()
+    }
+
+    private fun showRadarScannerOverlay(show: Boolean) {
+        val b = _binding ?: return
+        b.revampedScannerOverlay.visibility = if (show) View.VISIBLE else View.GONE
+        syncRevampedChromeMode()
+    }
+
+    private fun syncRevampedChromeMode() {
+        val b = _binding ?: return
+        val overlayVisible = b.welcomeOverlay.visibility == View.VISIBLE ||
+            b.revampedScannerOverlay.visibility == View.VISIBLE
+        (activity as? MainActivity)?.setRevampedOverlayChromeMode(overlayVisible)
+    }
+
     private fun showLoadingOverlay(show: Boolean) {
         val b = _binding ?: return
         val ctx = context ?: return
-        if (!show) {
+        if (!show || isRadarScannerActive) {
             b.groupLoadingProgress.visibility = View.GONE
             b.skinBootOverlay.visibility = View.GONE
             return
@@ -208,16 +305,70 @@ class GroupList : Fragment() {
             musicServiceConnection = InjectorUtils.provideMusicServiceConnection(requireContext())
         }
 
+        lastHandledManualRescanSeq = RadioTelemetryBridge.manualRescanSequence.value
         _binding = FragmentGrouplistBinding.inflate(inflater, container, false)
         return binding.root
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        binding.buttonSelect.setOnClickListener {
-            GTRadioLogger.log("GroupList: Select button tapped, launching folder picker.")
+
+        val density = resources.displayMetrics.density
+        val basePadH = (24f * density).roundToInt()
+        val basePadTop = (36f * density).roundToInt()
+        val basePadBottom = (28f * density).roundToInt()
+        ViewCompat.setOnApplyWindowInsetsListener(binding.welcomeOverlay) { _, insets ->
+            val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            binding.welcomeContentContainer.updatePadding(
+                left = basePadH + sys.left,
+                top = basePadTop + sys.top,
+                right = basePadH + sys.right,
+                bottom = basePadBottom + sys.bottom
+            )
+            insets
+        }
+
+        // Tactile SpringAnimation press feedback on the Select Audio Folder CTA pill
+        val ctaBtn = binding.welcomeSelectFolderBtn
+        val scaleDownX = SpringAnimation(ctaBtn, DynamicAnimation.SCALE_X, 0.96f).apply {
+            spring.dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY
+            spring.stiffness = 650f
+        }
+        val scaleDownY = SpringAnimation(ctaBtn, DynamicAnimation.SCALE_Y, 0.96f).apply {
+            spring.dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY
+            spring.stiffness = 650f
+        }
+        val scaleUpX = SpringAnimation(ctaBtn, DynamicAnimation.SCALE_X, 1.0f).apply {
+            spring.dampingRatio = 0.55f
+            spring.stiffness = 420f
+        }
+        val scaleUpY = SpringAnimation(ctaBtn, DynamicAnimation.SCALE_Y, 1.0f).apply {
+            spring.dampingRatio = 0.55f
+            spring.stiffness = 420f
+        }
+        ctaBtn.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    scaleUpX.cancel()
+                    scaleUpY.cancel()
+                    scaleDownX.start()
+                    scaleDownY.start()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    scaleDownX.cancel()
+                    scaleDownY.cancel()
+                    scaleUpX.start()
+                    scaleUpY.start()
+                }
+            }
+            false
+        }
+        ctaBtn.setOnClickListener {
+            GTRadioLogger.log("GroupList: Select Audio Folder CTA tapped, launching SAF folder picker.")
             permissionResultLauncher.launch(null)
         }
+
         binding.stationList.layoutManager = LinearLayoutManager(context)
         binding.stationList.adapter = listAdapter
         applySkinTokens()
@@ -225,23 +376,53 @@ class GroupList : Fragment() {
 
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                var wasScanning = RadioTelemetryBridge.isLibraryScanning.value
-                RadioTelemetryBridge.isLibraryScanning.collect { scanning ->
-                    if (_binding == null || !isAdded) return@collect
-                    if (scanning) {
-                        isFolderScanPending = true
-                        if (hasValidLibraryPermission() && listAdapter.currentList.isEmpty()) {
-                            showLoadingOverlay(true)
-                            binding.textviewNogroups.visibility = View.INVISIBLE
-                            binding.sadFaceIcon.visibility = View.INVISIBLE
-                        }
-                    } else if (wasScanning) {
-                        isFolderScanPending = false
-                        if (hasValidLibraryPermission() && listAdapter.currentList.isEmpty()) {
+                launch {
+                    RadioTelemetryBridge.manualRescanSequence.collect { seq ->
+                        if (_binding == null || !isAdded) return@collect
+                        if (seq > lastHandledManualRescanSeq && hasValidLibraryPermission()) {
+                            lastHandledManualRescanSeq = seq
+                            isFolderScanPending = true
+                            hasReceivedNonEmptyOrFinished = false
+                            startRadarScannerForScan()
                             reloadRootSubscription()
                         }
                     }
-                    wasScanning = scanning
+                }
+                launch {
+                    RadioTelemetryBridge.scanStage.collect { stage ->
+                        if (_binding == null || !isAdded) return@collect
+                        if (isRadarScannerActive) {
+                            binding.revampedScannerOverlay.setScanStage(stage)
+                        }
+                    }
+                }
+                launch {
+                    var wasScanning = RadioTelemetryBridge.isLibraryScanning.value
+                    RadioTelemetryBridge.isLibraryScanning.collect { scanning ->
+                        if (_binding == null || !isAdded) return@collect
+                        if (scanning) {
+                            isFolderScanPending = true
+                            if (hasValidLibraryPermission()) {
+                                // Show the Frequency-Radar Scanner whenever a real SAF scan (cache MISS) runs
+                                if (!isRadarScannerActive) {
+                                    startRadarScannerForScan()
+                                    binding.revampedScannerOverlay.setScanStage(RadioTelemetryBridge.scanStage.value)
+                                }
+                                binding.textviewNogroups.visibility = View.INVISIBLE
+                                binding.sadFaceIcon.visibility = View.INVISIBLE
+                            }
+                        } else if (wasScanning) {
+                            isFolderScanPending = false
+                            if (hasValidLibraryPermission()) {
+                                if (listAdapter.currentList.isEmpty()) {
+                                    reloadRootSubscription()
+                                } else {
+                                    finishRadarScannerIfActive()
+                                }
+                            }
+                        }
+                        wasScanning = scanning
+                    }
                 }
             }
         }
@@ -256,7 +437,15 @@ class GroupList : Fragment() {
     override fun onResume() {
         super.onResume()
         applySkinTokens()
-        updateLibrarySelectedComponents()
+        if (RadioTelemetryBridge.manualRescanSequence.value > lastHandledManualRescanSeq && hasValidLibraryPermission()) {
+            lastHandledManualRescanSeq = RadioTelemetryBridge.manualRescanSequence.value
+            isFolderScanPending = true
+            hasReceivedNonEmptyOrFinished = false
+            startRadarScannerForScan()
+            reloadRootSubscription()
+        } else {
+            updateLibrarySelectedComponents()
+        }
     }
 
     private fun applySkinTokens() {
@@ -267,11 +456,7 @@ class GroupList : Fragment() {
         if (tokens == null) return
 
         b.root.setBackgroundColor(tokens.windowBg)
-        b.textviewNofolder.setTextColor(tokens.textPrimary)
-        b.textviewDisclaimer.setTextColor(tokens.textSecondary)
         b.textviewNogroups.setTextColor(tokens.textSecondary)
-        b.buttonSelect.backgroundTintList = ColorStateList.valueOf(tokens.accentColor)
-        b.buttonSelect.setTextColor(tokens.windowBg)
         b.groupLoadingProgress.indeterminateTintList = ColorStateList.valueOf(tokens.accentColor)
 
         val density = ctx.resources.displayMetrics.density
@@ -303,20 +488,27 @@ class GroupList : Fragment() {
                 }
             }
             isFolderScanPending = false
+            dismissRadarScannerImmediate()
             showLoadingOverlay(false)
             binding.stationList.visibility = View.GONE
-            binding.buttonSelect.visibility = View.VISIBLE
-            binding.textviewNofolder.visibility = View.VISIBLE
-            binding.textviewDisclaimer.visibility = View.VISIBLE
             binding.textviewNogroups.visibility = View.INVISIBLE
             binding.sadFaceIcon.visibility = View.INVISIBLE
+            showWelcomeOverlay(true)
         } else {
-            binding.buttonSelect.visibility = View.GONE
-            binding.textviewNofolder.visibility = View.GONE
-            binding.textviewDisclaimer.visibility = View.GONE
+            showWelcomeOverlay(false)
             if (listAdapter.currentList.isEmpty()) {
-                val scanActive = isFolderScanPending || RadioTelemetryBridge.isLibraryScanning.value || !hasReceivedNonEmptyOrFinished
-                showLoadingOverlay(scanActive)
+                val activeSafScan = RadioTelemetryBridge.isLibraryScanning.value
+                if (activeSafScan && !isRadarScannerActive) {
+                    startRadarScannerForScan()
+                    binding.revampedScannerOverlay.setScanStage(RadioTelemetryBridge.scanStage.value)
+                }
+                val scanActive = isFolderScanPending || activeSafScan || !hasReceivedNonEmptyOrFinished
+                if (isRadarScannerActive) {
+                    showRadarScannerOverlay(true)
+                    showLoadingOverlay(false)
+                } else {
+                    showLoadingOverlay(scanActive)
+                }
                 binding.stationList.visibility = View.GONE
                 if (scanActive) {
                     binding.textviewNogroups.visibility = View.INVISIBLE
@@ -328,6 +520,9 @@ class GroupList : Fragment() {
 
     override fun onDestroyView() {
         super.onDestroyView()
+        scannerDismissJob?.cancel()
+        scannerDismissJob = null
+        (activity as? MainActivity)?.setRevampedOverlayChromeMode(false)
         musicServiceConnection?.unsubscribe("root", subscriptionCallback)
         val sharedPref = PreferenceManager.getDefaultSharedPreferences(requireActivity().applicationContext)
         sharedPref.unregisterOnSharedPreferenceChangeListener(sharedPrefListener)

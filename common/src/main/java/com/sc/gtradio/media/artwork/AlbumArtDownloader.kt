@@ -32,6 +32,9 @@ data class CandidateResult(
 
 object AlbumArtDownloader {
 
+    const val CACHE_MAX_DIMENSION_PX = 600
+    const val CACHE_JPEG_QUALITY = 90
+
     @Volatile
     var appContext: Context? = null
 
@@ -598,17 +601,54 @@ object AlbumArtDownloader {
         return score
     }
 
+    fun upgradeItunesArtworkUrl(rawUrl: String): String {
+        if (rawUrl.isBlank()) return ""
+        return rawUrl
+            .replace("100x100bb.jpg", "600x600bb.jpg")
+            .replace("100x100bb", "600x600bb")
+            .replace("300x300bb.jpg", "600x600bb.jpg")
+            .replace("300x300bb", "600x600bb")
+    }
+
+    fun selectBestDeezerCoverUrl(
+        coverBig: String?,
+        coverXl: String?,
+        coverMedium: String?
+    ): String {
+        if (!coverXl.isNullOrBlank()) return coverXl
+        if (!coverBig.isNullOrBlank()) return coverBig
+        return coverMedium.orEmpty()
+    }
+
+    fun buildCoverArtArchiveUrl(releaseMbid: String): String {
+        return "https://coverartarchive.org/release/$releaseMbid/front-500"
+    }
+
+    fun computeScaledDimensions(
+        width: Int,
+        height: Int,
+        maxDim: Int = CACHE_MAX_DIMENSION_PX
+    ): Pair<Int, Int> {
+        val safeW = width.coerceAtLeast(1)
+        val safeH = height.coerceAtLeast(1)
+        val limit = maxDim.coerceAtLeast(1)
+        if (safeW <= limit && safeH <= limit) {
+            return Pair(safeW, safeH)
+        }
+        val scale = limit.toFloat() / maxOf(safeW, safeH).toFloat()
+        val targetW = (safeW * scale).toInt().coerceAtLeast(1)
+        val targetH = (safeH * scale).toInt().coerceAtLeast(1)
+        return Pair(targetW, targetH)
+    }
+
     fun saveCompressedCover(dir: File, key: String, imageBytes: ByteArray, albumName: String): Boolean {
         if (imageBytes.isEmpty()) return false
         val bmp = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size) ?: return false
         return try {
             val width = bmp.width
             val height = bmp.height
-            val finalBmp: Bitmap = if (width > 300 || height > 300) {
-                val maxDim = maxOf(width, height)
-                val scale = 300f / maxDim
-                val targetW = (width * scale).toInt().coerceAtLeast(1)
-                val targetH = (height * scale).toInt().coerceAtLeast(1)
+            val (targetW, targetH) = computeScaledDimensions(width, height, CACHE_MAX_DIMENSION_PX)
+            val finalBmp: Bitmap = if (targetW != width || targetH != height) {
                 Bitmap.createScaledBitmap(bmp, targetW, targetH, true)
             } else {
                 bmp
@@ -617,7 +657,7 @@ object AlbumArtDownloader {
             val jpgFile = File(dir, "$key.jpg")
             val txtFile = File(dir, "$key.txt")
             FileOutputStream(jpgFile).use { out ->
-                finalBmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                finalBmp.compress(Bitmap.CompressFormat.JPEG, CACHE_JPEG_QUALITY, out)
             }
             if (albumName.isNotBlank()) {
                 val cleanAlbum = cleanCollectionName(albumName)
@@ -825,8 +865,7 @@ object AlbumArtDownloader {
             if (score > bestScore) {
                 val art100 = item.optString("artworkUrl100", "")
                 if (art100.isNotBlank()) {
-                    val artUrl = art100.replace("100x100bb.jpg", "300x300bb.jpg")
-                        .replace("100x100bb", "300x300bb")
+                    val artUrl = upgradeItunesArtworkUrl(art100)
                     bestScore = score
                     bestResult = CandidateResult(
                         source = "iTunes (Album)",
@@ -912,9 +951,11 @@ object AlbumArtDownloader {
             )
 
             if (score > bestScore) {
-                val artUrl = item.optString("cover_medium", "").ifBlank {
-                    item.optString("cover_big", "")
-                }
+                val artUrl = selectBestDeezerCoverUrl(
+                    coverBig = item.optString("cover_big", ""),
+                    coverXl = item.optString("cover_xl", ""),
+                    coverMedium = item.optString("cover_medium", "")
+                )
                 if (artUrl.isNotBlank()) {
                     bestScore = score
                     bestResult = CandidateResult(
@@ -1022,8 +1063,7 @@ object AlbumArtDownloader {
             if (score > bestScore) {
                 val art100 = item.optString("artworkUrl100", "")
                 if (art100.isNotBlank()) {
-                    val artUrl = art100.replace("100x100bb.jpg", "300x300bb.jpg")
-                        .replace("100x100bb", "300x300bb")
+                    val artUrl = upgradeItunesArtworkUrl(art100)
                     bestScore = score
                     bestResult = CandidateResult(
                         source = "iTunes",
@@ -1109,9 +1149,11 @@ object AlbumArtDownloader {
             )
 
             if (score > bestScore) {
-                val artUrl = albumObj?.optString("cover_medium", "")?.ifBlank {
-                    albumObj.optString("cover_big", "")
-                } ?: ""
+                val artUrl = selectBestDeezerCoverUrl(
+                    coverBig = albumObj?.optString("cover_big", ""),
+                    coverXl = albumObj?.optString("cover_xl", ""),
+                    coverMedium = albumObj?.optString("cover_medium", "")
+                )
                 if (artUrl.isNotBlank()) {
                     bestScore = score
                     bestResult = CandidateResult(
@@ -1205,7 +1247,7 @@ object AlbumArtDownloader {
                 )
 
                 if (score > bestScore) {
-                    val caaUrl = "https://coverartarchive.org/release/$mbid/front-250"
+                    val caaUrl = buildCoverArtArchiveUrl(mbid)
                     bestScore = score
                     bestResult = CandidateResult(
                         source = "MusicBrainz",

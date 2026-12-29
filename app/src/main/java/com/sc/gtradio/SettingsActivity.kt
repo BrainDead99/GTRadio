@@ -38,6 +38,7 @@ import androidx.preference.PreferenceScreen
 import com.sc.gtradio.common.DynamicThemeManager
 import com.sc.gtradio.common.GTRadioLogger
 import com.sc.gtradio.media.core.LibraryIndexCache
+import com.sc.gtradio.media.core.RadioTelemetryBridge
 import com.sc.gtradio.media.core.TracklistCatalogCache
 import com.sc.gtradio.media.rpf3.Rpf3KeyManager
 import com.sc.gtradio.media.rpf3.Rpf3MetadataRepository
@@ -208,6 +209,7 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
                 try { activity?.contentResolver?.takePersistableUriPermission(result, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
             }
             val sharedPref = activity?.applicationContext?.let { PreferenceManager.getDefaultSharedPreferences(it) }
+            RadioTelemetryBridge.notifyManualRescanRequested()
             with(sharedPref?.edit()) {
                 this?.putString(getString(R.string.radio_folders_uri_key), result.toString())
                 this?.apply()
@@ -242,27 +244,7 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
                 lifecycleScope.launch(Dispatchers.IO) {
                     DynamicThemeManager.forceRescan(ctx)
                     withContext(Dispatchers.Main.immediate) {
-                        val rescanPref = findPreference<Preference>("rescan_library_themes")
-            rescanPref?.setOnPreferenceClickListener {
-                val ctx = context?.applicationContext ?: return@setOnPreferenceClickListener true
-                rescanPref.summary = "Rescanning audio library & themes..."
-                Toast.makeText(ctx, "Rescanning audio library & themes...", Toast.LENGTH_SHORT).show()
-                lifecycleScope.launch(Dispatchers.IO) {
-                    LibraryIndexCache.invalidate(ctx)
-                    DynamicThemeManager.invalidateCache(ctx)
-                    TracklistCatalogCache.invalidateAll(ctx)
-                    PreferenceManager.getDefaultSharedPreferences(ctx)
-                        .edit()
-                        .putLong("library_rescan_requested_at", System.currentTimeMillis())
-                        .apply()
-                    withContext(Dispatchers.Main.immediate) {
-                        rescanPref.summary = getString(R.string.rescan_library_summary)
-                    }
-                }
-                true
-            }
-
-            val themePathPref = findPreference<Preference>(getString(R.string.dynamic_theme_uri_key))
+                        val themePathPref = findPreference<Preference>(getString(R.string.dynamic_theme_uri_key))
                         themePathPref?.summary = result.toString()
                     }
                 }
@@ -451,7 +433,7 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
             rescanPref?.setOnPreferenceClickListener {
                 val ctx = context?.applicationContext ?: return@setOnPreferenceClickListener true
                 rescanPref.summary = "Rescanning audio library & themes..."
-                Toast.makeText(ctx, "Rescanning audio library & themes...", Toast.LENGTH_SHORT).show()
+                RadioTelemetryBridge.notifyManualRescanRequested()
                 lifecycleScope.launch(Dispatchers.IO) {
                     LibraryIndexCache.invalidate(ctx)
                     DynamicThemeManager.invalidateCache(ctx)
@@ -462,6 +444,7 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
                         .apply()
                     withContext(Dispatchers.Main.immediate) {
                         rescanPref.summary = getString(R.string.rescan_library_summary)
+                        activity?.finish()
                     }
                 }
                 true

@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">GTRadio</string>
+    <string name="app_name">GTRadio Revamped</string>
     <string name="action_settings">Settings</string>
     <string name="radio_list_label">Stations</string>
     <string name="select">Select</string>
@@ -109,4 +109,16 @@
     <string name="tracklist_empty_series">No supported Gen2/Gen3 music libraries found.</string>
     <string name="tracklist_empty_stations">No discrete music stations available in this series.</string>
     <string name="tracklist_empty_songs">No clean songs found for this station.</string>
+
+    <string name="revamped_brand_title">GTRadio</string>
+    <string name="revamped_brand_subtitle">REVAMPED</string>
+    <string name="welcome_title">Welcome to GTRadio</string>
+    <string name="welcome_subtitle">Choose your root audio folder to discover stations, tracklists, and themes.</string>
+    <string name="welcome_legal_notice">No audio files are included. Please provide your own legally owned game audio files.</string>
+    <string name="welcome_select_folder_cta">Select Audio Folder</string>
+    <string name="welcome_formats_hint">Supports raw archives, streams &amp; custom folders</string>
+    <string name="scanner_title">Scanning Audio Library</string>
+    <string name="scanner_stage_stations">Stations &amp; Broadcasts</string>
+    <string name="scanner_stage_metadata">Tracklists &amp; Metadata</string>
+    <string name="scanner_stage_themes">Themes &amp; Icons</string>
 </resources>

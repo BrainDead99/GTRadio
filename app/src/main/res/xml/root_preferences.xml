@@ -43,7 +43,7 @@
         app:iconSpaceReserved="false"
         app:title="@string/theme_header">
         <SwitchPreference
-            android:defaultValue="true"
+            android:defaultValue="false"
             app:iconSpaceReserved="false"
             android:key="@string/enable_dynamic_theme_key"
             android:summary="@string/enable_dynamic_theme_summary"

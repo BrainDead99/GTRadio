@@ -2479,15 +2479,12 @@ open class GTRadioMusicService : MediaLibraryService() {
 
             val scanStart = System.currentTimeMillis()
             if (currentUri.isNotBlank()) {
-                RadioTelemetryBridge.setLibraryScanning(true)
+                RadioTelemetryBridge.updateScanStage(LibraryScanStage.SCANNING_STATIONS)
             }
-            // Launch hints & theme pack discovery asynchronously — NEVER block fresh-install scanning
+            // Launch hints asynchronously — NEVER block fresh-install scanning
             AlbumHintRepository.ensureLoadedAsync(applicationContext, serviceScope)
             val themeUri = PreferenceManager.getDefaultSharedPreferences(applicationContext)
                 .getString(applicationContext.getString(R.string.dynamic_theme_uri_key), null)
-            DynamicThemeManager.refreshIfNeededAsync(applicationContext, serviceScope, themeUri) {
-                patchGroupArtworkFromThemeCache()
-            }
 
             try {
                 if (currentUri.isBlank()) {
@@ -2500,6 +2497,7 @@ open class GTRadioMusicService : MediaLibraryService() {
                         groupsLoaded = true
                         cacheHydrated = true
                     }
+                    RadioTelemetryBridge.resetScanTelemetry()
                     return@withLock
                 }
 
@@ -2564,11 +2562,31 @@ open class GTRadioMusicService : MediaLibraryService() {
                     }
                 )
 
+                // Stage 2: Tracklists & Metadata hydration
+                RadioTelemetryBridge.updateScanStage(LibraryScanStage.SCANNING_METADATA)
+                TalkShowRepository.ensureLoaded(applicationContext)
+                BroadcastAtmosphereClock.ensureEraRegionsLoaded(applicationContext)
+
+                // Stage 3: Themes & Icons discovery (bounded so slow storage never blocks boot)
+                RadioTelemetryBridge.updateScanStage(LibraryScanStage.SCANNING_THEMES)
+                withTimeoutOrNull(4_000L) {
+                    withContext(Dispatchers.IO) {
+                        DynamicThemeManager.refreshIfNeeded(applicationContext, themeUri)
+                    }
+                } ?: run {
+                    DynamicThemeManager.refreshIfNeededAsync(applicationContext, serviceScope, themeUri) {
+                        patchGroupArtworkFromThemeCache()
+                    }
+                }
+
                 val scanElapsed = System.currentTimeMillis() - scanStart
                 synchronized(this) {
                     if (progressiveGroups.isEmpty() && discovered.isNotEmpty()) {
                         progressiveGroups.addAll(discovered)
                         progressiveGroups.sortBy { it.groupName }
+                    }
+                    for (g in progressiveGroups) {
+                        g.applyThemeArtworkFromCache(applicationContext)
                     }
                     stationGroups = ArrayList(progressiveGroups)
                     fullStationList = ArrayList(progressiveGroups.flatMap { it.stationList })
@@ -2584,13 +2602,16 @@ open class GTRadioMusicService : MediaLibraryService() {
                     LibraryIndexCache.saveCache(
                         context = applicationContext,
                         rootUri = currentUri,
-                        groups = discovered,
+                        groups = synchronized(this) { ArrayList(stationGroups) },
                         audioDirUri = discoveredAudioUri,
                         topLevelFolders = discoveredTopFolders
                     )
                 }
+                RadioTelemetryBridge.updateScanStage(LibraryScanStage.COMPLETE)
             } finally {
-                RadioTelemetryBridge.setLibraryScanning(false)
+                if (RadioTelemetryBridge.isLibraryScanning.value) {
+                    RadioTelemetryBridge.setLibraryScanning(false)
+                }
             }
         }
     }

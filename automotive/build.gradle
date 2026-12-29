@@ -7,7 +7,7 @@ android {
     compileSdk 36
 
     defaultConfig {
-        applicationId 'com.sc.automotive'
+        applicationId 'com.sc.gtradio.revamped'
         minSdk 28
         targetSdk 36
         versionCode 34010102  //Scheme (all two-digit numbers): <api_version><app_major_version><app_minor_version><app_patch_version>

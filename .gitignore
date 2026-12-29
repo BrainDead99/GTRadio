@@ -42,6 +42,7 @@ output-metadata.json
 #NDK
 obj/
 .externalNativeBuild
+.cxx/
 
 #Other IDEs
 .vs

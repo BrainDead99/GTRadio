@@ -7,7 +7,7 @@ android {
     compileSdk 36
 
     defaultConfig {
-        applicationId "com.sc.gtradio"
+        applicationId "com.sc.gtradio.revamped"
         minSdk 28
         targetSdk 36
         versionCode 34010102  //Scheme (all two-digit numbers): <api_version><app_major_version><app_minor_version><app_patch_version>
@@ -79,6 +79,9 @@ dependencies {
     implementation libs.kotlinx.coroutines.android
     implementation libs.androidx.documentfile
     implementation libs.androidx.viewpager2
+    implementation libs.androidx.core.splashscreen
+    implementation libs.androidx.dynamicanimation.ktx
+    implementation libs.androidx.palette.ktx
     implementation project(path: ':common')
     testImplementation libs.junit
     androidTestImplementation libs.androidx.test.ext.junit

@@ -609,12 +609,23 @@ object DynamicThemeManager {
         "meditation" to "selfactualizationfm"
     )
 
+    const val DEFAULT_DYNAMIC_THEME_ENABLED = false
+
+    internal fun resolveDynamicThemeEnabled(
+        hasPrimaryKey: Boolean,
+        primaryValue: Boolean,
+        legacyValue: Boolean
+    ): Boolean {
+        return if (hasPrimaryKey) primaryValue else legacyValue
+    }
+
     fun isDynamicThemeEnabled(context: Context): Boolean {
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
-        if (prefs.contains("enable_dynamic_theme_ui")) {
-            return prefs.getBoolean("enable_dynamic_theme_ui", true)
-        }
-        return prefs.getBoolean("dynamic_theme_enabled", true)
+        return resolveDynamicThemeEnabled(
+            hasPrimaryKey = prefs.contains("enable_dynamic_theme_ui"),
+            primaryValue = prefs.getBoolean("enable_dynamic_theme_ui", DEFAULT_DYNAMIC_THEME_ENABLED),
+            legacyValue = prefs.getBoolean("dynamic_theme_enabled", DEFAULT_DYNAMIC_THEME_ENABLED)
+        )
     }
 
     fun invalidateCache(context: Context? = null) {

@@ -24,6 +24,14 @@ data class RadioHardwareTelemetry(
     val activeStationId: String? = null
 )
 
+enum class LibraryScanStage(val progressFraction: Float) {
+    IDLE(0f),
+    SCANNING_STATIONS(0.28f),
+    SCANNING_METADATA(0.66f),
+    SCANNING_THEMES(0.88f),
+    COMPLETE(1.0f)
+}
+
 /**
  * In-process telemetry and zero-allocation visualizer bridge between `:common` playback engine
  * and `:app` UI skins. Avoids Media3 `setSessionExtras()` Binder IPC overhead.
@@ -40,8 +48,47 @@ object RadioTelemetryBridge {
     private val _isLibraryScanning = MutableStateFlow(false)
     val isLibraryScanning: StateFlow<Boolean> = _isLibraryScanning.asStateFlow()
 
+    private val _scanStage = MutableStateFlow(LibraryScanStage.IDLE)
+    val scanStage: StateFlow<LibraryScanStage> = _scanStage.asStateFlow()
+
+    private val _manualRescanSequence = MutableStateFlow(0L)
+    val manualRescanSequence: StateFlow<Long> = _manualRescanSequence.asStateFlow()
+
     fun setLibraryScanning(scanning: Boolean) {
         _isLibraryScanning.value = scanning
+        if (scanning) {
+            if (_scanStage.value == LibraryScanStage.IDLE || _scanStage.value == LibraryScanStage.COMPLETE) {
+                _scanStage.value = LibraryScanStage.SCANNING_STATIONS
+            }
+        } else {
+            if (_scanStage.value != LibraryScanStage.IDLE) {
+                _scanStage.value = LibraryScanStage.COMPLETE
+            }
+        }
+    }
+
+    fun updateScanStage(stage: LibraryScanStage) {
+        _scanStage.value = stage
+        when (stage) {
+            LibraryScanStage.SCANNING_STATIONS,
+            LibraryScanStage.SCANNING_METADATA,
+            LibraryScanStage.SCANNING_THEMES -> _isLibraryScanning.value = true
+            LibraryScanStage.IDLE,
+            LibraryScanStage.COMPLETE -> _isLibraryScanning.value = false
+        }
+    }
+
+    fun notifyManualRescanRequested(): Long {
+        val next = _manualRescanSequence.value + 1L
+        _manualRescanSequence.value = next
+        _scanStage.value = LibraryScanStage.SCANNING_STATIONS
+        _isLibraryScanning.value = true
+        return next
+    }
+
+    fun resetScanTelemetry() {
+        _isLibraryScanning.value = false
+        _scanStage.value = LibraryScanStage.IDLE
     }
 
     // Cooperative playback-priority gate so background archive pre-warming immediately yields

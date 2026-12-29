@@ -7,48 +7,7 @@
     android:layout_margin="0dp"
     tools:context=".GroupList">
 
-    <TextView
-        android:id="@+id/textview_nofolder"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="@string/no_folder_selected"
-        app:layout_constraintBottom_toTopOf="@id/button_select"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintVertical_chainStyle="packed"
-        android:visibility="invisible" />
-
-    <Button
-        android:id="@+id/button_select"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        android:text="@string/select"
-        app:layout_constraintBottom_toTopOf="@+id/textview_disclaimer"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/textview_nofolder"
-        android:visibility="invisible" />
-
-    <TextView
-        android:id="@+id/textview_disclaimer"
-        android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        android:layout_marginStart="32dp"
-        android:layout_marginEnd="32dp"
-        android:layout_marginTop="20dp"
-        android:gravity="center"
-        android:textSize="12sp"
-        android:lineSpacingExtra="3dp"
-        android:textColor="?android:attr/textColorSecondary"
-        android:text="@string/library_setup_disclaimer"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/button_select"
-        android:visibility="invisible" />
-
+    <!-- Empty library fallback (shown only when a valid folder has zero groups after scan) -->
     <androidx.constraintlayout.widget.ConstraintLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"
@@ -63,12 +22,13 @@
             android:visibility="invisible"
             app:layout_constraintBottom_toTopOf="@id/textview_nogroups"
             app:layout_constraintEnd_toEndOf="parent"
-            app:layout_constraintStart_toStartOf="parent"/>
+            app:layout_constraintStart_toStartOf="parent" />
 
         <TextView
             android:id="@+id/textview_nogroups"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:gravity="center"
             android:text="@string/no_groups_available"
             android:visibility="invisible"
             app:layout_constraintBottom_toBottomOf="parent"
@@ -77,24 +37,26 @@
             app:layout_constraintTop_toTopOf="parent" />
     </androidx.constraintlayout.widget.ConstraintLayout>
 
+    <!-- Main Series Library List -->
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/station_list"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintBottom_toBottomOf="parent"/>
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
 
+    <!-- Classic quick warm-boot spinner (non-scan brief hydration fallback) -->
     <ProgressBar
         android:id="@+id/groupLoadingProgress"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:visibility="gone"
-        app:layout_constraintTop_toTopOf="parent"
         app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintEnd_toEndOf="parent" />
+        app:layout_constraintTop_toTopOf="parent" />
 
-    <!-- Modern Head Unit Boot / Initializing Overlay -->
+    <!-- Modern Head Unit Boot / Initializing Overlay (warm boot only) -->
     <LinearLayout
         android:id="@+id/skinBootOverlay"
         android:layout_width="0dp"
@@ -136,5 +98,158 @@
             android:layout_marginTop="14dp"
             android:indeterminate="true" />
     </LinearLayout>
+
+    <!-- First-Install Welcome & Audio Folder Setup Screen (shown only when radio_folders_uri is unset) -->
+    <FrameLayout
+        android:id="@+id/welcomeOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#FFFFFF"
+        android:clickable="true"
+        android:focusable="true"
+        android:visibility="gone">
+
+        <com.sc.gtradio.ui.RevampedAuroraBackgroundView
+            android:id="@+id/welcomeAuroraBackground"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clipToPadding="false"
+            android:fillViewport="true"
+            android:overScrollMode="never">
+
+            <LinearLayout
+                android:id="@+id/welcomeContentContainer"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_horizontal"
+                android:orientation="vertical"
+                android:paddingHorizontal="24dp"
+                android:paddingTop="36dp"
+                android:paddingBottom="28dp">
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1.15" />
+
+                <ImageView
+                    android:id="@+id/welcomeEmblem"
+                    android:layout_width="136dp"
+                    android:layout_height="136dp"
+                    android:contentDescription="@string/app_name"
+                    android:src="@drawable/ic_revamped_emblem" />
+
+                <TextView
+                    android:id="@+id/welcomeTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="20dp"
+                    android:gravity="center"
+                    android:text="@string/welcome_title"
+                    android:textColor="#0F0D1A"
+                    android:textSize="28sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/welcomeSubtitle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginHorizontal="12dp"
+                    android:layout_marginTop="10dp"
+                    android:gravity="center"
+                    android:lineSpacingExtra="4dp"
+                    android:text="@string/welcome_subtitle"
+                    android:textColor="#4B5563"
+                    android:textSize="15.5sp" />
+
+                <!-- Soft-lavender legal notice card -->
+                <LinearLayout
+                    android:id="@+id/welcomeNoticeCard"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="28dp"
+                    android:background="@drawable/bg_welcome_notice_card"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="16dp"
+                    android:paddingVertical="16dp">
+
+                    <ImageView
+                        android:layout_width="26dp"
+                        android:layout_height="26dp"
+                        android:layout_marginEnd="14dp"
+                        android:contentDescription="@string/welcome_legal_notice"
+                        android:src="@drawable/ic_shield_info_24" />
+
+                    <TextView
+                        android:id="@+id/welcomeNoticeText"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:lineSpacingExtra="3dp"
+                        android:text="@string/welcome_legal_notice"
+                        android:textColor="#374151"
+                        android:textSize="13.5sp" />
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="0.95" />
+
+                <!-- Full-width gradient pill CTA -->
+                <LinearLayout
+                    android:id="@+id/welcomeSelectFolderBtn"
+                    android:layout_width="match_parent"
+                    android:layout_height="56dp"
+                    android:layout_marginTop="28dp"
+                    android:background="@drawable/bg_revamped_cta_pill"
+                    android:clickable="true"
+                    android:elevation="6dp"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="24dp">
+
+                    <ImageView
+                        android:layout_width="22dp"
+                        android:layout_height="22dp"
+                        android:layout_marginEnd="10dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_folder_outline_24" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/welcome_select_folder_cta"
+                        android:textColor="#FFFFFF"
+                        android:textSize="16.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/welcomeFormatsHint"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:gravity="center"
+                    android:text="@string/welcome_formats_hint"
+                    android:textColor="#6B7280"
+                    android:textSize="13sp" />
+            </LinearLayout>
+        </ScrollView>
+    </FrameLayout>
+
+    <!-- Animated Frequency-Radar Library Scanner (new folder scan & manual Settings rescan only) -->
+    <com.sc.gtradio.ui.RevampedLibraryScannerView
+        android:id="@+id/revampedScannerOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:elevation="16dp"
+        android:visibility="gone" />
 
 </androidx.constraintlayout.widget.ConstraintLayout>

@@ -26,4 +26,11 @@
         android:id="@+id/contentMain"
         layout="@layout/content_main" />
 
+    <com.sc.gtradio.ui.RevampedSplashView
+        android:id="@+id/revampedSplashOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:elevation="24dp"
+        android:visibility="gone" />
+
 </androidx.coordinatorlayout.widget.CoordinatorLayout>

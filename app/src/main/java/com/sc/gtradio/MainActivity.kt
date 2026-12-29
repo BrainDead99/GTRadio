@@ -20,13 +20,16 @@ import androidx.coordinatorlayout.widget.CoordinatorLayout
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.DrawableCompat
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
+import androidx.lifecycle.Observer
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.findNavController
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.navigation.ui.AppBarConfiguration
 import androidx.navigation.ui.navigateUp
@@ -35,21 +38,32 @@ import com.google.android.material.appbar.AppBarLayout
 import com.sc.gtradio.databinding.ActivityMainBinding
 import com.sc.gtradio.skins.BuiltInSkin
 import com.sc.gtradio.skins.SkinStyleTokens
+import com.sc.gtradio.utils.InjectorUtils
 import java.io.File
 
 class MainActivity : AppCompatActivity() {
 
+    companion object {
+        @Volatile
+        private var hasShownSplashThisProcess = false
+    }
+
     private lateinit var appBarConfiguration: AppBarConfiguration
     private lateinit var binding: ActivityMainBinding
     private var defaultStatusBarColor: Int = 0
+    private var defaultNavBarColor: Int = 0
     private var defaultCutoutMode: Int = 0
     private var defaultWindowBackground: Drawable? = null
     private var defaultRootBackground: Drawable? = null
     private var appliedSkin: BuiltInSkin = BuiltInSkin.CLASSIC
     private var appliedDayMode: Boolean = false
     private var skinTokens: SkinStyleTokens? = null
+    private var isSplashOverlayActive: Boolean = false
+    private var isRevampedEntranceOverlayActive: Boolean = false
+    private var isFullscreenThemeActive: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
         super.onCreate(savedInstanceState)
 
         if (ContextCompat.checkSelfPermission(
@@ -83,6 +97,8 @@ class MainActivity : AppCompatActivity() {
 
         @Suppress("DEPRECATION")
         defaultStatusBarColor = window.statusBarColor
+        @Suppress("DEPRECATION")
+        defaultNavBarColor = window.navigationBarColor
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             defaultCutoutMode = window.attributes.layoutInDisplayCutoutMode
         }
@@ -97,6 +113,9 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
+        // Start service connection & zero-SAF library hydration concurrently during splash
+        val musicConnection = InjectorUtils.provideMusicServiceConnection(this)
+
         val navController = findNavController(R.id.nav_host_fragment_content_main)
         appBarConfiguration = AppBarConfiguration(navController.graph)
         setupActionBarWithNavController(navController, appBarConfiguration)
@@ -109,11 +128,148 @@ class MainActivity : AppCompatActivity() {
                     recreate()
                     return@addOnDestinationChangedListener
                 }
-                setFullscreenThemeMode(false)
+                if (!isRevampedEntranceOverlayActive && !isSplashOverlayActive) {
+                    setFullscreenThemeMode(false)
+                }
+            } else {
+                isRevampedEntranceOverlayActive = false
             }
             applyToolbarNavigationTint()
         }
         applyToolbarNavigationTint()
+
+        if (savedInstanceState == null && !hasShownSplashThisProcess) {
+            hasShownSplashThisProcess = true
+            runAnimatedSplashOverlay(musicConnection)
+        }
+    }
+
+    private fun runAnimatedSplashOverlay(musicConnection: com.sc.gtradio.media.MusicServiceConnection) {
+        isSplashOverlayActive = true
+        syncChromeForActiveOverlays()
+        binding.revampedSplashOverlay.alpha = 1f
+        binding.revampedSplashOverlay.visibility = View.VISIBLE
+
+        var choreographyDone = false
+        var serviceWarmupDone = musicConnection.isConnected.value == true
+        var dismissed = false
+
+        fun tryDismissSplash() {
+            if (dismissed || !choreographyDone || !serviceWarmupDone) return
+            dismissed = true
+            binding.revampedSplashOverlay.fadeOutAndDismiss {
+                isSplashOverlayActive = false
+                syncChromeForActiveOverlays()
+            }
+        }
+
+        val connObserver = object : Observer<Boolean> {
+            override fun onChanged(value: Boolean) {
+                if (value) {
+                    serviceWarmupDone = true
+                    musicConnection.isConnected.removeObserver(this)
+                    tryDismissSplash()
+                }
+            }
+        }
+        if (!serviceWarmupDone) {
+            musicConnection.isConnected.observe(this, connObserver)
+            lifecycleScope.launch {
+                // Never block on a static screen if service startup is delayed
+                delay(1_550L)
+                if (!serviceWarmupDone) {
+                    serviceWarmupDone = true
+                    musicConnection.isConnected.removeObserver(connObserver)
+                    tryDismissSplash()
+                }
+            }
+        }
+
+        binding.revampedSplashOverlay.startChoreography {
+            choreographyDone = true
+            tryDismissSplash()
+        }
+    }
+
+    fun setRevampedOverlayChromeMode(enabled: Boolean) {
+        if (isRevampedEntranceOverlayActive == enabled) return
+        isRevampedEntranceOverlayActive = enabled
+        syncChromeForActiveOverlays()
+    }
+
+    private fun syncChromeForActiveOverlays() {
+        if (!::binding.isInitialized) return
+        if (isFullscreenThemeActive) return
+        if (isSplashOverlayActive || isRevampedEntranceOverlayActive) {
+            applyPearlEdgeToEdgeChrome()
+        } else {
+            restoreStandardAppChrome()
+        }
+    }
+
+    private fun applyPearlEdgeToEdgeChrome() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+        val contentLp = binding.contentMain.root.layoutParams as? CoordinatorLayout.LayoutParams
+        supportActionBar?.hide()
+        binding.appBarLayout.visibility = View.GONE
+        if (contentLp?.behavior != null) {
+            contentLp.behavior = null
+            binding.contentMain.root.layoutParams = contentLp
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val attrs = window.attributes
+            if (attrs.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES) {
+                attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                window.attributes = attrs
+            }
+        }
+        @Suppress("DEPRECATION")
+        window.statusBarColor = Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
+        window.setBackgroundDrawable(ColorDrawable(Color.WHITE))
+        binding.root.setBackgroundColor(Color.WHITE)
+        insetsController.isAppearanceLightStatusBars = true
+        insetsController.isAppearanceLightNavigationBars = true
+        binding.root.requestLayout()
+        ViewCompat.requestApplyInsets(binding.root)
+    }
+
+    private fun restoreStandardAppChrome() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+        val contentLp = binding.contentMain.root.layoutParams as? CoordinatorLayout.LayoutParams
+        if (contentLp != null && contentLp.behavior !is AppBarLayout.ScrollingViewBehavior) {
+            contentLp.behavior = AppBarLayout.ScrollingViewBehavior()
+            binding.contentMain.root.layoutParams = contentLp
+        }
+        binding.appBarLayout.visibility = View.VISIBLE
+        supportActionBar?.show()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val attrs = window.attributes
+            if (attrs.layoutInDisplayCutoutMode != defaultCutoutMode) {
+                attrs.layoutInDisplayCutoutMode = defaultCutoutMode
+                window.attributes = attrs
+            }
+        }
+        @Suppress("DEPRECATION")
+        window.statusBarColor = defaultStatusBarColor
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = defaultNavBarColor
+        window.setBackgroundDrawable(defaultWindowBackground)
+        binding.root.background = defaultRootBackground
+        val isNightMode = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val lightBars = skinTokens?.lightStatusBar ?: !isNightMode
+        insetsController.isAppearanceLightStatusBars = lightBars
+        insetsController.isAppearanceLightNavigationBars = lightBars
+        applyToolbarNavigationTint()
+        binding.root.requestLayout()
+        ViewCompat.requestApplyInsets(binding.root)
     }
 
     override fun onResume() {
@@ -144,6 +300,7 @@ class MainActivity : AppCompatActivity() {
         binding.root.setBackgroundColor(tokens.windowBg)
 
         defaultStatusBarColor = tokens.statusBarColor
+        defaultNavBarColor = tokens.navBarColor
         defaultWindowBackground = ColorDrawable(tokens.windowBg)
         defaultRootBackground = ColorDrawable(tokens.windowBg)
     }
@@ -159,6 +316,7 @@ class MainActivity : AppCompatActivity() {
 
     fun setFullscreenThemeMode(enabled: Boolean) {
         if (!::binding.isInitialized) return
+        isFullscreenThemeActive = enabled
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val insetsController = WindowCompat.getInsetsController(window, window.decorView)
         val contentLp = binding.contentMain.root.layoutParams as? CoordinatorLayout.LayoutParams
@@ -184,27 +342,12 @@ class MainActivity : AppCompatActivity() {
             window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
             binding.root.setBackgroundColor(Color.BLACK)
             insetsController.isAppearanceLightStatusBars = false
+        } else if (isSplashOverlayActive || isRevampedEntranceOverlayActive) {
+            applyPearlEdgeToEdgeChrome()
+            return
         } else {
-            if (contentLp != null && contentLp.behavior !is AppBarLayout.ScrollingViewBehavior) {
-                contentLp.behavior = AppBarLayout.ScrollingViewBehavior()
-                binding.contentMain.root.layoutParams = contentLp
-            }
-            binding.appBarLayout.visibility = View.VISIBLE
-            supportActionBar?.show()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val attrs = window.attributes
-                if (attrs.layoutInDisplayCutoutMode != defaultCutoutMode) {
-                    attrs.layoutInDisplayCutoutMode = defaultCutoutMode
-                    window.attributes = attrs
-                }
-            }
-            @Suppress("DEPRECATION")
-            window.statusBarColor = defaultStatusBarColor
-            window.setBackgroundDrawable(defaultWindowBackground)
-            binding.root.background = defaultRootBackground
-            val isNightMode = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
-            insetsController.isAppearanceLightStatusBars = skinTokens?.lightStatusBar ?: !isNightMode
-            applyToolbarNavigationTint()
+            restoreStandardAppChrome()
+            return
         }
         binding.root.requestLayout()
         ViewCompat.requestApplyInsets(binding.root)
