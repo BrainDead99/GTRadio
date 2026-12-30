@@ -100,8 +100,85 @@ object RevampedHubLogic {
         }
     }
 
+    private val UPPERCASE_ACRONYMS = setOf(
+        "DJ", "FM", "AM", "UK", "US", "EDM", "IDM", "AOR", "MP3", "R&B", "D&B", "NYC"
+    )
+    private val LOWERCASE_JOINERS = setOf("and", "of", "the", "in", "on", "to", "for", "a", "an")
+
+    /**
+     * Converts raw ALL-CAPS or slash-separated genre metadata (e.g. `RARE GROOVE / FUNK`,
+     * `HIP-HOP / R&B`, `UK GARAGE / EDM`) into crisp editorial Title Case (`Rare Groove • Funk`,
+     * `Hip-Hop • R&B`, `UK Garage • EDM`).
+     */
+    fun formatGenreTitleCase(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return ""
+        val segments = trimmed.split('/', '|', '•')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        if (segments.isEmpty()) return ""
+
+        val formatted = segments.map { seg ->
+            val words = seg.split(Regex("""\s+""")).filter { it.isNotEmpty() }
+            words.mapIndexed { wordIdx, word ->
+                formatTitleCaseWord(word, isFirstWord = (wordIdx == 0))
+            }.joinToString(" ")
+        }
+        return formatted.joinToString(" • ")
+    }
+
+    private fun formatTitleCaseWord(rawWord: String, isFirstWord: Boolean): String {
+        val upper = rawWord.uppercase(java.util.Locale.ROOT)
+        if (upper in UPPERCASE_ACRONYMS) return upper
+        if (rawWord.contains('-')) {
+            return rawWord.split('-').mapIndexed { idx, part ->
+                if (part.isEmpty()) "" else formatTitleCaseWord(part, isFirstWord = (idx == 0 && isFirstWord) || idx > 0)
+            }.joinToString("-")
+        }
+        if (rawWord.contains('&')) {
+            val upperAmp = rawWord.uppercase(java.util.Locale.ROOT)
+            if (upperAmp in UPPERCASE_ACRONYMS) return upperAmp
+            return rawWord.split('&').joinToString("&") { part ->
+                if (part.isEmpty()) "" else formatTitleCaseWord(part, isFirstWord = true)
+            }
+        }
+        // Preserve decade tokens like 70s, 80s, 90s, 2000s
+        if (Regex("""^\d{2,4}[sS]$""").matches(rawWord)) {
+            return rawWord.lowercase(java.util.Locale.ROOT)
+        }
+        val lower = rawWord.lowercase(java.util.Locale.ROOT)
+        if (!isFirstWord && lower in LOWERCASE_JOINERS) {
+            return lower
+        }
+        val firstAlphaIdx = lower.indexOfFirst { it.isLetter() }
+        if (firstAlphaIdx < 0) return lower
+        return lower.substring(0, firstAlphaIdx) +
+            lower[firstAlphaIdx].uppercaseChar() +
+            lower.substring(firstAlphaIdx + 1)
+    }
+
+    fun formatHostLine(djHost: String?, isTalkStation: Boolean = false): String {
+        val clean = djHost?.trim().orEmpty()
+        if (clean.isEmpty()) {
+            return if (isTalkStation) "Talk • On Air" else "Hosted • Live Mix"
+        }
+        val lower = clean.lowercase(java.util.Locale.ROOT)
+        if (lower.startsWith("dj ") ||
+            lower.startsWith("dj•") ||
+            lower.startsWith("dj •") ||
+            lower.startsWith("host:") ||
+            lower.startsWith("host•") ||
+            lower.startsWith("host •") ||
+            lower.startsWith("hosted •")
+        ) {
+            return clean
+        }
+        val prefix = if (isTalkStation) "Host" else "DJ"
+        return "$prefix • $clean"
+    }
+
     fun formatStationSubtitle(genre: String?, djHost: String?): String {
-        val g = genre?.trim().orEmpty()
+        val g = formatGenreTitleCase(genre)
         val h = djHost?.trim().orEmpty()
         return when {
             g.isNotEmpty() && h.isNotEmpty() -> "$g • $h"
@@ -112,7 +189,7 @@ object RevampedHubLogic {
     }
 
     fun formatMusicStationTrackSubtitle(genre: String?, trackCount: Int): String {
-        val g = genre?.trim().orEmpty()
+        val g = formatGenreTitleCase(genre)
         val countLabel = if (trackCount == 1) "1 Track" else "$trackCount Tracks"
         return if (g.isNotEmpty()) "$g • $countLabel" else countLabel
     }

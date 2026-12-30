@@ -27,7 +27,7 @@ import com.sc.gtradio.R
 import com.sc.gtradio.SettingsActivity
 import com.sc.gtradio.TracklistActivity
 import com.sc.gtradio.databinding.ItemRevampedFeaturedShowBinding
-import com.sc.gtradio.databinding.ItemRevampedGridCardPairBinding
+import com.sc.gtradio.databinding.ItemRevampedTuneinCardPairBinding
 import com.sc.gtradio.databinding.ViewRevampedHubBinding
 import com.sc.gtradio.media.EMPTY_PLAYBACK_STATE
 import com.sc.gtradio.media.GTRadioPlaybackState
@@ -119,10 +119,10 @@ class RevampedHubController(
     val expandedPlayerHostContainer: FrameLayout get() = binding.revampedExpandedPlayerHost
 
     init {
-        binding.hubAuroraBackground.setAuroraMode(AuroraMode.TOP_ONLY)
-        binding.hubAuroraBackground.setStaticMode(true)
-        binding.drillDownAuroraBackground.setAuroraMode(AuroraMode.TOP_ONLY)
-        binding.drillDownAuroraBackground.setStaticMode(true)
+        binding.hubAuroraBackground.setAuroraMode(AuroraMode.AMBIENT_OCCASIONAL)
+        binding.hubAuroraBackground.setStaticMode(false)
+        binding.drillDownAuroraBackground.setAuroraMode(AuroraMode.AMBIENT_OCCASIONAL)
+        binding.drillDownAuroraBackground.setStaticMode(false)
 
         binding.miniPlayerCard.clipToOutline = true
         binding.miniPlayerArt.clipToOutline = true
@@ -320,7 +320,9 @@ class RevampedHubController(
                         stationMediaId = st.mediaId,
                         subEraHint = subEra
                     )
-                    val subtitle = RevampedHubLogic.formatStationSubtitle(info?.genre, info?.djHost)
+                    val formattedGenre = RevampedHubLogic.formatGenreTitleCase(info?.genre)
+                    val djHost = info?.djHost?.trim().orEmpty()
+                    val subtitle = RevampedHubLogic.formatStationSubtitle(formattedGenre, djHost)
                     val isTalk = info?.genre?.contains("talk", ignoreCase = true) == true
                     RevampedLiveStationItem(
                         mediaId = st.mediaId,
@@ -329,7 +331,9 @@ class RevampedHubController(
                         stationName = name,
                         subtitle = subtitle,
                         iconUri = st.mediaMetadata.artworkUri,
-                        isTalkStation = isTalk
+                        isTalkStation = isTalk,
+                        djHost = djHost,
+                        genre = formattedGenre
                     )
                 }
                 withContext(Dispatchers.Main.immediate) {
@@ -508,7 +512,7 @@ class RevampedHubController(
 
         updateHeaderTitle(animate = true)
 
-        val slidePx = 28f * density * (if (movingRight) 1f else -1f)
+        val slidePx = 14f * density * (if (movingRight) 1f else -1f)
         outgoing.animate().cancel()
         outgoing.visibility = View.GONE
         outgoing.alpha = 1f
@@ -516,12 +520,12 @@ class RevampedHubController(
 
         incoming.animate().cancel()
         incoming.visibility = View.VISIBLE
-        incoming.alpha = 0f
+        incoming.alpha = 0.86f
         incoming.translationX = slidePx
         incoming.animate()
             .alpha(1f)
             .translationX(0f)
-            .setDuration(220L)
+            .setDuration(150L)
             .setInterpolator(FastOutSlowInInterpolator())
             .start()
 
@@ -650,73 +654,105 @@ class RevampedHubController(
         val activeId = activeLiveStationId()
         val playing = currentPlaybackState.isPlaying
 
-        fun toCard(st: RevampedLiveStationItem): RevampedGridCard = RevampedGridCard(
-            stableKey = "tune|${st.mediaId}",
-            title = st.stationName,
-            subtitle = st.subtitle,
-            seriesName = st.seriesName,
-            iconUri = st.iconUri,
-            fallbackIconRes = if (st.isTalkStation) R.drawable.ic_revamped_mic_20 else R.drawable.ic_revamped_radio_20,
-            showLiveDot = true,
-            isActive = activeId == st.mediaId,
-            isPlaying = playing,
-            payload = st
-        )
-
-        bindHomePairRow(
+        bindHomeTuneInPairRow(
             binding.homeTuneInRow1,
-            sampledTuneIn.getOrNull(0)?.let(::toCard),
-            sampledTuneIn.getOrNull(1)?.let(::toCard)
+            sampledTuneIn.getOrNull(0),
+            sampledTuneIn.getOrNull(1),
+            activeId,
+            playing
         )
-        val row2Left = sampledTuneIn.getOrNull(2)?.let(::toCard)
-        val row2Right = sampledTuneIn.getOrNull(3)?.let(::toCard)
+        val row2Left = sampledTuneIn.getOrNull(2)
+        val row2Right = sampledTuneIn.getOrNull(3)
         if (row2Left != null) {
             binding.homeTuneInRow2.root.visibility = View.VISIBLE
-            bindHomePairRow(binding.homeTuneInRow2, row2Left, row2Right)
+            bindHomeTuneInPairRow(binding.homeTuneInRow2, row2Left, row2Right, activeId, playing)
         } else {
             binding.homeTuneInRow2.root.visibility = View.GONE
         }
     }
 
-    private fun bindHomePairRow(
-        rowBinding: ItemRevampedGridCardPairBinding,
-        left: RevampedGridCard?,
-        right: RevampedGridCard?
+    private fun bindHomeTuneInPairRow(
+        rowBinding: ItemRevampedTuneinCardPairBinding,
+        left: RevampedLiveStationItem?,
+        right: RevampedLiveStationItem?,
+        activeId: String?,
+        playing: Boolean
     ) {
-        if (left != null) {
-            rowBinding.cardLeft.visibility = View.VISIBLE
-            RevampedFeedAdapter.bindSingleCard(
-                rowBinding.cardLeft,
-                rowBinding.cardLeftIcon,
-                rowBinding.cardLeftTitle,
-                rowBinding.cardLeftSubtitle,
-                rowBinding.cardLeftLiveDot,
-                rowBinding.cardLeftMiniEq,
-                left,
-                scope
+        fun bindSide(
+            card: com.google.android.material.card.MaterialCardView,
+            artContainer: View,
+            artView: ImageView,
+            signalIcon: ImageView,
+            miniEq: RevampedMiniEqView,
+            titleView: android.widget.TextView,
+            hostView: android.widget.TextView,
+            genreView: android.widget.TextView,
+            item: RevampedLiveStationItem?
+        ) {
+            if (item == null) {
+                card.visibility = View.INVISIBLE
+                miniEq.setAnimating(false)
+                return
+            }
+            card.visibility = View.VISIBLE
+            val isActive = (activeId == item.mediaId)
+            card.strokeColor = Color.parseColor(if (isActive) "#8B5CF6" else "#E9D5FF")
+            card.strokeWidth = ((if (isActive) 1.6f else 1f) * density).roundToInt().coerceAtLeast(1)
+            card.setCardBackgroundColor(Color.parseColor(if (isActive) "#FBF8FF" else "#FAFFFFFF"))
+
+            titleView.text = item.stationName
+            hostView.text = RevampedHubLogic.formatHostLine(item.djHost, item.isTalkStation)
+            genreView.text = item.genre.ifBlank {
+                if (item.isTalkStation) "Talk Radio" else "Live Radio"
+            }
+
+            if (isActive) {
+                signalIcon.visibility = View.GONE
+                miniEq.visibility = View.VISIBLE
+                miniEq.setAnimating(playing)
+            } else {
+                miniEq.visibility = View.GONE
+                miniEq.setAnimating(false)
+                signalIcon.visibility = View.VISIBLE
+            }
+
+            RevampedArtworkLoader.bindStationOrShowIcon(
+                imageView = artView,
+                scope = scope,
+                explicitUri = item.iconUri,
+                seriesName = item.seriesName,
+                label = item.stationName,
+                fallbackRes = if (item.isTalkStation) R.drawable.ic_revamped_mic_20 else R.drawable.ic_revamped_radio_20,
+                maxDimPx = 320,
+                isWideHeader = true,
+                backingContainer = artContainer
             )
-            RevampedArtworkLoader.attachSpringPress(rowBinding.cardLeft, 0.96f)
-            rowBinding.cardLeft.setOnClickListener { handleGridCardClick(left) }
-        } else {
-            rowBinding.cardLeft.visibility = View.INVISIBLE
+            RevampedArtworkLoader.attachSpringPress(card, 0.96f)
+            card.setOnClickListener { tuneLiveStation(item) }
         }
-        if (right != null) {
-            rowBinding.cardRight.visibility = View.VISIBLE
-            RevampedFeedAdapter.bindSingleCard(
-                rowBinding.cardRight,
-                rowBinding.cardRightIcon,
-                rowBinding.cardRightTitle,
-                rowBinding.cardRightSubtitle,
-                rowBinding.cardRightLiveDot,
-                rowBinding.cardRightMiniEq,
-                right,
-                scope
-            )
-            RevampedArtworkLoader.attachSpringPress(rowBinding.cardRight, 0.96f)
-            rowBinding.cardRight.setOnClickListener { handleGridCardClick(right) }
-        } else {
-            rowBinding.cardRight.visibility = View.INVISIBLE
-        }
+
+        bindSide(
+            rowBinding.tuneInLeftCard,
+            rowBinding.tuneInLeftArtContainer,
+            rowBinding.tuneInLeftArt,
+            rowBinding.tuneInLeftSignalIcon,
+            rowBinding.tuneInLeftMiniEq,
+            rowBinding.tuneInLeftTitle,
+            rowBinding.tuneInLeftHost,
+            rowBinding.tuneInLeftGenre,
+            left
+        )
+        bindSide(
+            rowBinding.tuneInRightCard,
+            rowBinding.tuneInRightArtContainer,
+            rowBinding.tuneInRightArt,
+            rowBinding.tuneInRightSignalIcon,
+            rowBinding.tuneInRightMiniEq,
+            rowBinding.tuneInRightTitle,
+            rowBinding.tuneInRightHost,
+            rowBinding.tuneInRightGenre,
+            right
+        )
     }
 
     private fun renderFeaturedShows() {
@@ -1315,21 +1351,17 @@ class RevampedHubController(
         val isPlaceholder = currentNowPlaying.extras?.getBoolean("is_placeholder_art", false) == true
 
         if (metaBmp != null && !isPlaceholder) {
-            val isSquareCover = !isTalk &&
-                kotlin.math.abs(metaBmp.width - metaBmp.height) <= (minOf(metaBmp.width, metaBmp.height) * 0.15f) &&
-                (cachedSongArt != null || isSong)
-            ImageViewCompat.setImageTintList(binding.miniPlayerArt, null)
-            if (isSquareCover) {
-                binding.miniPlayerArt.setPadding(0, 0, 0, 0)
-                binding.miniPlayerArt.scaleType = ImageView.ScaleType.CENTER_CROP
-            } else {
-                val pad = (5f * density).roundToInt()
-                binding.miniPlayerArt.setPadding(pad, pad, pad, pad)
-                binding.miniPlayerArt.scaleType = ImageView.ScaleType.FIT_CENTER
-            }
-            binding.miniPlayerArt.setImageBitmap(metaBmp)
+            val analysis = RevampedArtworkLoader.analyzeBitmap(metaBmp)
+            RevampedArtworkLoader.applySmartFit(
+                imageView = binding.miniPlayerArt,
+                bitmap = metaBmp,
+                analysis = analysis,
+                isWideHeader = false,
+                squareCutoutPadDp = 3.5f
+            )
         } else {
             val pad = (10f * density).roundToInt()
+            binding.miniPlayerArt.setBackgroundResource(R.drawable.bg_revamped_icon_tile)
             binding.miniPlayerArt.setPadding(pad, pad, pad, pad)
             binding.miniPlayerArt.scaleType = ImageView.ScaleType.CENTER_INSIDE
             binding.miniPlayerArt.setImageResource(

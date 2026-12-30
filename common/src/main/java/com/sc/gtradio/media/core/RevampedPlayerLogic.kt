@@ -87,8 +87,9 @@ class SilkWaveEnvelopeProcessor {
 
     companion object {
         const val REST_ENERGY = 0.055f
-        private const val RISE_RATE = 12.5f
-        private const val FALL_RATE = 4.2f
+        const val VELOCITY_MULTIPLIER = 2.0f
+        internal const val RISE_RATE = 22.0f
+        internal const val FALL_RATE = 8.4f
 
         /**
          * Smooth edge taper `sin(pi * x)^1.5` pinching silk ribbons gracefully at left & right edges.
@@ -175,5 +176,202 @@ object RevampedPlayerLogic {
     fun formatEpisodeDurationPill(durationSec: Int): String {
         if (durationSec <= 0) return ""
         return RevampedHubLogic.formatDurationMmSs(durationSec.toLong() * 1000L)
+    }
+}
+
+enum class ArtworkFitMode {
+    TRANSPARENT_CUTOUT,
+    OPAQUE_FULL_BLEED_CROP,
+    OPAQUE_EDGE_EXTEND
+}
+
+data class ArtworkEdgeAnalysis(
+    val isOpaqueEdge: Boolean,
+    val isOpaqueSquare: Boolean,
+    val edgeColor: Int,
+    val squareTileMode: ArtworkFitMode,
+    val wideHeaderMode: ArtworkFitMode
+)
+
+/**
+ * Pure JVM-testable pixel classifier for Smart Opaque Icon Fit + Edge-Color Seamless Extend.
+ */
+object ArtworkFitClassifier {
+    const val OPAQUE_ALPHA_THRESHOLD = 240
+    const val SQUARE_MIN_ASPECT = 0.80f
+    const val SQUARE_MAX_ASPECT = 1.25f
+    private const val DEFAULT_DARK_VIOLET = 0xFF240A4E.toInt()
+
+    fun classify(
+        width: Int,
+        height: Int,
+        cornerAlphas: IntArray,
+        borderArgbPixels: IntArray
+    ): ArtworkEdgeAnalysis {
+        if (width <= 0 || height <= 0 || cornerAlphas.isEmpty() || borderArgbPixels.isEmpty()) {
+            return ArtworkEdgeAnalysis(
+                isOpaqueEdge = false,
+                isOpaqueSquare = false,
+                edgeColor = DEFAULT_DARK_VIOLET,
+                squareTileMode = ArtworkFitMode.TRANSPARENT_CUTOUT,
+                wideHeaderMode = ArtworkFitMode.TRANSPARENT_CUTOUT
+            )
+        }
+        val cornersOpaque = cornerAlphas.all { it >= OPAQUE_ALPHA_THRESHOLD }
+        var opaqueBorderCount = 0
+        for (px in borderArgbPixels) {
+            val a = (px ushr 24) and 0xFF
+            if (a >= OPAQUE_ALPHA_THRESHOLD) opaqueBorderCount++
+        }
+        val borderOpaqueRatio = opaqueBorderCount.toFloat() / borderArgbPixels.size.toFloat()
+        val isOpaqueEdge = cornersOpaque && borderOpaqueRatio >= 0.90f
+
+        if (!isOpaqueEdge) {
+            return ArtworkEdgeAnalysis(
+                isOpaqueEdge = false,
+                isOpaqueSquare = false,
+                edgeColor = DEFAULT_DARK_VIOLET,
+                squareTileMode = ArtworkFitMode.TRANSPARENT_CUTOUT,
+                wideHeaderMode = ArtworkFitMode.TRANSPARENT_CUTOUT
+            )
+        }
+
+        val aspect = width.toFloat() / height.toFloat()
+        val isOpaqueSquare = aspect in SQUARE_MIN_ASPECT..SQUARE_MAX_ASPECT
+
+        // Compute median R/G/B across opaque outer border pixels so anti-aliasing outliers don't skew fill
+        val rs = IntArray(opaqueBorderCount)
+        val gs = IntArray(opaqueBorderCount)
+        val bs = IntArray(opaqueBorderCount)
+        var k = 0
+        for (px in borderArgbPixels) {
+            val a = (px ushr 24) and 0xFF
+            if (a >= OPAQUE_ALPHA_THRESHOLD) {
+                rs[k] = (px ushr 16) and 0xFF
+                gs[k] = (px ushr 8) and 0xFF
+                bs[k] = px and 0xFF
+                k++
+            }
+        }
+        val edgeColor = if (k > 0) {
+            rs.sort(0, k)
+            gs.sort(0, k)
+            bs.sort(0, k)
+            val mid = k / 2
+            (0xFF shl 24) or (rs[mid] shl 16) or (gs[mid] shl 8) or bs[mid]
+        } else {
+            DEFAULT_DARK_VIOLET
+        }
+
+        return ArtworkEdgeAnalysis(
+            isOpaqueEdge = true,
+            isOpaqueSquare = isOpaqueSquare,
+            edgeColor = edgeColor,
+            squareTileMode = if (isOpaqueSquare) ArtworkFitMode.OPAQUE_FULL_BLEED_CROP else ArtworkFitMode.OPAQUE_EDGE_EXTEND,
+            wideHeaderMode = ArtworkFitMode.OPAQUE_EDGE_EXTEND
+        )
+    }
+}
+
+enum class AuroraEdge {
+    TOP,
+    BOTTOM
+}
+
+data class OccasionalAuroraSnapshot(
+    val isVisible: Boolean,
+    val activeEdge: AuroraEdge,
+    val alpha: Float,
+    val phaseSeconds: Float,
+    val nextSleepRemainingSec: Float
+)
+
+/**
+ * Pure JVM-testable scheduler for the Occasional Random Top/Bottom Ambient Blurry Aurora.
+ * Keeps a calm pearl-white canvas between appearances; every 10–18 seconds (randomized),
+ * smoothly fades in soft aurora clouds along TOP or BOTTOM for ~5–7 seconds before fading out.
+ */
+class OccasionalAuroraScheduler(seed: Long = System.nanoTime()) {
+
+    companion object {
+        const val MIN_SLEEP_SEC = 10.0f
+        const val MAX_SLEEP_SEC = 18.0f
+        const val FADE_IN_SEC = 1.6f
+        const val MIN_HOLD_SEC = 2.2f
+        const val MAX_HOLD_SEC = 3.8f
+        const val FADE_OUT_SEC = 1.6f
+    }
+
+    private enum class Phase { SLEEPING, PULSING }
+
+    private val rng = java.util.Random(seed)
+    private var phase: Phase = Phase.SLEEPING
+    private var activeEdge: AuroraEdge = if (rng.nextBoolean()) AuroraEdge.TOP else AuroraEdge.BOTTOM
+    private var sleepDurationSec: Float = nextSleepDuration()
+    private var pulseDurationSec: Float = nextPulseDuration()
+    private var elapsedInPhaseSec: Float = 0f
+
+    private fun nextSleepDuration(): Float =
+        MIN_SLEEP_SEC + rng.nextFloat() * (MAX_SLEEP_SEC - MIN_SLEEP_SEC)
+
+    private fun nextPulseDuration(): Float =
+        FADE_IN_SEC + MIN_HOLD_SEC + rng.nextFloat() * (MAX_HOLD_SEC - MIN_HOLD_SEC) + FADE_OUT_SEC
+
+    fun advance(dtSeconds: Float): OccasionalAuroraSnapshot {
+        val dt = if (dtSeconds.isFinite()) dtSeconds.coerceAtLeast(0f) else 0f
+        elapsedInPhaseSec += dt
+
+        while (true) {
+            if (phase == Phase.SLEEPING) {
+                if (elapsedInPhaseSec >= sleepDurationSec) {
+                    elapsedInPhaseSec -= sleepDurationSec
+                    phase = Phase.PULSING
+                    activeEdge = if (rng.nextBoolean()) AuroraEdge.TOP else AuroraEdge.BOTTOM
+                    pulseDurationSec = nextPulseDuration()
+                } else {
+                    break
+                }
+            } else {
+                if (elapsedInPhaseSec >= pulseDurationSec) {
+                    elapsedInPhaseSec -= pulseDurationSec
+                    phase = Phase.SLEEPING
+                    sleepDurationSec = nextSleepDuration()
+                } else {
+                    break
+                }
+            }
+        }
+
+        return currentSnapshot()
+    }
+
+    fun currentSnapshot(): OccasionalAuroraSnapshot {
+        if (phase == Phase.SLEEPING) {
+            return OccasionalAuroraSnapshot(
+                isVisible = false,
+                activeEdge = activeEdge,
+                alpha = 0f,
+                phaseSeconds = 0f,
+                nextSleepRemainingSec = (sleepDurationSec - elapsedInPhaseSec).coerceAtLeast(0f)
+            )
+        }
+        val t = elapsedInPhaseSec
+        val rawAlpha = when {
+            t < FADE_IN_SEC -> smoothstep(t / FADE_IN_SEC)
+            t > pulseDurationSec - FADE_OUT_SEC -> smoothstep((pulseDurationSec - t) / FADE_OUT_SEC)
+            else -> 1f
+        }.coerceIn(0f, 1f)
+        return OccasionalAuroraSnapshot(
+            isVisible = rawAlpha > 0.002f,
+            activeEdge = activeEdge,
+            alpha = rawAlpha,
+            phaseSeconds = t,
+            nextSleepRemainingSec = 0f
+        )
+    }
+
+    private fun smoothstep(x: Float): Float {
+        val c = x.coerceIn(0f, 1f)
+        return c * c * (3f - 2f * c)
     }
 }

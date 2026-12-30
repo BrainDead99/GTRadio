@@ -48,10 +48,11 @@ class RevampedSilkWaveView @JvmOverloads constructor(
         Color.argb(132, 56, 189, 248),  // #38BDF8 luminous cyan
         Color.argb(114, 251, 113, 133)  // #FB7185 warm coral-rose
     )
-    private val ribbonStrokeDp = floatArrayOf(1.45f, 1.15f, 1.35f, 1.50f, 1.20f, 1.05f)
-    private val ribbonFreq1 = floatArrayOf(2.1f, 2.7f, 3.2f, 2.4f, 3.6f, 1.9f)
-    private val ribbonFreq2 = floatArrayOf(4.2f, 5.1f, 3.9f, 5.6f, 4.7f, 3.4f)
-    private val ribbonSpeed = floatArrayOf(1.85f, -1.45f, 2.15f, -1.95f, 2.45f, -1.35f)
+    private val ribbonStrokeDp = floatArrayOf(1.55f, 1.25f, 1.45f, 1.60f, 1.30f, 1.15f)
+    private val ribbonFreq1 = floatArrayOf(2.2f, 2.8f, 3.4f, 2.5f, 3.8f, 2.0f)
+    private val ribbonFreq2 = floatArrayOf(4.5f, 5.4f, 4.2f, 6.0f, 5.0f, 3.7f)
+    // ~2.0x livelier horizontal wave velocity for snappy musical motion at 60 fps
+    private val ribbonSpeed = floatArrayOf(3.75f, -3.05f, 4.35f, -3.95f, 4.85f, -2.85f)
     private val ribbonPhaseOffset = floatArrayOf(0.0f, 1.1f, 2.2f, 3.3f, 4.4f, 5.5f)
     private val ribbonYOffsetFrac = floatArrayOf(0.04f, -0.05f, 0.08f, -0.02f, -0.08f, 0.06f)
 
@@ -140,7 +141,7 @@ class RevampedSilkWaveView @JvmOverloads constructor(
         envelope.update(if (hasLiveFrame) rawBands else null, isPlaybackActive, dt)
 
         // Advance time smoothly even when calm so whisper ribbons breathe gently
-        val speedFactor = if (isPlaybackActive) 1.0f else 0.32f
+        val speedFactor = if (isPlaybackActive) 1.0f else 0.28f
         phaseTimeSec += dt * speedFactor
 
         // 1. Ultra-subtle pastel bottom ambient wash
@@ -148,7 +149,7 @@ class RevampedSilkWaveView @JvmOverloads constructor(
 
         // 2. Six hair-thin translucent silk ribbons
         val centerY = h * 0.56f
-        val maxAmpPx = h * 0.40f
+        val maxAmpPx = h * 0.44f
         val low = envelope.lowEnergy
         val mid = envelope.midEnergy
         val high = envelope.highEnergy
@@ -178,7 +179,7 @@ class RevampedSilkWaveView @JvmOverloads constructor(
             for (i in 1 until SAMPLE_POINTS) {
                 val x = sampleX[i]
                 val theta = samplePhaseBase[i]
-                val wave = 0.68f * sin(theta * f1 + ph) + 0.32f * sin(theta * f2 - ph * 1.35f)
+                val wave = 0.64f * sin(theta * f1 + ph) + 0.36f * sin(theta * f2 - ph * 1.55f)
                 val y = baseY + wave * amp * sampleTaper[i]
                 val midX = (prevX + x) * 0.5f
                 val midY = (prevY + y) * 0.5f

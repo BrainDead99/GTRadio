@@ -5,8 +5,10 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -37,6 +39,7 @@ import androidx.preference.PreferenceManager
 import androidx.preference.PreferenceScreen
 import com.sc.gtradio.common.DynamicThemeManager
 import com.sc.gtradio.common.GTRadioLogger
+import com.sc.gtradio.databinding.ViewRevampedSettingsBinding
 import com.sc.gtradio.media.core.LibraryIndexCache
 import com.sc.gtradio.media.core.RadioTelemetryBridge
 import com.sc.gtradio.media.core.TracklistCatalogCache
@@ -49,6 +52,8 @@ import com.sc.gtradio.media.artwork.AlbumArtBulkScanner
 import com.sc.gtradio.media.artwork.AlbumArtDownloader
 import com.sc.gtradio.skins.BuiltInSkin
 import com.sc.gtradio.skins.SkinStyleTokens
+import com.sc.gtradio.ui.RevampedSettingsController
+import com.sc.gtradio.utils.InjectorUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -58,6 +63,119 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
     private var appliedSkin: BuiltInSkin = BuiltInSkin.CLASSIC
     private var appliedDayMode: Boolean = false
     private var activeSkinTokens: SkinStyleTokens? = null
+    private var revampedSettingsController: RevampedSettingsController? = null
+
+    private val revampedDocTreeContract = object : ActivityResultContracts.OpenDocumentTree() {
+        override fun createIntent(context: Context, input: Uri?): Intent {
+            val intent = super.createIntent(context, input)
+            intent.addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            return intent
+        }
+    }
+
+    private val revampedAudioFolderLauncher = registerForActivityResult(revampedDocTreeContract) { result: Uri? ->
+        if (result == null) return@registerForActivityResult
+        takeTreePermission(result, write = true)
+        val sharedPref = PreferenceManager.getDefaultSharedPreferences(applicationContext)
+        RadioTelemetryBridge.notifyManualRescanRequested()
+        sharedPref.edit().putString(getString(R.string.radio_folders_uri_key), result.toString()).apply()
+        lifecycleScope.launch(Dispatchers.IO) {
+            DynamicThemeManager.forceRescan(applicationContext)
+            withContext(Dispatchers.Main.immediate) {
+                revampedSettingsController?.refreshAllSummaries()
+            }
+        }
+    }
+
+    private val revampedThemeFolderLauncher = registerForActivityResult(revampedDocTreeContract) { result: Uri? ->
+        if (result == null) return@registerForActivityResult
+        takeTreePermission(result, write = true)
+        val sharedPref = PreferenceManager.getDefaultSharedPreferences(applicationContext)
+        sharedPref.edit().putString(getString(R.string.dynamic_theme_uri_key), result.toString()).apply()
+        lifecycleScope.launch(Dispatchers.IO) {
+            DynamicThemeManager.forceRescan(applicationContext)
+            withContext(Dispatchers.Main.immediate) {
+                revampedSettingsController?.refreshAllSummaries()
+            }
+        }
+    }
+
+    private val revampedKeyFolderLauncher = registerForActivityResult(revampedDocTreeContract) { result: Uri? ->
+        if (result == null) return@registerForActivityResult
+        takeTreePermission(result, write = false)
+        val ctx = applicationContext
+        val sharedPref = PreferenceManager.getDefaultSharedPreferences(ctx)
+        sharedPref.edit()
+            .putString("game_key_folder_uri", result.toString())
+            .putString("gtav_key_folder_uri", result.toString())
+            .apply()
+        revampedSettingsController?.updateKeyStatusSummary("Scanning selected folder for archive keys...")
+        lifecycleScope.launch(Dispatchers.IO) {
+            val rootDoc = DocumentFile.fromTreeUri(ctx, result)
+            val foldersToScan = ArrayList<DocumentFile>()
+            if (rootDoc != null && rootDoc.isDirectory) {
+                foldersToScan.add(rootDoc)
+                runCatching {
+                    for (sub in rootDoc.listFiles()) {
+                        if (sub.isDirectory) {
+                            foldersToScan.add(sub)
+                            runCatching {
+                                for (sub2 in sub.listFiles()) {
+                                    if (sub2.isDirectory) foldersToScan.add(sub2)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            var rpf3Unlocked = false
+            var rpf7Unlocked = false
+            var rpf7MissingMagic = false
+            for (folder in foldersToScan) {
+                if (!Rpf3KeyManager.isUnlocked(ctx)) {
+                    if (Rpf3KeyManager.importFromFolder(ctx, folder) is Rpf3KeyManager.ImportResult.Success) {
+                        rpf3Unlocked = true
+                    }
+                }
+                if (!Rpf7KeyManager.isUnlocked(ctx)) {
+                    when (Rpf7KeyManager.importFromFolder(ctx, folder, allowMagicDownload = true)) {
+                        is ImportResult.Success -> rpf7Unlocked = true
+                        is ImportResult.MissingMagicDat -> rpf7MissingMagic = true
+                        else -> Unit
+                    }
+                }
+                if (Rpf3KeyManager.isUnlocked(ctx) && Rpf7KeyManager.isUnlocked(ctx)) break
+            }
+            withContext(Dispatchers.Main.immediate) {
+                revampedSettingsController?.updateKeyStatusSummary()
+                val msg = when {
+                    rpf3Unlocked && rpf7Unlocked -> "Archive keys unlocked for Gen3.1 (RPF3) and Gen3.2 (RPF7)!"
+                    rpf3Unlocked -> "Gen3.1 (RPF3) key unlocked!"
+                    rpf7Unlocked -> "Gen3.2 (RPF7) keys unlocked!"
+                    Rpf3KeyManager.isUnlocked(ctx) && Rpf7KeyManager.isUnlocked(ctx) -> "All supported archive keys are already unlocked."
+                    rpf7MissingMagic -> "Gen3.2 executable found, but magic.dat download failed (offline?)."
+                    else -> "No supported archive keys found in selected folder."
+                }
+                Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+                sharedPref.edit().putLong("game_keys_updated", System.currentTimeMillis()).apply()
+            }
+        }
+    }
+
+    private fun takeTreePermission(uri: Uri, write: Boolean) {
+        val flags = if (write) {
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        } else {
+            Intent.FLAG_GRANT_READ_URI_PERMISSION
+        }
+        try {
+            contentResolver.takePersistableUriPermission(uri, flags)
+        } catch (_: Exception) {
+            runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        }
+    }
 
     private val subScreenBackCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
@@ -72,11 +190,43 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
         appliedDayMode = SkinStyleTokens.isDayMode(this)
         val skinTokens = SkinStyleTokens.forSkin(appliedSkin, appliedDayMode)
         activeSkinTokens = skinTokens
-        if (skinTokens != null) {
+        if (appliedSkin == BuiltInSkin.REVAMPED) {
+            setTheme(R.style.Theme_GTRadio_NoActionBar)
+        } else if (skinTokens != null) {
             setTheme(skinTokens.settingsThemeOverlayRes)
         }
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+
+        if (appliedSkin == BuiltInSkin.REVAMPED) {
+            @Suppress("DEPRECATION")
+            window.statusBarColor = Color.TRANSPARENT
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = Color.TRANSPARENT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.isStatusBarContrastEnforced = false
+                window.isNavigationBarContrastEnforced = false
+            }
+            window.setBackgroundDrawable(ColorDrawable(Color.WHITE))
+            val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+            insetsController.isAppearanceLightStatusBars = true
+            insetsController.isAppearanceLightNavigationBars = true
+
+            val revampedBinding = ViewRevampedSettingsBinding.inflate(layoutInflater)
+            setContentView(revampedBinding.root)
+            val musicConnection = InjectorUtils.provideMusicServiceConnection(this)
+            revampedSettingsController = RevampedSettingsController(
+                activity = this,
+                binding = revampedBinding,
+                musicServiceConnection = musicConnection,
+                onPickAudioFolder = { revampedAudioFolderLauncher.launch(null) },
+                onPickKeyFolder = { revampedKeyFolderLauncher.launch(null) },
+                onPickThemeFolder = { revampedThemeFolderLauncher.launch(null) },
+                onSkinChanged = { recreate() }
+            )
+            return
+        }
+
         setContentView(R.layout.settings_activity)
 
         val settingsRoot = findViewById<View>(R.id.settings)
@@ -173,7 +323,10 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
         val curDay = SkinStyleTokens.isDayMode(this)
         if (curSkin != appliedSkin || (curSkin == BuiltInSkin.MODERN_HEAD_UNIT && curDay != appliedDayMode)) {
             recreate()
+            return
         }
+        revampedSettingsController?.refreshAllSummaries()
+        revampedSettingsController?.refreshStorageBreakdown()
     }
 
     class SettingsFragment : PreferenceFragmentCompat() {

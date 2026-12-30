@@ -123,8 +123,8 @@ class RevampedExpandedPlayerController(
 
     init {
         hostContainer.visibility = View.GONE
-        binding.expandedAuroraBackground.setAuroraMode(AuroraMode.TOP_ONLY)
-        binding.expandedAuroraBackground.setStaticMode(true)
+        binding.expandedAuroraBackground.setAuroraMode(AuroraMode.AMBIENT_OCCASIONAL)
+        binding.expandedAuroraBackground.setStaticMode(false)
         binding.expandedPlayPauseBtn.background = playPauseBgDrawable
         binding.expandedTrackTitle.isSelected = true
         binding.expandedTrackSubtitle.isSelected = true
@@ -135,7 +135,7 @@ class RevampedExpandedPlayerController(
     }
 
     private fun setupInsets() {
-        val basePadH = (24f * density).roundToInt()
+        val basePadH = (18f * density).roundToInt()
         val basePadTop = (12f * density).roundToInt()
         val basePadBottom = (92f * density).roundToInt()
         ViewCompat.setOnApplyWindowInsetsListener(binding.expandedPlayerRoot) { _, insets ->
@@ -157,7 +157,6 @@ class RevampedExpandedPlayerController(
     }
 
     private fun setupControls() {
-        RevampedArtworkLoader.attachSpringPress(binding.expandedCollapseBtn, 0.90f)
         RevampedArtworkLoader.attachSpringPress(binding.expandedMoreBtn, 0.90f)
         RevampedArtworkLoader.attachSpringPress(binding.expandedPlayPauseBtn, 0.91f)
         RevampedArtworkLoader.attachSpringPress(binding.expandedInnerLeftBtn, 0.88f)
@@ -167,7 +166,6 @@ class RevampedExpandedPlayerController(
         RevampedArtworkLoader.attachSpringPress(binding.expandedDspQuickBtn, 0.90f)
         RevampedArtworkLoader.attachSpringPress(binding.expandedQueueBtn, 0.90f)
 
-        binding.expandedCollapseBtn.setOnClickListener { collapse() }
         binding.expandedMoreBtn.setOnClickListener { showDspOptionsSheet() }
         binding.expandedDspQuickBtn.setOnClickListener { showDspOptionsSheet() }
         binding.expandedSleepTimerPill.setOnClickListener { showDspOptionsSheet() }
@@ -282,6 +280,7 @@ class RevampedExpandedPlayerController(
         }
         binding.expandedDragHeader.setOnTouchListener(dragListener)
         binding.expandedArtCard.setOnTouchListener(dragListener)
+        binding.expandedContentColumn.setOnTouchListener(dragListener)
     }
 
     fun expand() {
@@ -657,10 +656,23 @@ class RevampedExpandedPlayerController(
 
         val metaBmp = currentNowPlaying.iconBitmap
         if (metaBmp != null && !isPlaceholder) {
-            val isSquarePhoto = !isTalk &&
-                kotlin.math.abs(metaBmp.width - metaBmp.height) <= (minOf(metaBmp.width, metaBmp.height) * 0.12f) &&
-                isSong
-            if (isSquarePhoto) applySquareCover(metaBmp) else applyLogoBitmap(metaBmp)
+            val analysis = RevampedArtworkLoader.analyzeBitmap(metaBmp)
+            if (analysis.isOpaqueSquare) {
+                binding.expandedArtCard.setCardBackgroundColor(analysis.edgeColor)
+                ImageViewCompat.setImageTintList(binding.expandedHeroArt, null)
+                binding.expandedHeroArt.setPadding(0, 0, 0, 0)
+                binding.expandedHeroArt.scaleType = ImageView.ScaleType.CENTER_CROP
+                binding.expandedHeroArt.setImageBitmap(metaBmp)
+            } else if (analysis.isOpaqueEdge) {
+                binding.expandedArtCard.setCardBackgroundColor(analysis.edgeColor)
+                ImageViewCompat.setImageTintList(binding.expandedHeroArt, null)
+                val pad = (10f * density).roundToInt()
+                binding.expandedHeroArt.setPadding(0, pad, 0, pad)
+                binding.expandedHeroArt.scaleType = ImageView.ScaleType.FIT_CENTER
+                binding.expandedHeroArt.setImageBitmap(metaBmp)
+            } else {
+                applyLogoBitmap(metaBmp)
+            }
         } else {
             applyFallbackGlyph()
         }
@@ -743,18 +755,21 @@ class RevampedExpandedPlayerController(
                 binding.expandedSeekBar.max = maxInt
             }
             binding.expandedTotalTime.text = RevampedHubLogic.formatDurationMmSs(dur)
+
+            val settling = isUserSeeking || (SystemClock.elapsedRealtime() - lastSeekRequestMs < 800L)
+            if (!settling) {
+                val pos = musicServiceConnection.currentPositionMs().coerceAtLeast(0L)
+                val clamped = pos.coerceIn(0L, dur)
+                binding.expandedSeekBar.progress = clamped.toInt()
+                binding.expandedElapsedTime.text = RevampedHubLogic.formatDurationMmSs(clamped)
+            }
         } else {
+            // Avoid flashing "0:00 — --:--" while the track duration is still populating
             binding.expandedSeekBar.isEnabled = false
             binding.expandedSeekBar.max = 0
-            binding.expandedTotalTime.text = "-:--"
-        }
-
-        val settling = isUserSeeking || (SystemClock.elapsedRealtime() - lastSeekRequestMs < 800L)
-        if (!settling) {
-            val pos = musicServiceConnection.currentPositionMs().coerceAtLeast(0L)
-            val clamped = if (dur > 0L) pos.coerceIn(0L, dur) else pos
-            binding.expandedSeekBar.progress = clamped.toInt()
-            binding.expandedElapsedTime.text = RevampedHubLogic.formatDurationMmSs(clamped)
+            binding.expandedSeekBar.progress = 0
+            binding.expandedElapsedTime.text = ""
+            binding.expandedTotalTime.text = ""
         }
     }
 

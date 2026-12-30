@@ -27,6 +27,7 @@ import com.sc.gtradio.media.GTRadioPlaybackState
 import com.sc.gtradio.media.MusicServiceConnection
 import com.sc.gtradio.media.NOTHING_PLAYING
 import com.sc.gtradio.media.artwork.AlbumArtDownloader
+import com.sc.gtradio.media.core.RevampedHubLogic
 import com.sc.gtradio.media.core.RevampedPlayerLogic
 import com.sc.gtradio.media.core.TracklistContract
 import com.sc.gtradio.media.mediaId
@@ -75,6 +76,8 @@ class RevampedDetailPagesController(
     private var currentShuffleEnabled = false
     private var bottomInsetPx = 0
     private var isMiniPlayerShown = false
+    private var lastArtworkRefreshSig: String? = null
+    private var songArtVersionCounter = 0
 
     private enum class DetailKind { NONE, STATION, SHOW }
 
@@ -84,6 +87,8 @@ class RevampedDetailPagesController(
         val title: String,
         val artist: String,
         val subtitle: String,
+        val durationText: String,
+        val artVersion: Int,
         val skipAlbumArt: Boolean,
         val isActive: Boolean,
         val isPlaying: Boolean
@@ -118,11 +123,10 @@ class RevampedDetailPagesController(
         stationBinding.root.visibility = View.GONE
         showBinding.root.visibility = View.GONE
 
-        stationBinding.stationDetailAurora.setAuroraMode(AuroraMode.TOP_ONLY)
-        stationBinding.stationDetailAurora.setStaticMode(true)
-        showBinding.showDetailAurora.setAuroraMode(AuroraMode.TOP_ONLY)
-        showBinding.showDetailAurora.setStaticMode(true)
-        showBinding.showHeroCard.clipToOutline = true
+        stationBinding.stationDetailAurora.setAuroraMode(AuroraMode.AMBIENT_OCCASIONAL)
+        stationBinding.stationDetailAurora.setStaticMode(false)
+        showBinding.showDetailAurora.setAuroraMode(AuroraMode.AMBIENT_OCCASIONAL)
+        showBinding.showDetailAurora.setStaticMode(false)
         showBinding.showHeroArt.clipToOutline = true
 
         setupInsets()
@@ -143,9 +147,21 @@ class RevampedDetailPagesController(
                 right = padH + sys.right,
                 bottom = padTop
             )
-            showBinding.showDetailColumn.updatePadding(
+            // Position floating Back button safely below statusBars inset while Hero Banner bleeds edge-to-edge
+            val backLp = showBinding.showDetailBackBtn.layoutParams as? FrameLayout.LayoutParams
+            if (backLp != null) {
+                backLp.leftMargin = padH + sys.left
+                backLp.topMargin = padTop + sys.top
+                showBinding.showDetailBackBtn.layoutParams = backLp
+            }
+            val heroLp = showBinding.showHeroBanner.layoutParams
+            val targetHeroH = (260f * density).roundToInt() + sys.top
+            if (heroLp.height != targetHeroH) {
+                heroLp.height = targetHeroH
+                showBinding.showHeroBanner.layoutParams = heroLp
+            }
+            showBinding.showDetailBody.updatePadding(
                 left = padH + sys.left,
-                top = padTop + sys.top,
                 right = padH + sys.right
             )
             syncBottomPadding()
@@ -231,7 +247,8 @@ class RevampedDetailPagesController(
             explicitUri = station.iconUri,
             seriesName = station.seriesName,
             label = station.stationName,
-            fallbackRes = R.drawable.ic_revamped_music_note_20
+            fallbackRes = R.drawable.ic_revamped_music_note_20,
+            maxDimPx = 320
         )
 
         songsAdapter.submitList(emptyList())
@@ -270,13 +287,25 @@ class RevampedDetailPagesController(
         showBinding.showHeroDecor.setImageResource(
             if (show.isPodcast) R.drawable.ic_revamped_decor_waves else R.drawable.ic_revamped_decor_broadcast
         )
+        showBinding.showHeroBanner.setBackgroundResource(R.drawable.bg_revamped_show_hero_backdrop)
+        showBinding.showHeroArtCard.setCardBackgroundColor(Color.parseColor("#240A4E"))
         RevampedArtworkLoader.bindStationOrShowIcon(
             imageView = showBinding.showHeroArt,
             scope = scope,
             explicitUri = show.iconUri,
             seriesName = show.seriesName,
             label = show.title,
-            fallbackRes = if (show.isPodcast) R.drawable.ic_revamped_mic_20 else R.drawable.ic_revamped_radio_20
+            fallbackRes = if (show.isPodcast) R.drawable.ic_revamped_mic_20 else R.drawable.ic_revamped_radio_20,
+            maxDimPx = 384,
+            onAnalysisReady = { analysis ->
+                if (analysis.isOpaqueEdge) {
+                    showBinding.showHeroBanner.setBackgroundColor(analysis.edgeColor)
+                    showBinding.showHeroArtCard.setCardBackgroundColor(analysis.edgeColor)
+                } else {
+                    showBinding.showHeroBanner.setBackgroundResource(R.drawable.bg_revamped_show_hero_backdrop)
+                    showBinding.showHeroArtCard.setCardBackgroundColor(Color.parseColor("#240A4E"))
+                }
+            }
         )
 
         // Populate About the Show card
@@ -373,6 +402,19 @@ class RevampedDetailPagesController(
             isMiniPlayerShown = miniPlayerShown
             syncBottomPadding()
         }
+        // Detect freshly downloaded album art for the active song so its Station Detail thumbnail updates visibly
+        val npTitle = nowPlaying.title?.toString().orEmpty()
+        val npArtist = nowPlaying.artist?.toString().orEmpty()
+        val artSize = nowPlaying.artworkData?.size ?: 0
+        val isPlaceholder = nowPlaying.extras?.getBoolean("is_placeholder_art", false) == true
+        val artSig = "${nowPlaying.mediaId}|$artSize|$isPlaceholder"
+        if (artSig != lastArtworkRefreshSig) {
+            lastArtworkRefreshSig = artSig
+            if (!isPlaceholder && artSize > 0 && npArtist.isNotBlank() && npTitle.isNotBlank()) {
+                RevampedArtworkLoader.invalidateSongArt(npArtist, npTitle)
+                songArtVersionCounter++
+            }
+        }
         when (activeDetailKind) {
             DetailKind.STATION -> if (loadedSongs.isNotEmpty()) renderSongList()
             DetailKind.SHOW -> if (loadedEpisodes.isNotEmpty()) renderEpisodesList()
@@ -408,12 +450,18 @@ class RevampedDetailPagesController(
                 } else {
                     artist
                 }
+                val durMs = meta.extras?.getLong(TracklistContract.EXTRA_DURATION_MS, 0L)
+                    ?.takeIf { it > 0L }
+                    ?: (meta.extras?.getInt(TracklistContract.EXTRA_EPISODE_DURATION_SEC, 0)?.toLong()?.times(1000L) ?: 0L)
+                val durationLabel = if (durMs > 0L) RevampedHubLogic.formatDurationMmSs(durMs) else ""
                 SongRowModel(
                     mediaId = item.mediaId,
                     index = idx,
                     title = title,
                     artist = artist,
                     subtitle = sub,
+                    durationText = durationLabel,
+                    artVersion = songArtVersionCounter,
                     skipAlbumArt = skipArt,
                     isActive = item.mediaId == activeId,
                     isPlaying = playing
@@ -509,8 +557,12 @@ class RevampedDetailPagesController(
                 } else {
                     b.songRowMiniEq.visibility = View.GONE
                     b.songRowMiniEq.setAnimating(false)
-                    b.songRowIndexOrDuration.visibility = View.VISIBLE
-                    b.songRowIndexOrDuration.text = String.format("%02d", model.index + 1)
+                    if (model.durationText.isNotEmpty()) {
+                        b.songRowIndexOrDuration.visibility = View.VISIBLE
+                        b.songRowIndexOrDuration.text = model.durationText
+                    } else {
+                        b.songRowIndexOrDuration.visibility = View.GONE
+                    }
                 }
 
                 val st = stationProvider()

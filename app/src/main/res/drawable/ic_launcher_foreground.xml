@@ -5,50 +5,67 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- 5 rounded EQ bars sharing the violet -> magenta -> pink linear gradient -->
-    <path android:pathData="M36.5,60.05 A2.3,2.3 0 0,1 41.1,60.05 L41.1,69.45 A2.3,2.3 0 0,1 36.5,69.45 Z M44.1,55.05 A2.3,2.3 0 0,1 48.7,55.05 L48.7,74.45 A2.3,2.3 0 0,1 44.1,74.45 Z M51.7,50.05 A2.3,2.3 0 0,1 56.3,50.05 L56.3,79.45 A2.3,2.3 0 0,1 51.7,79.45 Z M59.3,55.05 A2.3,2.3 0 0,1 63.9,55.05 L63.9,74.45 A2.3,2.3 0 0,1 59.3,74.45 Z M66.9,60.05 A2.3,2.3 0 0,1 71.5,60.05 L71.5,69.45 A2.3,2.3 0 0,1 66.9,69.45 Z">
+    <!-- Bold GTRadio Revamped emblem + crisp stacked wordmark inside 66dp adaptive safe zone -->
+    <!-- 5 thick rounded EQ bars (matching gtradio_revamped_logo_transparent_alpha.png proportions) -->
+    <path android:pathData="M37.4,50.8 A2.1,2.1 0 0,1 41.6,50.8 L41.6,58.2 A2.1,2.1 0 0,1 37.4,58.2 Z M44.6,47.4 A2.1,2.1 0 0,1 48.8,47.4 L48.8,61.6 A2.1,2.1 0 0,1 44.6,61.6 Z M51.9,43.8 A2.1,2.1 0 0,1 56.1,43.8 L56.1,65.2 A2.1,2.1 0 0,1 51.9,65.2 Z M59.2,47.4 A2.1,2.1 0 0,1 63.4,47.4 L63.4,61.6 A2.1,2.1 0 0,1 59.2,61.6 Z M66.4,50.8 A2.1,2.1 0 0,1 70.6,50.8 L70.6,58.2 A2.1,2.1 0 0,1 66.4,58.2 Z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:endX="79"
-                android:endY="54"
-                android:startX="29"
-                android:startY="54"
+                android:startX="31"
+                android:startY="46"
+                android:endX="77"
+                android:endY="46"
                 android:type="linear">
-                <item
-                    android:color="#FF7C3AED"
-                    android:offset="0.0" />
-                <item
-                    android:color="#FFD946EF"
-                    android:offset="0.52" />
-                <item
-                    android:color="#FFEC4899"
-                    android:offset="1.0" />
+                <item android:color="#FF6D28D9" android:offset="0.0" />
+                <item android:color="#FFD946EF" android:offset="0.52" />
+                <item android:color="#FFEC4899" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- 3 concentric curved broadcast arcs sharing the same gradient -->
+    <!-- 3 bold concentric broadcast arcs -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M38.94,48.03 A22.5,22.5 0 0,1 69.06,48.03 M34.26,42.83 A29.5,29.5 0 0,1 73.74,42.83 M29.58,37.63 A36.5,36.5 0 0,1 78.42,37.63"
+        android:pathData="M41.2,42.3 A19.0,19.0 0 0,1 66.8,42.3 M37.0,37.8 A25.2,25.2 0 0,1 71.0,37.8 M32.8,33.3 A31.4,31.4 0 0,1 75.2,33.3"
         android:strokeLineCap="round"
-        android:strokeWidth="4.0">
+        android:strokeWidth="3.6">
         <aapt:attr name="android:strokeColor">
             <gradient
-                android:endX="79"
-                android:endY="54"
-                android:startX="29"
-                android:startY="54"
+                android:startX="31"
+                android:startY="38"
+                android:endX="77"
+                android:endY="38"
                 android:type="linear">
-                <item
-                    android:color="#FF7C3AED"
-                    android:offset="0.0" />
-                <item
-                    android:color="#FFD946EF"
-                    android:offset="0.52" />
-                <item
-                    android:color="#FFEC4899"
-                    android:offset="1.0" />
+                <item android:color="#FF6D28D9" android:offset="0.0" />
+                <item android:color="#FFD946EF" android:offset="0.52" />
+                <item android:color="#FFEC4899" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Stacked geometric wordmark "GTRadio" -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M34.0,73.2 C33.5,71.8 32.1,71.0 30.5,71.0 C28.1,71.0 26.5,72.7 26.5,75.0 C26.5,77.3 28.1,79.0 30.5,79.0 C32.6,79.0 34.0,77.6 34.0,75.5 L30.8,75.5 M37.2,71.2 L43.2,71.2 M40.2,71.2 L40.2,79.0 M46.4,79.0 L46.4,71.2 L49.6,71.2 C51.2,71.2 52.1,72.1 52.1,73.5 C52.1,74.8 51.2,75.7 49.6,75.7 L46.4,75.7 M49.5,75.7 L52.2,79.0 M59.4,74.0 L59.4,79.0 M59.4,76.5 A2.3,2.3 0 1,1 54.8,76.5 A2.3,2.3 0 1,1 59.4,76.5 M67.2,71.0 L67.2,79.0 M67.2,76.5 A2.3,2.3 0 1,1 62.6,76.5 A2.3,2.3 0 1,1 67.2,76.5 M70.8,73.8 L70.8,79.0 M78.4,76.5 A2.3,2.3 0 1,1 73.8,76.5 A2.3,2.3 0 1,1 78.4,76.5"
+        android:strokeColor="#6D28D9"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.9" />
+    <!-- Dot over 'i' in GTRadio -->
+    <path
+        android:fillColor="#6D28D9"
+        android:pathData="M70.8,70.6 A1.05,1.05 0 1,1 70.79,70.6 Z" />
+
+    <!-- Subtle REVAMPED magenta accent bar below wordmark -->
+    <path android:pathData="M37.5,82.8 A1.1,1.1 0 0,1 37.5,85.0 L70.5,85.0 A1.1,1.1 0 0,1 70.5,82.8 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="37.5"
+                android:startY="83.9"
+                android:endX="70.5"
+                android:endY="83.9"
+                android:type="linear">
+                <item android:color="#FF9333EA" android:offset="0.0" />
+                <item android:color="#FFEC4899" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>

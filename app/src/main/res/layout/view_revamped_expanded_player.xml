@@ -29,7 +29,7 @@
         android:layout_height="match_parent"
         android:gravity="center_horizontal"
         android:orientation="vertical"
-        android:paddingHorizontal="24dp"
+        android:paddingHorizontal="18dp"
         android:paddingTop="12dp"
         android:paddingBottom="92dp">
 
@@ -53,24 +53,10 @@
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
-                <FrameLayout
-                    android:id="@+id/expandedCollapseBtn"
+                <!-- Balanced 42dp left spacer (pull-down drag minimizes player cleanly) -->
+                <View
                     android:layout_width="42dp"
-                    android:layout_height="42dp"
-                    android:background="@drawable/bg_revamped_circle_btn"
-                    android:clickable="true"
-                    android:contentDescription="@string/hub_content_desc_collapse"
-                    android:elevation="3dp"
-                    android:focusable="true">
-
-                    <ImageView
-                        android:layout_width="22dp"
-                        android:layout_height="22dp"
-                        android:layout_gravity="center"
-                        android:contentDescription="@null"
-                        android:src="@drawable/ic_expand_more_24"
-                        app:tint="#0F0D1A" />
-                </FrameLayout>
+                    android:layout_height="42dp" />
 
                 <LinearLayout
                     android:layout_width="0dp"
@@ -161,8 +147,8 @@
                 app:layout_constraintEnd_toEndOf="parent"
                 app:layout_constraintStart_toStartOf="parent"
                 app:layout_constraintTop_toTopOf="parent"
-                app:layout_constraintWidth_max="312dp"
-                app:layout_constraintWidth_percent="0.86"
+                app:layout_constraintWidth_max="360dp"
+                app:layout_constraintWidth_percent="0.94"
                 app:strokeColor="#227C3AED"
                 app:strokeWidth="1dp">
 

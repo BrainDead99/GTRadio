@@ -5,11 +5,9 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
-import android.graphics.SweepGradient
 import android.graphics.Typeface
 import android.os.SystemClock
 import android.util.AttributeSet
@@ -26,7 +24,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
 import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.SpringAnimation
-import androidx.dynamicanimation.animation.SpringForce
 import com.sc.gtradio.R
 import com.sc.gtradio.media.core.LibraryScanStage
 import kotlin.math.PI
@@ -35,13 +32,15 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * Animated Frequency-Radar Library Scanner shown when scanning a newly selected root audio
- * folder or running a manual Settings -> Library -> Rescan Library & Themes pass.
+ * Animated Library Scanner shown when scanning a newly selected root audio folder or running
+ * a manual Settings -> Rescan Library & Themes pass.
  *
- * Renders ONLY ONE clean bottom audio-waveform progress bar (no secondary upper bar),
- * a procedural 60 fps Frequency Radar dial with bouncing 5-bar EQ + 3-arc emblem, and
- * 3 frosted soft-lavender checklist pills that glide in with spring physics and check off
- * sequentially with live [LibraryScanStage] progress telemetry.
+ * Features:
+ * - Continuous 60 fps procedural Canvas looping animation of the full `GTRadio REVAMPED` logo
+ *   (5 EQ bars pulsing smoothly + 3 broadcast signal arcs rippling outward above the steady wordmark)
+ * - All 3 frosted soft-lavender checklist pills visible upfront (active pulsing pill + dimmed
+ *   pending pills + green-checked completed pills with live status copy)
+ * - Single glowing bottom audio-waveform progress bar
  */
 class RevampedLibraryScannerView @JvmOverloads constructor(
     context: Context,
@@ -51,16 +50,16 @@ class RevampedLibraryScannerView @JvmOverloads constructor(
 
     private val auroraView: RevampedAuroraBackgroundView
     private val contentColumn: LinearLayout
-    private val radarView: FrequencyRadarCanvasView
+    private val animatedLogoView: AnimatedLogoLoopView
     private val waveformBar: WaveformProgressBarView
 
     private val pillContainers = ArrayList<LinearLayout>(3)
+    private val pillStatusTexts = ArrayList<TextView>(3)
     private val pillBadgeCircles = ArrayList<FrameLayout>(3)
-    private val pillCheckIcons = ArrayList<ImageView>(3)
     private val pillPendingDots = ArrayList<View>(3)
     private val pillChecked = BooleanArray(3)
-    private val pillRevealed = BooleanArray(3)
 
+    private var activeDotAnimator: ValueAnimator? = null
     private var currentStage: LibraryScanStage = LibraryScanStage.IDLE
 
     init {
@@ -88,36 +87,41 @@ class RevampedLibraryScannerView @JvmOverloads constructor(
             layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 0.7f)
         })
 
-        // Procedural Frequency Radar Dial + Bouncing Emblem
-        radarView = FrequencyRadarCanvasView(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(228f), dp(228f)).apply {
+        // Continuous 60 fps Animated GTRadio REVAMPED Logo Loop (replaces radar & static emblem)
+        animatedLogoView = AnimatedLogoLoopView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(196f)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
             }
         }
-        contentColumn.addView(radarView)
+        contentColumn.addView(animatedLogoView)
 
         // Heading
         val heading = TextView(context).apply {
             text = context.getString(R.string.scanner_title)
             setTextColor(RevampedBrandPalette.OBSIDIAN)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 23f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 LayoutParams.WRAP_CONTENT,
                 LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = dp(18f)
+                topMargin = dp(10f)
                 bottomMargin = dp(20f)
             }
         }
         contentColumn.addView(heading)
 
-        // 3 Frosted Soft-Lavender Checklist Pills
+        // All 3 Frosted Soft-Lavender Checklist Pills visible upfront
         val stageLabels = arrayOf(
             context.getString(R.string.scanner_stage_stations),
             context.getString(R.string.scanner_stage_metadata),
             context.getString(R.string.scanner_stage_themes)
+        )
+        val initialSubtitles = arrayOf(
+            "Waiting to scan...",
+            "Waiting to index...",
+            "Waiting to load..."
         )
 
         for (i in 0 until 3) {
@@ -125,26 +129,43 @@ class RevampedLibraryScannerView @JvmOverloads constructor(
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setBackgroundResource(R.drawable.bg_scanner_stage_pill)
-                elevation = dp(4f).toFloat()
-                setPadding(dp(20f), dp(14f), dp(16f), dp(14f))
-                alpha = 0f
-                translationY = dp(18f).toFloat()
+                elevation = dp(3f).toFloat()
+                setPadding(dp(18f), dp(13f), dp(16f), dp(13f))
+                alpha = 0.58f
                 layoutParams = LinearLayout.LayoutParams(
                     LayoutParams.MATCH_PARENT,
                     LayoutParams.WRAP_CONTENT
                 ).apply {
-                    bottomMargin = dp(12f)
+                    bottomMargin = dp(11f)
                 }
+            }
+
+            val textCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
             }
 
             val label = TextView(context).apply {
                 text = stageLabels[i]
                 setTextColor(RevampedBrandPalette.OBSIDIAN)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
-                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
-                layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             }
-            pill.addView(label)
+            textCol.addView(label)
+
+            val statusTv = TextView(context).apply {
+                text = initialSubtitles[i]
+                setTextColor(Color.parseColor("#6B7280"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                layoutParams = LinearLayout.LayoutParams(
+                    LayoutParams.WRAP_CONTENT,
+                    LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = dp(2f)
+                }
+            }
+            textCol.addView(statusTv)
+            pill.addView(textCol)
 
             val badgeHolder = FrameLayout(context).apply {
                 layoutParams = LinearLayout.LayoutParams(dp(30f), dp(30f))
@@ -152,7 +173,7 @@ class RevampedLibraryScannerView @JvmOverloads constructor(
 
             val pendingDot = View(context).apply {
                 setBackgroundResource(R.drawable.bg_scanner_pending_dot)
-                layoutParams = LayoutParams(dp(9f), dp(9f), Gravity.CENTER)
+                layoutParams = LayoutParams(dp(10f), dp(10f), Gravity.CENTER)
             }
             badgeHolder.addView(pendingDot)
 
@@ -174,8 +195,8 @@ class RevampedLibraryScannerView @JvmOverloads constructor(
             contentColumn.addView(pill)
 
             pillContainers.add(pill)
+            pillStatusTexts.add(statusTv)
             pillBadgeCircles.add(checkCircle)
-            pillCheckIcons.add(checkIcon)
             pillPendingDots.add(pendingDot)
         }
 
@@ -207,20 +228,24 @@ class RevampedLibraryScannerView @JvmOverloads constructor(
 
     fun resetForNewScan() {
         currentStage = LibraryScanStage.IDLE
-        val offsetPx = 18f * resources.displayMetrics.density
+        stopActiveDotPulse()
         for (i in 0 until 3) {
             pillChecked[i] = false
-            pillRevealed[i] = false
-            pillContainers[i].alpha = 0f
-            pillContainers[i].translationY = offsetPx
+            pillContainers[i].alpha = 0.58f
+            pillContainers[i].setBackgroundResource(R.drawable.bg_scanner_stage_pill)
             pillBadgeCircles[i].apply {
                 scaleX = 0f
                 scaleY = 0f
                 alpha = 0f
             }
             pillPendingDots[i].visibility = View.VISIBLE
-            pillPendingDots[i].alpha = 0.6f
+            pillPendingDots[i].scaleX = 1f
+            pillPendingDots[i].scaleY = 1f
+            pillPendingDots[i].alpha = 0.45f
         }
+        pillStatusTexts[0].text = "Discovering series folders..."
+        pillStatusTexts[1].text = "Queued"
+        pillStatusTexts[2].text = "Queued"
         waveformBar.resetProgress()
         setScanStage(LibraryScanStage.SCANNING_STATIONS)
     }
@@ -234,46 +259,71 @@ class RevampedLibraryScannerView @JvmOverloads constructor(
                 waveformBar.setTargetProgress(0.08f)
             }
             LibraryScanStage.SCANNING_STATIONS -> {
-                revealPill(0)
+                markActive(0, "Discovering stations & audio archives...")
+                markPending(1, "Queued")
+                markPending(2, "Queued")
                 waveformBar.setTargetProgress(stage.progressFraction)
             }
             LibraryScanStage.SCANNING_METADATA -> {
-                revealPill(0)
-                checkOffPill(0)
-                revealPill(1)
+                checkOffPill(0, "Stations discovered")
+                markActive(1, "Indexing tracklists, shows & schedules...")
+                markPending(2, "Queued")
                 waveformBar.setTargetProgress(stage.progressFraction)
             }
             LibraryScanStage.SCANNING_THEMES -> {
-                revealPill(0)
-                checkOffPill(0)
-                revealPill(1)
-                checkOffPill(1)
-                revealPill(2)
+                checkOffPill(0, "Stations discovered")
+                checkOffPill(1, "Tracklists & metadata ready")
+                markActive(2, "Matching series themes & icons...")
                 waveformBar.setTargetProgress(stage.progressFraction)
             }
             LibraryScanStage.COMPLETE -> {
-                for (i in 0 until 3) {
-                    revealPill(i)
-                    checkOffPill(i)
-                }
+                stopActiveDotPulse()
+                checkOffPill(0, "Stations discovered")
+                checkOffPill(1, "Tracklists & metadata ready")
+                checkOffPill(2, "Themes & icons ready")
                 waveformBar.setTargetProgress(1.0f)
             }
         }
     }
 
-    private fun revealPill(index: Int) {
-        if (pillRevealed[index]) return
-        pillRevealed[index] = true
-        val pill = pillContainers[index]
-        pill.animate().alpha(1f).setDuration(240L).start()
-        SpringAnimation(pill, DynamicAnimation.TRANSLATION_Y, 0f).apply {
-            spring.dampingRatio = 0.68f
-            spring.stiffness = 260f
+    private fun markPending(index: Int, statusText: String) {
+        if (pillChecked[index]) return
+        pillContainers[index].animate().alpha(0.58f).setDuration(180L).start()
+        pillContainers[index].setBackgroundResource(R.drawable.bg_scanner_stage_pill)
+        pillStatusTexts[index].text = statusText
+        pillStatusTexts[index].setTextColor(Color.parseColor("#6B7280"))
+        pillPendingDots[index].visibility = View.VISIBLE
+        pillPendingDots[index].alpha = 0.45f
+    }
+
+    private fun markActive(index: Int, statusText: String) {
+        if (pillChecked[index]) return
+        pillContainers[index].animate().alpha(1f).setDuration(180L).start()
+        pillContainers[index].setBackgroundResource(R.drawable.bg_revamped_card_active)
+        pillStatusTexts[index].text = statusText
+        pillStatusTexts[index].setTextColor(Color.parseColor("#7C3AED"))
+        val dot = pillPendingDots[index]
+        dot.visibility = View.VISIBLE
+        stopActiveDotPulse()
+        activeDotAnimator = ValueAnimator.ofFloat(0.65f, 1.35f).apply {
+            duration = 650L
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+            addUpdateListener { anim ->
+                val s = anim.animatedValue as Float
+                dot.scaleX = s
+                dot.scaleY = s
+                dot.alpha = (0.55f + (s - 0.65f) * 0.65f).coerceIn(0.45f, 1f)
+            }
             start()
         }
     }
 
-    private fun checkOffPill(index: Int) {
+    private fun checkOffPill(index: Int, doneText: String) {
+        pillContainers[index].animate().alpha(1f).setDuration(180L).start()
+        pillContainers[index].setBackgroundResource(R.drawable.bg_scanner_stage_pill)
+        pillStatusTexts[index].text = doneText
+        pillStatusTexts[index].setTextColor(Color.parseColor("#16A34A"))
         if (pillChecked[index]) return
         pillChecked[index] = true
         pillPendingDots[index].visibility = View.INVISIBLE
@@ -291,43 +341,36 @@ class RevampedLibraryScannerView @JvmOverloads constructor(
         }
     }
 
-    /**
-     * Procedural 60 fps Frequency Radar Dial + Radiating Sonar Pulse Rings + Bouncing Emblem.
-     * Performs zero allocations in [onDraw].
-     */
-    private class FrequencyRadarCanvasView(context: Context) : View(context) {
-        private val emblemPainter = EmblemCanvasPainter()
-        private val sweepMatrix = Matrix()
-        private var sweepShader: SweepGradient? = null
+    private fun stopActiveDotPulse() {
+        activeDotAnimator?.cancel()
+        activeDotAnimator = null
+    }
 
-        private val dialRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            color = Color.argb(85, 124, 58, 237)
+    override fun onDetachedFromWindow() {
+        stopActiveDotPulse()
+        super.onDetachedFromWindow()
+    }
+
+    /**
+     * Continuous 60 fps procedural Canvas looping animation of the full `GTRadio REVAMPED` logo:
+     * 5 EQ bars pulsing smoothly in a continuous wave + 3 broadcast signal arcs rippling outward
+     * continuously above the steady `GTRadio / REVAMPED` wordmark. Zero allocations in [onDraw].
+     */
+    private class AnimatedLogoLoopView(context: Context) : View(context) {
+        private val emblemPainter = EmblemCanvasPainter()
+        private val brandTitle = context.getString(R.string.revamped_brand_title)
+        private val brandSubtitle = context.getString(R.string.revamped_brand_subtitle)
+
+        private val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = RevampedBrandPalette.VIOLET
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
-        private val majorTickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            color = Color.argb(145, 124, 58, 237)
-        }
-        private val minorTickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            color = Color.argb(72, 148, 122, 214)
-        }
-        private val sweepFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-        }
-        private val sweepNeedlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            color = Color.argb(185, 124, 58, 237)
-        }
-        private val pulseRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-        }
-        private val centerHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = Color.argb(225, 255, 255, 255)
+        private val subtitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = RevampedBrandPalette.PINK
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            letterSpacing = 0.28f
         }
 
         private val barMultipliers = floatArrayOf(1f, 1f, 1f, 1f, 1f)
@@ -335,14 +378,13 @@ class RevampedLibraryScannerView @JvmOverloads constructor(
         private val arcRadiusOffsets = floatArrayOf(0f, 0f, 0f)
 
         private var cx = 0f
-        private var cy = 0f
-        private var dialRadius = 0f
-
+        private var titleBaselineY = 0f
+        private var subtitleBaselineY = 0f
         private var timeSec = 0f
         private var lastMs = 0L
 
         private val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 10_000L
+            duration = 12_000L
             repeatCount = ValueAnimator.INFINITE
             interpolator = LinearInterpolator()
             addUpdateListener {
@@ -360,100 +402,30 @@ class RevampedLibraryScannerView @JvmOverloads constructor(
             if (w <= 0 || h <= 0) return
             val density = resources.displayMetrics.density
             cx = w * 0.5f
-            cy = h * 0.5f
-            dialRadius = min(w, h) * 0.38f
+            val emblemSize = min(w * 0.34f, h * 0.56f).coerceAtLeast(88f * density)
+            val emblemCy = h * 0.33f
+            emblemPainter.configure(cx, emblemCy, emblemSize)
 
-            dialRingPaint.strokeWidth = 1.25f * density
-            majorTickPaint.strokeWidth = 1.6f * density
-            minorTickPaint.strokeWidth = 1.0f * density
-            sweepNeedlePaint.strokeWidth = 2.0f * density
-            pulseRingPaint.strokeWidth = 1.8f * density
-
-            val sweep = SweepGradient(
-                cx,
-                cy,
-                intArrayOf(
-                    Color.TRANSPARENT,
-                    Color.TRANSPARENT,
-                    Color.argb(38, 217, 70, 239),
-                    Color.argb(92, 124, 58, 237),
-                    Color.TRANSPARENT
-                ),
-                floatArrayOf(0f, 0.78f, 0.90f, 0.992f, 1f)
-            )
-            sweepShader = sweep
-            sweepFillPaint.shader = sweep
-
-            emblemPainter.configure(cx, cy, dialRadius * 1.18f)
+            titlePaint.textSize = (min(w * 0.095f, 34f * density)).coerceAtLeast(26f * density)
+            subtitlePaint.textSize = (titlePaint.textSize * 0.34f).coerceAtLeast(11.5f * density)
+            titleBaselineY = emblemCy + emblemSize * 0.58f + titlePaint.textSize * 0.68f
+            subtitleBaselineY = titleBaselineY + subtitlePaint.textSize * 1.62f
         }
 
         override fun onDraw(canvas: Canvas) {
-            if (dialRadius <= 0f) return
-
-            // 1. Radiating translucent sonar pulse rings
-            for (p in 0 until 2) {
-                val cycle = ((timeSec * 0.55f + p * 0.5f) % 1f)
-                val r = dialRadius * (0.94f + cycle * 0.34f)
-                val alpha = ((1f - cycle) * 90f).toInt().coerceIn(0, 90)
-                pulseRingPaint.color = if (p == 0) {
-                    Color.argb(alpha, 124, 58, 237)
-                } else {
-                    Color.argb(alpha, 236, 72, 153)
-                }
-                canvas.drawCircle(cx, cy, r, pulseRingPaint)
-            }
-
-            // 2. Soft frosted white inner dial disc
-            canvas.drawCircle(cx, cy, dialRadius, centerHaloPaint)
-
-            // 3. Rotating radar sweep sector
-            val sweepDeg = (timeSec * 115f) % 360f
-            sweepShader?.let { shader ->
-                sweepMatrix.setRotate(sweepDeg, cx, cy)
-                shader.setLocalMatrix(sweepMatrix)
-                canvas.drawCircle(cx, cy, dialRadius, sweepFillPaint)
-            }
-
-            // Leading sweep needle
-            val rad = (sweepDeg * PI / 180.0).toFloat()
-            val innerNeedleR = dialRadius * 0.58f
-            canvas.drawLine(
-                cx + cos(rad) * innerNeedleR,
-                cy + sin(rad) * innerNeedleR,
-                cx + cos(rad) * dialRadius,
-                cy + sin(rad) * dialRadius,
-                sweepNeedlePaint
-            )
-
-            // 4. Outer hairline dial ring + 72 crisp radial frequency ticks
-            canvas.drawCircle(cx, cy, dialRadius, dialRingPaint)
-            val tickCount = 72
-            val tickStep = (2.0 * PI / tickCount).toFloat()
-            for (i in 0 until tickCount) {
-                val a = i * tickStep
-                val isMajor = (i % 6 == 0)
-                val cosA = cos(a)
-                val sinA = sin(a)
-                val innerR = dialRadius * (if (isMajor) 0.86f else 0.915f)
-                canvas.drawLine(
-                    cx + cosA * innerR,
-                    cy + sinA * innerR,
-                    cx + cosA * dialRadius,
-                    cy + sinA * dialRadius,
-                    if (isMajor) majorTickPaint else minorTickPaint
-                )
-            }
-
-            // 5. Gently bouncing 5-bar EQ + rippling 3-arc emblem in center
+            // Smooth continuous traveling EQ bar wave
             for (i in 0 until 5) {
-                barMultipliers[i] = 0.86f + 0.24f * sin(timeSec * 5.2f + i * 0.85f)
+                barMultipliers[i] = 0.78f + 0.30f * sin(timeSec * 5.6f - i * 0.85f)
             }
+            // Smooth outward-rippling 3 broadcast arcs
             for (i in 0 until 3) {
-                val wave = 0.5f + 0.5f * sin(timeSec * 3.6f - i * 0.75f)
-                arcAlphas[i] = 0.72f + 0.28f * wave
-                arcRadiusOffsets[i] = (wave - 0.5f) * 1.4f
+                val wave = 0.5f + 0.5f * sin(timeSec * 4.2f - i * 0.95f)
+                arcAlphas[i] = 0.42f + 0.58f * wave
+                arcRadiusOffsets[i] = (wave - 0.5f) * 2.2f
             }
             emblemPainter.draw(canvas, barMultipliers, arcAlphas, arcRadiusOffsets, overallAlpha = 1f)
+            canvas.drawText(brandTitle, cx, titleBaselineY, titlePaint)
+            canvas.drawText(brandSubtitle, cx, subtitleBaselineY, subtitlePaint)
         }
 
         override fun onAttachedToWindow() {
@@ -517,7 +489,6 @@ class RevampedLibraryScannerView @JvmOverloads constructor(
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
 
-        // Precomputed organic audio waveform envelope (52 vertical bars)
         private val barEnvelope = FloatArray(52) { idx ->
             val t = idx / 51f
             val base = 0.28f + 0.45f * kotlin.math.abs(sin(t * PI * 4.5 + 0.4)).toFloat()
@@ -587,11 +558,9 @@ class RevampedLibraryScannerView @JvmOverloads constructor(
             if (trackRect.width() <= 0f || trackRect.height() <= 0f) return
             val radius = trackRect.height() * 0.5f
 
-            // Background frosted track pill
             canvas.drawRoundRect(trackRect, radius, radius, trackPaint)
             canvas.drawRoundRect(trackRect, radius, radius, trackBorderPaint)
 
-            // Gradient progress fill pill
             val fillWidth = (trackRect.width() * displayedProgress).coerceAtLeast(trackRect.height())
             fillRect.set(
                 trackRect.left,
@@ -601,7 +570,6 @@ class RevampedLibraryScannerView @JvmOverloads constructor(
             )
             canvas.drawRoundRect(fillRect, radius, radius, fillPaint)
 
-            // Animated audio waveform bars inside the pill
             val padX = radius * 0.68f
             val innerLeft = trackRect.left + padX
             val innerRight = trackRect.right - padX

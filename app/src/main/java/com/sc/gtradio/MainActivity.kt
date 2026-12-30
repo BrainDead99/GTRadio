@@ -63,7 +63,8 @@ class MainActivity : AppCompatActivity() {
     private var isFullscreenThemeActive: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        installSplashScreen()
+        val splashScreen = installSplashScreen()
+        splashScreen.setKeepOnScreenCondition { false }
         super.onCreate(savedInstanceState)
 
         if (ContextCompat.checkSelfPermission(

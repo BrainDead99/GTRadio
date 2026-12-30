@@ -9,13 +9,14 @@ import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
+import com.sc.gtradio.media.core.AuroraEdge
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 
 /**
  * Zero-allocation procedural brand drawing helpers shared across the Revamped Splash,
- * First-Install Welcome, and Frequency-Radar Library Scanner screens.
+ * First-Install Welcome, Continuous Logo Scanner, Hub, Detail, Settings, and Expanded Player.
  *
  * All [Paint], [RectF], [Matrix], [Path], and [Shader] instances are pre-allocated and
  * rebuilt only when viewport bounds change in [configure].
@@ -33,17 +34,20 @@ internal object RevampedBrandPalette {
 
 internal enum class AuroraMode {
     TOP_AND_BOTTOM,
-    TOP_ONLY
+    TOP_ONLY,
+    AMBIENT_OCCASIONAL
 }
 
 /**
  * Draws a Pearl-White -> Whisper-Lavender canvas with softly diffused drifting
  * [RadialGradient] aurora blobs and silky wave contours along the top (and optionally bottom)
- * edges. Performs zero allocations in [draw].
+ * edges, or calm pearl-white with occasional randomized top/bottom blurry aurora pulses.
+ * Performs ZERO allocations in [draw] / [drawOccasionalPulse].
  */
 internal class AuroraBackdropPainter(private val mode: AuroraMode) {
 
     private data class BlobSpec(
+        val edge: AuroraEdge,
         val anchorXFrac: Float,
         val anchorYFrac: Float,
         val radiusFrac: Float,
@@ -58,80 +62,106 @@ internal class AuroraBackdropPainter(private val mode: AuroraMode) {
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val blobSpecs: List<BlobSpec> = buildList {
+        val isAmbient = (mode == AuroraMode.AMBIENT_OCCASIONAL)
+        val alphaScale = if (isAmbient) 0.56f else 1.0f
+        fun scaled(a: Int, r: Int, g: Int, b: Int): Int =
+            Color.argb((a * alphaScale).toInt().coerceIn(0, 255), r, g, b)
+
         // Top-left violet-magenta anchor
         add(
             BlobSpec(
+                edge = AuroraEdge.TOP,
                 anchorXFrac = 0.08f,
                 anchorYFrac = 0.02f,
-                radiusFrac = 0.74f,
-                driftXFrac = 0.045f,
-                driftYFrac = 0.025f,
+                radiusFrac = 0.78f,
+                driftXFrac = 0.055f,
+                driftYFrac = 0.03f,
                 freqX = 0.55f,
                 freqY = 0.42f,
                 phaseOffset = 0.0f,
-                centerColor = Color.argb(215, 124, 58, 237),   // #7C3AED
-                midColor = Color.argb(125, 217, 70, 239)       // #D946EF
+                centerColor = scaled(215, 124, 58, 237),   // #7C3AED
+                midColor = scaled(125, 217, 70, 239)       // #D946EF
             )
         )
-        // Top-left coral-rose warm glow
+        // Top-center-left coral-rose warm glow
         add(
             BlobSpec(
-                anchorXFrac = 0.16f,
-                anchorYFrac = 0.15f,
-                radiusFrac = 0.54f,
-                driftXFrac = 0.055f,
+                edge = AuroraEdge.TOP,
+                anchorXFrac = 0.24f,
+                anchorYFrac = 0.12f,
+                radiusFrac = 0.58f,
+                driftXFrac = 0.06f,
                 driftYFrac = 0.03f,
                 freqX = 0.48f,
                 freqY = 0.62f,
                 phaseOffset = 1.4f,
-                centerColor = Color.argb(165, 251, 113, 133),  // #FB7185
-                midColor = Color.argb(72, 236, 72, 153)        // #EC4899
+                centerColor = scaled(165, 251, 113, 133),  // #FB7185
+                midColor = scaled(76, 236, 72, 153)        // #EC4899
             )
         )
         // Top-right sky-cyan silky wash
         add(
             BlobSpec(
+                edge = AuroraEdge.TOP,
                 anchorXFrac = 0.90f,
                 anchorYFrac = 0.04f,
-                radiusFrac = 0.72f,
-                driftXFrac = 0.05f,
-                driftYFrac = 0.028f,
+                radiusFrac = 0.76f,
+                driftXFrac = 0.055f,
+                driftYFrac = 0.03f,
                 freqX = 0.44f,
                 freqY = 0.58f,
                 phaseOffset = 2.6f,
-                centerColor = Color.argb(195, 56, 189, 248),   // #38BDF8
-                midColor = Color.argb(85, 129, 140, 248)       // Soft indigo-cyan blend
+                centerColor = scaled(195, 56, 189, 248),   // #38BDF8
+                midColor = scaled(85, 129, 140, 248)
             )
         )
-        if (mode == AuroraMode.TOP_AND_BOTTOM) {
+        if (mode == AuroraMode.TOP_AND_BOTTOM || mode == AuroraMode.AMBIENT_OCCASIONAL) {
             // Bottom-left violet-magenta wave
             add(
                 BlobSpec(
-                    anchorXFrac = 0.10f,
+                    edge = AuroraEdge.BOTTOM,
+                    anchorXFrac = 0.12f,
                     anchorYFrac = 0.98f,
-                    radiusFrac = 0.74f,
-                    driftXFrac = 0.05f,
-                    driftYFrac = 0.025f,
+                    radiusFrac = 0.78f,
+                    driftXFrac = 0.055f,
+                    driftYFrac = 0.03f,
                     freqX = 0.50f,
                     freqY = 0.38f,
                     phaseOffset = 3.7f,
-                    centerColor = Color.argb(210, 124, 58, 237),
-                    midColor = Color.argb(110, 217, 70, 239)
+                    centerColor = scaled(210, 124, 58, 237),
+                    midColor = scaled(115, 217, 70, 239)
+                )
+            )
+            // Bottom-center-right magenta-pink glow
+            add(
+                BlobSpec(
+                    edge = AuroraEdge.BOTTOM,
+                    anchorXFrac = 0.62f,
+                    anchorYFrac = 0.96f,
+                    radiusFrac = 0.60f,
+                    driftXFrac = 0.05f,
+                    driftYFrac = 0.025f,
+                    freqX = 0.46f,
+                    freqY = 0.56f,
+                    phaseOffset = 4.4f,
+                    centerColor = scaled(175, 236, 72, 153),
+                    midColor = scaled(82, 251, 113, 133)
                 )
             )
             // Bottom-right coral-pink + cyan aurora
             add(
                 BlobSpec(
-                    anchorXFrac = 0.88f,
-                    anchorYFrac = 0.96f,
-                    radiusFrac = 0.72f,
-                    driftXFrac = 0.045f,
+                    edge = AuroraEdge.BOTTOM,
+                    anchorXFrac = 0.90f,
+                    anchorYFrac = 0.95f,
+                    radiusFrac = 0.76f,
+                    driftXFrac = 0.05f,
                     driftYFrac = 0.03f,
                     freqX = 0.42f,
                     freqY = 0.52f,
                     phaseOffset = 5.1f,
-                    centerColor = Color.argb(185, 251, 113, 133),
-                    midColor = Color.argb(95, 56, 189, 248)
+                    centerColor = scaled(188, 56, 189, 248),
+                    midColor = scaled(95, 251, 113, 133)
                 )
             )
         }
@@ -181,7 +211,7 @@ internal class AuroraBackdropPainter(private val mode: AuroraMode) {
                 0f,
                 radius,
                 intArrayOf(spec.centerColor, spec.midColor, Color.TRANSPARENT),
-                floatArrayOf(0f, 0.46f, 1f),
+                floatArrayOf(0f, 0.48f, 1f),
                 Shader.TileMode.CLAMP
             )
             blobShaders[i] = grad
@@ -194,7 +224,7 @@ internal class AuroraBackdropPainter(private val mode: AuroraMode) {
             viewWidth,
             viewHeight * 0.28f,
             intArrayOf(
-                Color.argb(56, 124, 58, 237),
+                Color.argb(54, 124, 58, 237),
                 Color.argb(38, 236, 72, 153),
                 Color.argb(46, 56, 189, 248)
             ),
@@ -202,20 +232,46 @@ internal class AuroraBackdropPainter(private val mode: AuroraMode) {
             Shader.TileMode.CLAMP
         )
 
-        if (mode == AuroraMode.TOP_AND_BOTTOM) {
+        if (mode == AuroraMode.TOP_AND_BOTTOM || mode == AuroraMode.AMBIENT_OCCASIONAL) {
             wavePaintBottom.shader = LinearGradient(
                 0f,
-                viewHeight * 0.76f,
+                viewHeight * 0.74f,
                 viewWidth,
                 viewHeight,
                 intArrayOf(
-                    Color.argb(52, 124, 58, 237),
+                    Color.argb(50, 124, 58, 237),
                     Color.argb(36, 56, 189, 248),
-                    Color.argb(48, 251, 113, 133)
+                    Color.argb(46, 251, 113, 133)
                 ),
                 floatArrayOf(0f, 0.55f, 1f),
                 Shader.TileMode.CLAMP
             )
+        }
+    }
+
+    fun drawCalmCanvas(canvas: Canvas) {
+        if (viewWidth <= 0f || viewHeight <= 0f) return
+        canvas.drawRect(0f, 0f, viewWidth, viewHeight, bgPaint)
+    }
+
+    fun drawOccasionalPulse(canvas: Canvas, activeEdge: AuroraEdge, pulseAlpha: Float, timeSeconds: Float) {
+        if (viewWidth <= 0f || viewHeight <= 0f) return
+        canvas.drawRect(0f, 0f, viewWidth, viewHeight, bgPaint)
+        val clamped = pulseAlpha.coerceIn(0f, 1f)
+        if (clamped <= 0.002f) return
+        val paintAlpha = (clamped * 255f).toInt().coerceIn(0, 255)
+
+        for (i in blobSpecs.indices) {
+            val spec = blobSpecs[i]
+            if (spec.edge != activeEdge) continue
+            val shader = blobShaders[i] ?: continue
+            val cx = viewWidth * (spec.anchorXFrac + spec.driftXFrac * sin(timeSeconds * spec.freqX + spec.phaseOffset))
+            val cy = viewHeight * (spec.anchorYFrac + spec.driftYFrac * cos(timeSeconds * spec.freqY + spec.phaseOffset))
+            shaderMatrix.setTranslate(cx, cy)
+            shader.setLocalMatrix(shaderMatrix)
+            val paint = blobPaints[i]
+            paint.alpha = paintAlpha
+            canvas.drawRect(0f, 0f, viewWidth, viewHeight, paint)
         }
     }
 
@@ -230,6 +286,7 @@ internal class AuroraBackdropPainter(private val mode: AuroraMode) {
             val cy = viewHeight * (spec.anchorYFrac + spec.driftYFrac * cos(timeSeconds * spec.freqY + spec.phaseOffset))
             shaderMatrix.setTranslate(cx, cy)
             shader.setLocalMatrix(shaderMatrix)
+            blobPaints[i].alpha = 255
             canvas.drawRect(0f, 0f, viewWidth, viewHeight, blobPaints[i])
         }
 
@@ -268,8 +325,9 @@ internal class AuroraBackdropPainter(private val mode: AuroraMode) {
 }
 
 /**
- * Draws the locked 5-bar EQ + 3-arc GTRadio Revamped emblem using a single shared
- * `#7C3AED -> #D946EF -> #EC4899` [LinearGradient] and zero per-frame allocations.
+ * Draws the bold 5-bar EQ + 3-arc GTRadio Revamped emblem matching
+ * `gtradio_revamped_logo_transparent_alpha.png` using a single shared
+ * `#6D28D9 -> #D946EF -> #EC4899` [LinearGradient] and zero per-frame allocations.
  */
 internal class EmblemCanvasPainter {
     private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -283,10 +341,10 @@ internal class EmblemCanvasPainter {
     private val barRect = RectF()
     private val arcRect = RectF()
 
-    // Base proportions matching the 108dp vector icon (unit space normalized around 56u span)
-    private val barOffsetsX = floatArrayOf(-15.2f, -7.6f, 0f, 7.6f, 15.2f)
-    private val barBaseHeights = floatArrayOf(14.0f, 24.0f, 34.0f, 24.0f, 14.0f)
-    private val arcBaseRadii = floatArrayOf(22.5f, 29.5f, 36.5f)
+    // Proportions matching gtradio_revamped_logo_transparent_alpha.png (unit space normalized around 56u span)
+    private val barOffsetsX = floatArrayOf(-16.0f, -8.0f, 0f, 8.0f, 16.0f)
+    private val barBaseHeights = floatArrayOf(13.5f, 23.0f, 33.0f, 23.0f, 13.5f)
+    private val arcBaseRadii = floatArrayOf(22.0f, 29.5f, 37.0f)
 
     private var centerX = 0f
     private var centerY = 0f
@@ -295,18 +353,17 @@ internal class EmblemCanvasPainter {
     fun configure(cx: Float, cy: Float, emblemSizePx: Float) {
         centerX = cx
         centerY = cy
-        // 56 units spans the emblem height cleanly
         unitScale = (emblemSizePx / 56f).coerceAtLeast(0.5f)
 
-        val gradLeft = cx - 25f * unitScale
-        val gradRight = cx + 25f * unitScale
+        val gradLeft = cx - 26f * unitScale
+        val gradRight = cx + 26f * unitScale
         val grad = LinearGradient(
             gradLeft,
             cy,
             gradRight,
             cy,
             intArrayOf(
-                RevampedBrandPalette.VIOLET,
+                Color.parseColor("#6D28D9"),
                 RevampedBrandPalette.MAGENTA,
                 RevampedBrandPalette.PINK
             ),
@@ -315,7 +372,7 @@ internal class EmblemCanvasPainter {
         )
         barPaint.shader = grad
         arcPaint.shader = grad
-        arcPaint.strokeWidth = 4.0f * unitScale
+        arcPaint.strokeWidth = 4.4f * unitScale
     }
 
     fun draw(
@@ -326,8 +383,8 @@ internal class EmblemCanvasPainter {
         overallAlpha: Float = 1f
     ) {
         val u = unitScale
-        val baseBarCenterY = centerY + 10.75f * u
-        val halfBarW = 2.3f * u
+        val baseBarCenterY = centerY + 10.5f * u
+        val halfBarW = 2.55f * u
         val cornerR = halfBarW
 
         barPaint.alpha = (overallAlpha.coerceIn(0f, 1f) * 255f).toInt()
@@ -339,7 +396,7 @@ internal class EmblemCanvasPainter {
             canvas.drawRoundRect(barRect, cornerR, cornerR, barPaint)
         }
 
-        val arcCenterY = centerY + 10.75f * u
+        val arcCenterY = centerY + 10.5f * u
         for (i in 0 until 3) {
             val a = (arcAlphas[i] * overallAlpha).coerceIn(0f, 1f)
             if (a <= 0.01f) continue

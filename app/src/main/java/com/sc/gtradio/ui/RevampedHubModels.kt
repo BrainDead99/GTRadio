@@ -26,7 +26,9 @@ data class RevampedLiveStationItem(
     val stationName: String,
     val subtitle: String,
     val iconUri: Uri?,
-    val isTalkStation: Boolean = false
+    val isTalkStation: Boolean = false,
+    val djHost: String = "",
+    val genre: String = ""
 )
 
 data class RevampedTracklistStationItem(

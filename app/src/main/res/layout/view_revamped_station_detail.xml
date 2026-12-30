@@ -56,8 +56,8 @@
 
                 <ImageView
                     android:id="@+id/stationDetailLogo"
-                    android:layout_width="72dp"
-                    android:layout_height="72dp"
+                    android:layout_width="80dp"
+                    android:layout_height="80dp"
                     android:background="@drawable/bg_revamped_icon_tile"
                     android:contentDescription="@null"
                     android:elevation="4dp" />
