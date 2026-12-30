@@ -113,7 +113,8 @@ object StationInfoRepository {
         currentTrackArtist: String? = null,
         timeBucket: TimeOfDayBucket? = null,
         isTalkStation: Boolean = false,
-        stationMediaId: String? = null
+        stationMediaId: String? = null,
+        subEraHint: String? = null
     ): ResolvedStationInfo? {
         val rawName = stationName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         ensureLoaded(context)
@@ -125,7 +126,8 @@ object StationInfoRepository {
             currentTrackArtist = currentTrackArtist,
             timeBucket = timeBucket,
             isTalkStation = isTalkStation,
-            stationMediaId = stationMediaId
+            stationMediaId = stationMediaId,
+            subEraHint = subEraHint
         )
     }
 
@@ -137,12 +139,13 @@ object StationInfoRepository {
         currentTrackArtist: String? = null,
         timeBucket: TimeOfDayBucket? = null,
         isTalkStation: Boolean = false,
-        stationMediaId: String? = null
+        stationMediaId: String? = null,
+        subEraHint: String? = null
     ): ResolvedStationInfo? {
         val normName = normalizeKey(rawName)
         val strippedName = stripFrequencyKey(rawName)
-        val strictRpf9 = isStrictRpf9Series(era, seriesHint, stationMediaId)
-        val prefixes = if (strictRpf9) listOf("gen4_rpf9") else resolvePrefixes(era, seriesHint)
+        val strictRpf9 = isStrictRpf9Series(era, seriesHint, stationMediaId, subEraHint)
+        val prefixes = if (strictRpf9) listOf("gen4_rpf9") else resolvePrefixes(era, seriesHint, subEraHint)
 
         val entry = findEntry(
             prefixes = prefixes,
@@ -157,9 +160,11 @@ object StationInfoRepository {
     private fun isStrictRpf9Series(
         era: SeriesEra?,
         seriesHint: String?,
-        stationMediaId: String?
+        stationMediaId: String?,
+        subEraHint: String? = null
     ): Boolean {
         if (era == SeriesEra.GEN4_RPF9) return true
+        if (subEraHint.equals("gen4_rpf9", ignoreCase = true)) return true
         if (stationMediaId != null && stationMediaId.startsWith("rpf9_", ignoreCase = true)) return true
         val hint = seriesHint?.uppercase(Locale.ROOT).orEmpty()
         if (hint.isNotEmpty()) {
@@ -256,7 +261,18 @@ object StationInfoRepository {
         return map
     }
 
-    private fun resolvePrefixes(era: SeriesEra?, seriesHint: String?): List<String> {
+    private fun resolvePrefixes(era: SeriesEra?, seriesHint: String?, subEraHint: String? = null): List<String> {
+        when (subEraHint?.trim()?.lowercase(Locale.ROOT)) {
+            "gen1_2" -> return listOf("gen1_iii")
+            "gen1_3" -> return listOf("gen1_lcs")
+            "gen1_4" -> return listOf("gen1_vcs")
+            "gen1_1" -> return emptyList()
+            "gen2" -> return listOf("gen2")
+            "gen3_rpf3_exp" -> return resolvePrefixes(SeriesEra.GEN3_RPF3, "EPISODES", null)
+            "gen3_rpf3" -> return listOf("gen3_rpf3")
+            "gen3_rpf7" -> return listOf("gen3_rpf7")
+            "gen4_rpf9" -> return listOf("gen4_rpf9")
+        }
         val hint = seriesHint?.uppercase(Locale.ROOT).orEmpty()
         return when (era) {
             SeriesEra.GEN2 -> listOf("gen2")

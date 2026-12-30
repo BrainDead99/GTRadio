@@ -42,6 +42,8 @@ class StationGroup private constructor(
     var stationList: ArrayList<MediaItem> = ArrayList()
     var generation: Int = -1
     var groupName: String = ""
+    var seriesSubEra: String = ""
+        internal set
 
     @Volatile var isIndexing: Boolean = false
         internal set
@@ -403,6 +405,45 @@ class StationGroup private constructor(
         )
 
         private val SERIES_LOGO_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "bmp")
+        private val GENERIC_SUBFOLDER_NAMES = setOf("audio", "streams", "sfx", "pc", "data", "radio")
+        private val PLATFORM_SUFFIX_REGEX = Regex(
+            """\s*\((?:pc|mobile|android|ios|handheld|console|[a-z]{2,3}\d?)\)\s*""",
+            RegexOption.IGNORE_CASE
+        )
+        private val ENGINE_SUFFIX_REGEX = Regex(
+            """(?:[\s_\-]+)?(?:gtradio(?:[\s_\-]+gen\d+(?:\.\d+)?)?|rpf[379]|gen\d+(?:\.\d+)?)$""",
+            RegexOption.IGNORE_CASE
+        )
+
+        /**
+         * Derives a clean, user-friendly series display name from a folder name across all
+         * generations: replaces underscores, strips platform parentheticals (`(PC)`, `(Mobile)`,
+         * short platform codes) and trailing engine/format tags (`_GTRadio_Gen3`, `_RPF9`, etc.),
+         * and falls back cleanly if the folder name is blank or a generic container (`audio`, `streams`).
+         */
+        fun cleanFolderDisplayName(rawFolderName: String?, fallbackName: String): String {
+            val raw = rawFolderName?.trim().orEmpty()
+            if (raw.isEmpty() || raw.lowercase(Locale.ROOT) in GENERIC_SUBFOLDER_NAMES) {
+                return fallbackName
+            }
+            var cleaned = PLATFORM_SUFFIX_REGEX.replace(raw, " ")
+            // Strip repeated trailing engine tags (e.g., `MySeries_GTRadio_Gen3` -> `MySeries`)
+            repeat(2) {
+                val stripped = ENGINE_SUFFIX_REGEX.replace(cleaned.trim(), "").trim()
+                if (stripped.isNotEmpty()) {
+                    cleaned = stripped
+                }
+            }
+            cleaned = cleaned
+                .replace('_', ' ')
+                .replace(Regex("""\s+"""), " ")
+                .trim(' ', '-', '_')
+            return if (cleaned.isEmpty() || cleaned.lowercase(Locale.ROOT) in GENERIC_SUBFOLDER_NAMES) {
+                fallbackName
+            } else {
+                cleaned
+            }
+        }
 
         private fun isSeriesLogoImage(file: SimpleFileInfo): Boolean {
             if (file.isDirectory) return false
@@ -919,7 +960,8 @@ class StationGroup private constructor(
             val resolvedDoc = doc ?: DocumentFile.fromFile(context.filesDir)
             val group = StationGroup(resolvedDoc, context, skipScan = true)
             group.generation = desc.generation
-            group.groupName = desc.groupName
+            group.groupName = cleanFolderDisplayName(desc.groupName, desc.groupName)
+            group.seriesSubEra = desc.seriesSubEra
             group.mediaId = desc.groupId
             group.isValid = true
             group.cachedFolderFingerprint = desc.folderFingerprint
@@ -958,22 +1000,13 @@ class StationGroup private constructor(
                         ?.let { modes.getOrNull(it) }
                         ?: if (isModular) Rpf9SourceMode.MODULAR_RPF9 else Rpf9SourceMode.INTACT_RPF9
 
-                    val packFiles = ArrayList<Rpf9PackFile>()
-                    val packsJsonStr = desc.sharedUris["rpf9_packs_json"]
-                    if (isModular && !packsJsonStr.isNullOrBlank()) {
-                        try {
-                            val arr = org.json.JSONArray(packsJsonStr)
-                            for (i in 0 until arr.length()) {
-                                val obj = arr.getJSONObject(i)
-                                val pName = obj.optString("n", "")
-                                val pUri = obj.optString("u", "")
-                                val pKind = kinds.getOrElse(obj.optInt("k", 0)) { Rpf9EntryFileKind.RPF9_ARCHIVE }
-                                if (pUri.isNotBlank()) {
-                                    packFiles.add(Rpf9PackFile(pName, Uri.parse(pUri), pKind))
-                                }
+                    val packFiles = ArrayList<Rpf9PackFile>(desc.rpf9PackFiles.size.coerceAtLeast(1))
+                    if (desc.rpf9PackFiles.isNotEmpty()) {
+                        for (pf in desc.rpf9PackFiles) {
+                            if (pf.uri.isNotBlank()) {
+                                val pKind = kinds.getOrElse(pf.kindOrdinal) { Rpf9EntryFileKind.RPF9_ARCHIVE }
+                                packFiles.add(Rpf9PackFile(pf.packName, Uri.parse(pf.uri), pKind))
                             }
-                        } catch (e: Exception) {
-                            GTRadioLogger.log("[RPF9] Failed parsing cached modular pack list", e)
                         }
                     }
                     if (packFiles.isEmpty() && configUri != null) {
@@ -1019,11 +1052,16 @@ class StationGroup private constructor(
                 desc.sharedUris["news"]?.let { group.rpf7NewsArchive = Rpf7Archive(context, "radio_news.rpf", Uri.parse(it)) }
             }
 
+            val resolvedGroupName = group.groupName
             val sList = ArrayList<MediaItem>(desc.stations.size)
             for (st in desc.stations) {
                 val extras = Bundle().apply {
                     putString("media_id", st.mediaId)
-                    putString("group_name", desc.groupName)
+                    putString("group_name", resolvedGroupName)
+                    putString("series_format", desc.formatType)
+                    if (desc.seriesSubEra.isNotBlank()) {
+                        putString("series_sub_era", desc.seriesSubEra)
+                    }
                     for ((k, v) in st.extras) {
                         putString(k, v)
                     }
@@ -1037,9 +1075,9 @@ class StationGroup private constructor(
                 val stMeta = MediaMetadata.Builder()
                     .setTitle(st.name)
                     .setDisplayTitle(st.name)
-                    .setSubtitle(desc.groupName)
-                    .setArtist(desc.groupName)
-                    .setAlbumTitle(desc.groupName)
+                    .setSubtitle(resolvedGroupName)
+                    .setArtist(resolvedGroupName)
+                    .setAlbumTitle(resolvedGroupName)
                     .setIsPlayable(true)
                     .setIsBrowsable(false)
                     .apply { if (icon != null) setArtworkUri(icon) }
@@ -1117,12 +1155,18 @@ class StationGroup private constructor(
 
             val logo = desc.logoUri?.let { Uri.parse(it) }
             val gMeta = MediaMetadata.Builder()
-                .setTitle(desc.groupName)
-                .setDisplayTitle(desc.groupName)
+                .setTitle(resolvedGroupName)
+                .setDisplayTitle(resolvedGroupName)
                 .setIsPlayable(false)
                 .setIsBrowsable(true)
                 .apply { if (logo != null) setArtworkUri(logo) }
-                .setExtras(Bundle().apply { putString("media_id", desc.groupId) })
+                .setExtras(Bundle().apply {
+                    putString("media_id", desc.groupId)
+                    putString("series_format", desc.formatType)
+                    if (desc.seriesSubEra.isNotBlank()) {
+                        putString("series_sub_era", desc.seriesSubEra)
+                    }
+                })
                 .build()
             group.mediaItem = MediaItem.Builder()
                 .setMediaId(desc.groupId)
@@ -1767,18 +1811,47 @@ init {
         )
     }
 
+    private fun resolvedFormatType(): String = when {
+        isGen1RawGroup -> "GEN1_RAW"
+        isGen2RawGroup -> "GEN2_RAW"
+        isRpf3Group -> "RPF3"
+        isRpf7Group -> "RPF7"
+        isRpf9Group -> "RPF9"
+        else -> when (generation) {
+            1 -> "GEN1_FOLDER"
+            2 -> "GEN2_FOLDER"
+            3 -> "GEN3_FOLDER"
+            else -> "GEN2_FOLDER"
+        }
+    }
+
+    private fun resolveFolderDisplayName(fallbackName: String): String {
+        val direct = folderDoc.name?.trim().orEmpty()
+        if (direct.isNotEmpty() && direct.lowercase(Locale.ROOT) !in GENERIC_SUBFOLDER_NAMES) {
+            return cleanFolderDisplayName(direct, fallbackName)
+        }
+        val parent = runCatching { folderDoc.parentFile }.getOrNull()
+        val parentName = parent?.name?.trim().orEmpty()
+        if (parentName.isNotEmpty() && parentName.lowercase(Locale.ROOT) !in GENERIC_SUBFOLDER_NAMES) {
+            return cleanFolderDisplayName(parentName, fallbackName)
+        }
+        val grandName = runCatching { parent?.parentFile?.name?.trim().orEmpty() }.getOrDefault("")
+        return cleanFolderDisplayName(grandName, fallbackName)
+    }
+
     private fun setupPendingRpf9Group(
         allFiles: Array<SimpleFileInfo>,
         source: Rpf9ArchiveSource
     ) {
         isRpf9Group = true
         generation = 4
+        seriesSubEra = "gen4_rpf9"
         rpf9ArchiveSource = source
         rpf9AudioUri = source.configRpfUri ?: source.anchorConfigUri
         rpf9DataUri = source.dataRpfUri
         pendingRpf9ScanFiles = allFiles
         cachedFolderFingerprint = computeFolderFingerprint(folderDoc, context, allFiles) ?: ""
-        groupName = folderDoc.name?.takeIf { it.isNotBlank() } ?: "RPF9 Radio"
+        groupName = resolveFolderDisplayName("Gen4 Radio")
         val archiveId = Rpf9StreamRegistry.registerSource(
             context.applicationContext,
             source.anchorConfigUri,
@@ -1866,6 +1939,7 @@ init {
     ) {
         isRpf9Group = true
         generation = 4
+        seriesSubEra = "gen4_rpf9"
         rpf9ArchiveSource = source
         rpf9AudioUri = source.configRpfUri ?: source.anchorConfigUri
         rpf9DataUri = source.dataRpfUri
@@ -1873,7 +1947,7 @@ init {
         if (cachedFolderFingerprint.isBlank()) {
             cachedFolderFingerprint = computeFolderFingerprint(folderDoc, context, allFiles) ?: ""
         }
-        groupName = folderDoc.name?.takeIf { it.isNotBlank() } ?: "RPF9 Radio"
+        groupName = resolveFolderDisplayName("Gen4 Radio")
         mediaId = "rpf9_${index.archiveId}"
 
         // Extract-once native RPF9 texture icons (and optional user icons/ overrides) off the main thread
@@ -1913,6 +1987,8 @@ init {
                 .setExtras(Bundle().apply {
                     putString("media_id", stMediaId)
                     putString("group_name", groupName)
+                    putString("series_format", resolvedFormatType())
+                    putString("series_sub_era", seriesSubEra)
                 })
                 .build()
 
@@ -2074,13 +2150,8 @@ init {
         isGen1RawGroup = true
         gen1GameCode = gameCode
         generation = 1
-        groupName = when (gameCode) {
-            1 -> "GTA Vice City (PC)"
-            2 -> "GTA III (PC)"
-            3 -> "GTA: Liberty City Stories (PSP)"
-            4 -> "GTA: Vice City Stories (PSP)"
-            else -> "GTA Radio (Gen1)"
-        }
+        seriesSubEra = "gen1_$gameCode"
+        groupName = resolveFolderDisplayName("Gen1 Radio")
         mediaId = UUID.randomUUID().toString()
 
         val themePack = DynamicThemeManager.getCachedThemeForSeries(groupName)
@@ -2111,6 +2182,8 @@ init {
                 .setExtras(Bundle().apply {
                     putString("media_id", stMediaId)
                     putString("group_name", groupName)
+                    putString("series_format", resolvedFormatType())
+                    putString("series_sub_era", seriesSubEra)
                 })
                 .build()
 
@@ -2269,7 +2342,8 @@ init {
             rpf3Ep1SfxArchive != null ||
             rpf3Ep2SfxArchive != null ||
             folderDoc.name?.uppercase()?.contains("EFLC") == true
-        groupName = if (isEflc) "GTA: Episodes from Liberty City (PC)" else "GTA IV (PC)"
+        groupName = resolveFolderDisplayName("Gen3.1 Radio")
+        seriesSubEra = if (isEflc) "gen3_rpf3_exp" else "gen3_rpf3"
         mediaId = UUID.randomUUID().toString()
 
         val themePack = DynamicThemeManager.getCachedThemeForSeries(groupName)
@@ -2346,6 +2420,8 @@ init {
                 .setExtras(Bundle().apply {
                     putString("media_id", stMediaId)
                     putString("group_name", groupName)
+                    putString("series_format", resolvedFormatType())
+                    putString("series_sub_era", seriesSubEra)
                 })
                 .build()
 
@@ -2597,10 +2673,11 @@ init {
     ) {
         isRpf7Group = true
         generation = 3
+        seriesSubEra = "gen3_rpf7"
         cachedFolderFingerprint = computeFolderFingerprint(folderDoc, context, allFiles) ?: ""
         val isEnhanced = detectIsEnhanced(allFiles, stationRpfFiles)
-        groupName = if (isEnhanced) "GTA V Enhanced (PC)" else "GTA V (PC)"
-        val idPrefix = if (isEnhanced) "gtav_enh_" else "gtav_"
+        groupName = resolveFolderDisplayName("Gen3.2 Radio")
+        val idPrefix = if (isEnhanced) "rpf7_enh_" else "rpf7_"
         mediaId = "$idPrefix${UUID.randomUUID()}"
 
         // Automatic First-Startup Key Discovery
@@ -2687,6 +2764,8 @@ init {
                 .setExtras(Bundle().apply {
                     putString("media_id", stMediaId)
                     putString("group_name", groupName)
+                    putString("series_format", resolvedFormatType())
+                    putString("series_sub_era", seriesSubEra)
                 })
                 .build()
 
@@ -2896,16 +2975,18 @@ init {
             rawContainerType = Gen2ContainerType.MOBILE_OSW
             rawStreamUris.putAll(oswMatches)
             generation = 2
-            groupName = "GTA San Andreas (Mobile)"
-            GTRadioLogger.log("detectGen2RawStreams: Detected Mobile OSW in '${folderDoc.name}' (${oswMatches.keys})")
+            seriesSubEra = "gen2"
+            groupName = resolveFolderDisplayName("Gen2 Radio")
+            GTRadioLogger.log("detectGen2RawStreams: Detected Gen2 OSW in '${folderDoc.name}' (${oswMatches.keys})")
             return true
         } else if (radioPcCount >= 1) {
             isGen2RawGroup = true
             rawContainerType = Gen2ContainerType.PC_STREAM
             rawStreamUris.putAll(pcMatches)
             generation = 2
-            groupName = "GTA San Andreas (PC)"
-            GTRadioLogger.log("detectGen2RawStreams: Detected PC Streams in '${folderDoc.name}' (${pcMatches.keys})")
+            seriesSubEra = "gen2"
+            groupName = resolveFolderDisplayName("Gen2 Radio")
+            GTRadioLogger.log("detectGen2RawStreams: Detected Gen2 Streams in '${folderDoc.name}' (${pcMatches.keys})")
             return true
         }
         return false
@@ -2946,6 +3027,8 @@ init {
                 .setExtras(Bundle().apply {
                     putString("media_id", mediaId)
                     putString("group_name", groupName)
+                    putString("series_format", resolvedFormatType())
+                    putString("series_sub_era", seriesSubEra)
                 })
                 .build()
             list.add(MediaItem.Builder().setMediaId(mediaId).setMediaMetadata(metadata).build())
@@ -3127,22 +3210,21 @@ init {
     }
 
     fun toCachedDescriptor(): LibraryIndexCache.CachedGroupDescriptor {
-        val format = when {
-            isGen1RawGroup -> "GEN1_RAW"
-            isGen2RawGroup -> "GEN2_RAW"
-            isRpf3Group -> "RPF3"
-            isRpf7Group -> "RPF7"
-            isRpf9Group -> "RPF9"
-            else -> when (generation) {
-                1 -> "GEN1_FOLDER"
-                2 -> "GEN2_FOLDER"
-                3 -> "GEN3_FOLDER"
-                else -> "GEN2_FOLDER"
-            }
-        }
+        val format = resolvedFormatType()
         val shared = HashMap<String, String>()
         rpf9DataUri?.let { shared["rpf9_data"] = it.toString() }
         val srcForCache = rpf9ArchiveSource
+        val cachedRpf9Packs = if (srcForCache != null && srcForCache.isModular && srcForCache.packFiles.isNotEmpty()) {
+            srcForCache.packFiles.map { pf ->
+                LibraryIndexCache.CachedRpf9PackFile(
+                    packName = pf.packName,
+                    uri = pf.uri.toString(),
+                    kindOrdinal = pf.kind.ordinal
+                )
+            }
+        } else {
+            emptyList()
+        }
         if (srcForCache != null) {
             srcForCache.configRpfUri?.let { shared["rpf9_audio"] = it.toString() }
             shared["rpf9_modular"] = if (srcForCache.isModular) "1" else "0"
@@ -3152,19 +3234,6 @@ init {
                 shared["rpf9_cfg_sounds"] = lc.soundsRelUri.toString()
                 lc.speech2RelUri?.let { shared["rpf9_cfg_speech2"] = it.toString() }
                 lc.packListUri?.let { shared["rpf9_cfg_packlist"] = it.toString() }
-            }
-            if (srcForCache.isModular && srcForCache.packFiles.isNotEmpty()) {
-                val arr = org.json.JSONArray()
-                for (pf in srcForCache.packFiles) {
-                    val obj = JSONObject()
-                    obj.put("n", pf.packName)
-                    obj.put("u", pf.uri.toString())
-                    if (pf.kind != Rpf9EntryFileKind.RPF9_ARCHIVE) {
-                        obj.put("k", pf.kind.ordinal)
-                    }
-                    arr.put(obj)
-                }
-                shared["rpf9_packs_json"] = arr.toString()
             }
             srcForCache.textBundle?.let { tb ->
                 tb.channelRosterUri?.let { shared["rpf9_tb_roster"] = it.toString() }
@@ -3278,7 +3347,9 @@ init {
             sharedUris = shared,
             logoUri = if (::mediaItem.isInitialized) mediaItem.mediaMetadata.artworkUri?.toString() else null,
             stations = cachedStations,
-            folderFingerprint = cachedFolderFingerprint
+            folderFingerprint = cachedFolderFingerprint,
+            seriesSubEra = seriesSubEra,
+            rpf9PackFiles = cachedRpf9Packs
         )
     }
 }

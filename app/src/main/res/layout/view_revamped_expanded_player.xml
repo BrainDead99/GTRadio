@@ -101,6 +101,23 @@
                         android:textSize="11.5sp"
                         android:textStyle="bold"
                         tools:text="ON AIR" />
+
+                    <TextView
+                        android:id="@+id/expandedSleepTimerPill"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:background="@drawable/bg_revamped_filter_active"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:fontFeatureSettings="tnum"
+                        android:paddingHorizontal="10dp"
+                        android:paddingVertical="2dp"
+                        android:textColor="#7C3AED"
+                        android:textSize="11sp"
+                        android:textStyle="bold"
+                        android:visibility="gone"
+                        tools:text="Sleep • 14:52" />
                 </LinearLayout>
 
                 <FrameLayout

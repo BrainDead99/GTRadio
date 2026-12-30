@@ -54,6 +54,17 @@ object RadioTelemetryBridge {
     private val _manualRescanSequence = MutableStateFlow(0L)
     val manualRescanSequence: StateFlow<Long> = _manualRescanSequence.asStateFlow()
 
+    private val _sleepTimer = MutableStateFlow(SleepTimerState())
+    val sleepTimer: StateFlow<SleepTimerState> = _sleepTimer.asStateFlow()
+
+    fun updateSleepTimer(state: SleepTimerState) {
+        _sleepTimer.value = state
+    }
+
+    fun clearSleepTimer() {
+        _sleepTimer.value = SleepTimerState()
+    }
+
     fun setLibraryScanning(scanning: Boolean) {
         _isLibraryScanning.value = scanning
         if (scanning) {

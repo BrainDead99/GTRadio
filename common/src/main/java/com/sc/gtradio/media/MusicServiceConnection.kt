@@ -1,4 +1,6 @@
 package com.sc.gtradio.media
+import com.sc.gtradio.media.core.SleepTimerLogic
+import com.sc.gtradio.media.core.SleepTimerMode
 import com.sc.gtradio.media.core.TracklistContract
 
 
@@ -189,6 +191,31 @@ class MusicServiceConnection(private val context: Context, serviceComponent: Com
             resultCallback?.invoke(res?.resultCode ?: -1, res?.extras)
         }, ContextCompat.getMainExecutor(context))
         return true
+    }
+
+    fun setSleepTimerMinutes(minutes: Int): Boolean {
+        val durationMs = SleepTimerLogic.minutesToDurationMs(minutes)
+        if (durationMs <= 0L) return cancelSleepTimer()
+        return sendCommand(
+            SleepTimerLogic.ACTION_SET_SLEEP_TIMER,
+            Bundle().apply {
+                putString(SleepTimerLogic.EXTRA_SLEEP_MODE, SleepTimerMode.DURATION.name)
+                putLong(SleepTimerLogic.EXTRA_SLEEP_DURATION_MS, durationMs)
+            }
+        )
+    }
+
+    fun setSleepTimerEndOfTrack(): Boolean {
+        return sendCommand(
+            SleepTimerLogic.ACTION_SET_SLEEP_TIMER,
+            Bundle().apply {
+                putString(SleepTimerLogic.EXTRA_SLEEP_MODE, SleepTimerMode.END_OF_TRACK.name)
+            }
+        )
+    }
+
+    fun cancelSleepTimer(): Boolean {
+        return sendCommand(SleepTimerLogic.ACTION_CANCEL_SLEEP_TIMER, Bundle.EMPTY)
     }
 
     private fun bundleEquals(a: Bundle?, b: Bundle?): Boolean {

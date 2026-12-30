@@ -312,11 +312,13 @@ class RevampedHubController(
                 StationInfoRepository.ensureLoaded(context.applicationContext)
                 val mapped = children.map { st ->
                     val name = st.mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() } ?: st.mediaId
+                    val subEra = st.mediaMetadata.extras?.getString("series_sub_era")
                     val info = StationInfoRepository.lookup(
                         context = context.applicationContext,
                         stationName = name,
                         seriesHint = seriesName,
-                        stationMediaId = st.mediaId
+                        stationMediaId = st.mediaId,
+                        subEraHint = subEra
                     )
                     val subtitle = RevampedHubLogic.formatStationSubtitle(info?.genre, info?.djHost)
                     val isTalk = info?.genre?.contains("talk", ignoreCase = true) == true

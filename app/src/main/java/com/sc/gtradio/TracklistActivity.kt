@@ -186,6 +186,10 @@ class TracklistActivity : AppCompatActivity() {
         skinTokens = SkinStyleTokens.forSkin(appliedSkin, appliedDayMode)
         skinTokens?.let { setTheme(it.settingsThemeOverlayRes) }
         super.onCreate(savedInstanceState)
+        if (savedInstanceState != null && appliedSkin == BuiltInSkin.REVAMPED) {
+            finish()
+            return
+        }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         AlbumArtDownloader.init(applicationContext)
 

@@ -330,7 +330,7 @@ class GroupList : Fragment() {
     private fun showLoadingOverlay(show: Boolean) {
         val b = _binding ?: return
         val ctx = context ?: return
-        if (!show || isRadarScannerActive) {
+        if (!show || isRadarScannerActive || isRevampedHubSkin()) {
             b.groupLoadingProgress.visibility = View.GONE
             b.skinBootOverlay.visibility = View.GONE
             return
@@ -432,6 +432,10 @@ class GroupList : Fragment() {
         binding.stationList.adapter = listAdapter
 
         if (isRevampedHubSkin()) {
+            binding.root.setBackgroundColor(android.graphics.Color.WHITE)
+            binding.stationList.visibility = View.GONE
+            binding.groupLoadingProgress.visibility = View.GONE
+            binding.skinBootOverlay.visibility = View.GONE
             val conn = musicServiceConnection
             if (conn != null) {
                 val controller = RevampedHubController(

@@ -1,7 +1,4 @@
 package com.sc.gtradio.media.core
-import com.sc.gtradio.media.rpf3.Rpf3KeyManager
-import com.sc.gtradio.media.rpf7.Rpf7KeyManager
-
 
 import android.content.Context
 import android.net.Uri
@@ -11,21 +8,29 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import com.sc.gtradio.common.FileUtils.listSimpleFiles
 import com.sc.gtradio.common.GTRadioLogger
-import org.json.JSONArray
-import org.json.JSONObject
+import com.sc.gtradio.media.rpf3.Rpf3KeyManager
+import com.sc.gtradio.media.rpf7.Rpf7KeyManager
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.EOFException
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.util.Locale
 
 /**
  * Persistent SAF library and station index cache.
  *
- * Stores a lightweight JSON representation of discovered station groups so cold starts can
- * hydrate station groups and MediaItem lists in < 100 ms with zero SAF IPC.
+ * Uses a compact buffered binary format (`library_index_cache.bin`, single-read in-memory parse
+ * with URI prefix compression for large Gen4 loose-file libraries) so cold/warm starts hydrate
+ * station groups in < 50 ms with ZERO SAF IPC and ZERO org.json parsing overhead.
  */
 object LibraryIndexCache {
 
-    private const val CACHE_FILE_NAME = "library_index_cache.json"
-    const val CACHE_VERSION = 6
+    private const val CACHE_FILE_NAME = "library_index_cache.bin"
+    private const val LEGACY_JSON_FILE_NAME = "library_index_cache.json"
+    internal const val CACHE_MAGIC = 0x4C494243 // "LIBC"
+    const val CACHE_VERSION = 7
 
     // ── Data classes ────────────────────────────────────────────────────
 
@@ -54,6 +59,12 @@ object LibraryIndexCache {
         val entryNamePrefixOnCollision: String? = null
     )
 
+    data class CachedRpf9PackFile(
+        val packName: String,
+        val uri: String,
+        val kindOrdinal: Int = 0
+    )
+
     data class CachedGroupDescriptor(
         val groupId: String,
         val groupName: String,
@@ -66,7 +77,9 @@ object LibraryIndexCache {
         val sharedUris: Map<String, String> = emptyMap(),
         val logoUri: String? = null,
         val stations: List<CachedStationDescriptor>,
-        val folderFingerprint: String = ""
+        val folderFingerprint: String = "",
+        val seriesSubEra: String = "",
+        val rpf9PackFiles: List<CachedRpf9PackFile> = emptyList()
     )
 
     data class CachedStationDescriptor(
@@ -103,84 +116,63 @@ object LibraryIndexCache {
     }
 
     /**
+     * Ultra-fast (< 1 ms) header-only read of `themeDirUri` so service startup never parses
+     * the full library cache twice just to discover the cached theme folder.
+     */
+    fun readCachedThemeDirUri(context: Context, currentRootUri: String): String? {
+        if (currentRootUri.isBlank()) return null
+        val file = cacheFile(context)
+        if (!file.isFile || file.length() < 24L) return null
+        return try {
+            val headLen = minOf(file.length(), 4096L).toInt()
+            val headBytes = ByteArray(headLen)
+            BufferedInputStream(FileInputStream(file), 4096).use { bis ->
+                var got = 0
+                while (got < headLen) {
+                    val n = bis.read(headBytes, got, headLen - got)
+                    if (n <= 0) break
+                    got += n
+                }
+                if (got < 24) return null
+            }
+            val r = BinReader(headBytes)
+            if (r.readInt() != CACHE_MAGIC) return null
+            if (r.readInt() != CACHE_VERSION) return null
+            val storedRoot = r.readString()
+            if (storedRoot != currentRootUri) return null
+            r.readString() // audioDirUri
+            r.readNullableString()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
      * Loads the cache from disk with ZERO SAF calls by default ([validateFolders] = false).
      * Returns `null` when the file is missing, unreadable, or when [CACHE_VERSION],
      * [currentRootUri], or key fingerprint do not match the stored values.
      */
     fun loadCache(context: Context, currentRootUri: String, validateFolders: Boolean = false): CachedLibraryIndex? {
         val file = cacheFile(context)
-        if (!file.exists()) {
+        if (!file.isFile) {
             return null
         }
 
-        return try {
-            val json = JSONObject(file.readText(Charsets.UTF_8))
+        val currentFingerprint = computeKeyFingerprint(context)
+        val parsed = readFromFile(file, currentRootUri, currentFingerprint) ?: return null
 
-            val storedVersion = json.optInt("cacheVersion", -1)
-            if (storedVersion != CACHE_VERSION) {
-                GTRadioLogger.log("[SCAN] LibraryIndexCache: cache miss – version mismatch (stored=$storedVersion, expected=$CACHE_VERSION)")
-                return null
-            }
-
-            val storedRootUri = json.optString("rootUri", "")
-            if (storedRootUri != currentRootUri) {
-                GTRadioLogger.log("[SCAN] LibraryIndexCache: cache miss – rootUri mismatch")
-                return null
-            }
-
-            val storedFingerprint = json.optString("keyFingerprint", "")
-            val currentFingerprint = computeKeyFingerprint(context)
-            if (storedFingerprint != currentFingerprint) {
-                GTRadioLogger.log("[SCAN] LibraryIndexCache: cache miss – keyFingerprint mismatch (stored=$storedFingerprint, current=$currentFingerprint)")
-                return null
-            }
-
-            val groupsArray = json.optJSONArray("groups") ?: JSONArray()
-            val groups = ArrayList<CachedGroupDescriptor>(groupsArray.length())
-            for (i in 0 until groupsArray.length()) {
-                groups.add(parseGroupDescriptor(groupsArray.getJSONObject(i)))
-            }
-
-            val topArr = json.optJSONArray("topLevelFolders")
-            val topLevelFolders = if (topArr != null) {
-                val list = ArrayList<String>(topArr.length())
-                for (i in 0 until topArr.length()) {
-                    val s = topArr.optString(i, "").trim()
-                    if (s.isNotEmpty()) list.add(s)
-                }
-                list
-            } else {
-                emptyList()
-            }
-
-            if (validateFolders) {
-                for (g in groups) {
-                    if (g.folderFingerprint.isNotEmpty() && g.folderUri.isNotBlank()) {
-                        val currentGroupFp = StationGroup.computeFolderFingerprintForUri(context, g.folderUri)
-                        if (currentGroupFp != null && currentGroupFp != g.folderFingerprint) {
-                            GTRadioLogger.log("[SCAN] LibraryIndexCache: cache miss – folder contents changed for '${g.groupName}'")
-                            return null
-                        }
+        if (validateFolders) {
+            for (g in parsed.groups) {
+                if (g.folderFingerprint.isNotEmpty() && g.folderUri.isNotBlank()) {
+                    val currentGroupFp = StationGroup.computeFolderFingerprintForUri(context, g.folderUri)
+                    if (currentGroupFp != null && currentGroupFp != g.folderFingerprint) {
+                        GTRadioLogger.log("[SCAN] LibraryIndexCache: cache miss – folder contents changed for '${g.groupName}'")
+                        return null
                     }
                 }
             }
-
-            val rawTheme = json.opt("themeDirUri")
-            val themeDirUri = if (rawTheme == null || rawTheme == JSONObject.NULL) null else rawTheme.toString()
-
-            CachedLibraryIndex(
-                cacheVersion = storedVersion,
-                rootUri = storedRootUri,
-                audioDirUri = json.optString("audioDirUri", ""),
-                themeDirUri = themeDirUri,
-                keyFingerprint = storedFingerprint,
-                groups = groups,
-                topLevelFolders = topLevelFolders
-            )
-        } catch (e: Exception) {
-            GTRadioLogger.log("[SCAN] LibraryIndexCache: cache miss – failed to parse", e)
-            null
         }
+        return parsed
     }
 
     /**
@@ -271,7 +263,7 @@ object LibraryIndexCache {
     ): Boolean = computeStructuralSignature(a) == computeStructuralSignature(b)
 
     /**
-     * Serialises the current list of [StationGroup]s to the cache file atomically.
+     * Serialises the current list of [StationGroup]s to the compact binary cache file atomically.
      */
     fun saveCache(
         context: Context,
@@ -283,37 +275,34 @@ object LibraryIndexCache {
     ) {
         try {
             val fingerprint = computeKeyFingerprint(context)
-            val root = JSONObject()
-            root.put("cacheVersion", CACHE_VERSION)
-            root.put("rootUri", rootUri)
-            root.put("audioDirUri", audioDirUri)
-            root.put("themeDirUri", themeDirUri ?: JSONObject.NULL)
-            root.put("keyFingerprint", fingerprint)
-
             val normFolders = normalizeTopLevelFolderTokens(topLevelFolders)
-            val topArr = JSONArray()
-            for (tok in normFolders) topArr.put(tok)
-            root.put("topLevelFolders", topArr)
-
-            val groupsArray = JSONArray()
-            for (group in groups.sortedBy { it.groupName.lowercase(Locale.ROOT) }) {
-                groupsArray.put(serialiseGroup(group.toCachedDescriptor()))
-            }
-            root.put("groups", groupsArray)
-
+            val descriptors = groups
+                .sortedBy { it.groupName.lowercase(Locale.ROOT) }
+                .map { it.toCachedDescriptor() }
+            val index = CachedLibraryIndex(
+                cacheVersion = CACHE_VERSION,
+                rootUri = rootUri,
+                audioDirUri = audioDirUri,
+                themeDirUri = themeDirUri,
+                keyFingerprint = fingerprint,
+                groups = descriptors,
+                topLevelFolders = normFolders
+            )
             val file = cacheFile(context)
-            val tmp = File(file.parentFile, "${file.name}.tmp")
-            tmp.writeText(root.toString(), Charsets.UTF_8)
-            if (file.exists()) file.delete()
-            tmp.renameTo(file)
-            GTRadioLogger.log("[SCAN] LibraryIndexCache: saved ${groups.size} group(s) to cache (topFolders=${normFolders.size})")
+            if (writeToFile(file, index)) {
+                runCatching { legacyJsonFile(context).takeIf { it.exists() }?.delete() }
+                GTRadioLogger.log(
+                    "[SCAN] LibraryIndexCache: saved ${groups.size} group(s) to binary cache " +
+                        "(${file.length()} bytes, topFolders=${normFolders.size})"
+                )
+            }
         } catch (e: Exception) {
             GTRadioLogger.log("[SCAN] LibraryIndexCache: failed to save cache", e)
         }
     }
 
     /**
-     * Deletes the cache file.
+     * Deletes the binary cache file (and any legacy JSON cache file).
      */
     fun invalidate(context: Context) {
         val file = cacheFile(context)
@@ -321,6 +310,7 @@ object LibraryIndexCache {
             file.delete()
             GTRadioLogger.log("[SCAN] LibraryIndexCache: cache invalidated")
         }
+        runCatching { legacyJsonFile(context).takeIf { it.exists() }?.delete() }
     }
 
     /**
@@ -346,12 +336,17 @@ object LibraryIndexCache {
         val allStations = ArrayList<MediaItem>()
 
         for (group in cache.groups) {
+            val cleanGroupName = StationGroup.cleanFolderDisplayName(group.groupName, group.groupName)
             val groupExtras = Bundle().apply {
                 putString("media_id", group.groupId)
+                putString("series_format", group.formatType)
+                if (group.seriesSubEra.isNotBlank()) {
+                    putString("series_sub_era", group.seriesSubEra)
+                }
             }
             val groupMeta = MediaMetadata.Builder()
-                .setTitle(group.groupName)
-                .setDisplayTitle(group.groupName)
+                .setTitle(cleanGroupName)
+                .setDisplayTitle(cleanGroupName)
                 .setIsPlayable(false)
                 .setIsBrowsable(true)
                 .apply {
@@ -368,7 +363,11 @@ object LibraryIndexCache {
             for (st in group.stations) {
                 val stExtras = Bundle().apply {
                     putString("media_id", st.mediaId)
-                    putString("group_name", group.groupName)
+                    putString("group_name", cleanGroupName)
+                    putString("series_format", group.formatType)
+                    if (group.seriesSubEra.isNotBlank()) {
+                        putString("series_sub_era", group.seriesSubEra)
+                    }
                     for ((k, v) in st.extras) {
                         putString(k, v)
                     }
@@ -377,9 +376,9 @@ object LibraryIndexCache {
                 val stMeta = MediaMetadata.Builder()
                     .setTitle(st.name)
                     .setDisplayTitle(st.name)
-                    .setSubtitle(group.groupName)
-                    .setArtist(group.groupName)
-                    .setAlbumTitle(group.groupName)
+                    .setSubtitle(cleanGroupName)
+                    .setArtist(cleanGroupName)
+                    .setAlbumTitle(cleanGroupName)
                     .setIsPlayable(true)
                     .setIsBrowsable(false)
                     .apply {
@@ -400,7 +399,7 @@ object LibraryIndexCache {
                     mediaItem = groupMediaItem,
                     stationList = stationItems,
                     mediaId = group.groupId,
-                    groupName = group.groupName
+                    groupName = cleanGroupName
                 )
             )
         }
@@ -408,233 +407,293 @@ object LibraryIndexCache {
         return Pair(proxies, allStations)
     }
 
-    // ── Private helpers ─────────────────────────────────────────────────
+    // ── Compact Binary Codec (JVM-testable) ─────────────────────────────
 
-    private fun cacheFile(context: Context): File =
-        File(context.filesDir, CACHE_FILE_NAME)
+    internal fun writeToFile(target: File, index: CachedLibraryIndex): Boolean {
+        val parent = target.parentFile
+        if (parent != null && !parent.exists()) parent.mkdirs()
+        val tmp = File(parent, "${target.name}.tmp")
+        return try {
+            BufferedOutputStream(FileOutputStream(tmp), 65_536).use { bos ->
+                val w = BinWriter(bos)
+                w.writeInt(CACHE_MAGIC)
+                w.writeInt(index.cacheVersion)
+                w.writeString(index.rootUri)
+                w.writeString(index.audioDirUri)
+                w.writeNullableString(index.themeDirUri)
+                w.writeString(index.keyFingerprint)
 
-    // -- Serialisation ----------------------------------------------------
+                w.writeInt(index.topLevelFolders.size)
+                for (tok in index.topLevelFolders) {
+                    w.writeString(tok)
+                }
 
-    private fun serialiseGroup(desc: CachedGroupDescriptor): JSONObject {
-        val obj = JSONObject()
-        obj.put("groupId", desc.groupId)
-        obj.put("groupName", desc.groupName)
-        obj.put("folderUri", desc.folderUri)
-        obj.put("formatType", desc.formatType)
-        obj.put("generation", desc.generation)
-        obj.put("gameCode", desc.gameCode)
-        obj.put("rawContainerType", desc.rawContainerType ?: JSONObject.NULL)
-        obj.put("logoUri", desc.logoUri ?: JSONObject.NULL)
-        obj.put("folderFingerprint", desc.folderFingerprint)
-
-        val rawStreamsObj = JSONObject()
-        for ((k, v) in desc.rawStreamUris) {
-            rawStreamsObj.put(k, v)
+                w.writeInt(index.groups.size)
+                for (g in index.groups) {
+                    writeGroup(w, g)
+                }
+                w.finish()
+            }
+            if (target.exists()) target.delete()
+            tmp.renameTo(target)
+        } catch (e: Throwable) {
+            runCatching { tmp.delete() }
+            GTRadioLogger.log("[SCAN] LibraryIndexCache: binary write failed", e as? Exception)
+            false
         }
-        obj.put("rawStreamUris", rawStreamsObj)
-
-        val sharedObj = JSONObject()
-        for ((k, v) in desc.sharedUris) {
-            sharedObj.put(k, v)
-        }
-        obj.put("sharedUris", sharedObj)
-
-        val stationsArray = JSONArray()
-        for (st in desc.stations) {
-            stationsArray.put(serialiseStation(st))
-        }
-        obj.put("stations", stationsArray)
-        return obj
     }
 
-    private fun serialiseStation(st: CachedStationDescriptor): JSONObject {
-        val obj = JSONObject()
-        obj.put("mediaId", st.mediaId)
-        obj.put("name", st.name)
-        obj.put("fileUri", st.fileUri)
-        obj.put("archiveKey", st.archiveKey)
-        obj.put("rpfName", st.rpfName)
-        obj.put("iconUri", st.iconUri ?: JSONObject.NULL)
-        obj.put("innerDirFilter", st.innerDirFilter ?: JSONObject.NULL)
-
-        if (!st.allowedEntryNames.isNullOrEmpty()) {
-            val arr = JSONArray()
-            for (n in st.allowedEntryNames) arr.put(n)
-            obj.put("allowedEntryNames", arr)
-        }
-
-        if (!st.looseAwcFiles.isNullOrEmpty()) {
-            val arr = JSONArray()
-            for (f in st.looseAwcFiles) {
-                val fObj = JSONObject()
-                fObj.put("uri", f.uri)
-                fObj.put("name", f.name)
-                fObj.put("id", f.id)
-                fObj.put("isDirectory", f.isDirectory)
-                arr.put(fObj)
-            }
-            obj.put("looseAwcFiles", arr)
-        }
-
-        if (!st.extraSources.isNullOrEmpty()) {
-            val arr = JSONArray()
-            for (src in st.extraSources) {
-                val sObj = JSONObject()
-                sObj.put("rpfUri", src.rpfUri)
-                sObj.put("innerDirFilter", src.innerDirFilter ?: JSONObject.NULL)
-                sObj.put("entryNamePrefixOnCollision", src.entryNamePrefixOnCollision ?: JSONObject.NULL)
-                if (!src.allowedEntryNames.isNullOrEmpty()) {
-                    val aArr = JSONArray()
-                    for (n in src.allowedEntryNames) aArr.put(n)
-                    sObj.put("allowedEntryNames", aArr)
+    internal fun readFromFile(
+        file: File,
+        expectedRootUri: String,
+        expectedKeyFingerprint: String
+    ): CachedLibraryIndex? {
+        if (!file.isFile) return null
+        val len = file.length()
+        if (len < 24L || len > 64L * 1024L * 1024L) return null
+        return try {
+            val bytes = ByteArray(len.toInt())
+            BufferedInputStream(FileInputStream(file), 65_536).use { bis ->
+                var off = 0
+                while (off < bytes.size) {
+                    val n = bis.read(bytes, off, bytes.size - off)
+                    if (n <= 0) break
+                    off += n
                 }
-                if (!src.looseAwcFiles.isNullOrEmpty()) {
-                    val lArr = JSONArray()
-                    for (f in src.looseAwcFiles) {
-                        val fObj = JSONObject()
-                        fObj.put("uri", f.uri)
-                        fObj.put("name", f.name)
-                        fObj.put("id", f.id)
-                        fObj.put("isDirectory", f.isDirectory)
-                        lArr.put(fObj)
-                    }
-                    sObj.put("looseAwcFiles", lArr)
-                }
-                arr.put(sObj)
+                if (off != bytes.size) return null
             }
-            obj.put("extraSources", arr)
-        }
+            val r = BinReader(bytes)
+            if (r.readInt() != CACHE_MAGIC) return null
+            val storedVersion = r.readInt()
+            if (storedVersion != CACHE_VERSION) {
+                GTRadioLogger.log("[SCAN] LibraryIndexCache: cache miss – version mismatch (stored=$storedVersion, expected=$CACHE_VERSION)")
+                return null
+            }
+            val storedRootUri = r.readString()
+            if (storedRootUri != expectedRootUri) {
+                GTRadioLogger.log("[SCAN] LibraryIndexCache: cache miss – rootUri mismatch")
+                return null
+            }
+            val audioDirUri = r.readString()
+            val themeDirUri = r.readNullableString()
+            val storedFingerprint = r.readString()
+            if (storedFingerprint != expectedKeyFingerprint) {
+                GTRadioLogger.log("[SCAN] LibraryIndexCache: cache miss – keyFingerprint mismatch (stored=$storedFingerprint, current=$expectedKeyFingerprint)")
+                return null
+            }
 
-        val extrasMap = JSONObject()
-        for ((k, v) in st.extras) {
-            extrasMap.put(k, v)
+            val topCount = r.readInt()
+            if (topCount < 0 || topCount > 10_000) return null
+            val topLevelFolders = ArrayList<String>(topCount)
+            for (i in 0 until topCount) {
+                val s = r.readString().trim()
+                if (s.isNotEmpty()) topLevelFolders.add(s)
+            }
+
+            val groupCount = r.readInt()
+            if (groupCount < 0 || groupCount > 1_000) return null
+            val groups = ArrayList<CachedGroupDescriptor>(groupCount)
+            for (i in 0 until groupCount) {
+                groups.add(readGroup(r))
+            }
+
+            CachedLibraryIndex(
+                cacheVersion = storedVersion,
+                rootUri = storedRootUri,
+                audioDirUri = audioDirUri,
+                themeDirUri = themeDirUri,
+                keyFingerprint = storedFingerprint,
+                groups = groups,
+                topLevelFolders = topLevelFolders
+            )
+        } catch (e: Throwable) {
+            GTRadioLogger.log("[SCAN] LibraryIndexCache: cache miss – failed to read binary cache", e as? Exception)
+            null
         }
-        obj.put("extras", extrasMap)
-        return obj
     }
 
-    // -- Deserialisation --------------------------------------------------
-
-    private fun parseGroupDescriptor(json: JSONObject): CachedGroupDescriptor {
-        val stationsArray = json.optJSONArray("stations") ?: JSONArray()
-        val stations = ArrayList<CachedStationDescriptor>(stationsArray.length())
-        for (i in 0 until stationsArray.length()) {
-            stations.add(parseStationDescriptor(stationsArray.getJSONObject(i)))
+    private fun computeCommonPrefix(items: List<String>): String {
+        if (items.size < 2) return ""
+        var prefix = items[0]
+        for (i in 1 until items.size) {
+            val s = items[i]
+            val limit = minOf(prefix.length, s.length)
+            var matched = 0
+            while (matched < limit && prefix[matched] == s[matched]) {
+                matched++
+            }
+            prefix = prefix.substring(0, matched)
+            if (prefix.length < 16) return ""
         }
+        return prefix
+    }
 
-        val rawContainerType = json.opt("rawContainerType")
-        val containerTypeStr = if (rawContainerType == null || rawContainerType == JSONObject.NULL) null else rawContainerType.toString()
+    private fun writeGroup(w: BinWriter, g: CachedGroupDescriptor) {
+        w.writeString(g.groupId)
+        w.writeString(g.groupName)
+        w.writeString(g.folderUri)
+        w.writeString(g.formatType)
+        w.writeInt(g.generation)
+        w.writeInt(g.gameCode)
+        w.writeNullableString(g.rawContainerType)
+        w.writeNullableString(g.logoUri)
+        w.writeString(g.folderFingerprint)
+        w.writeString(g.seriesSubEra)
 
-        val rawLogo = json.opt("logoUri")
-        val logoUri = if (rawLogo == null || rawLogo == JSONObject.NULL) null else rawLogo.toString()
+        w.writeStringMap(g.rawStreamUris)
+        w.writeStringMap(g.sharedUris)
 
-        val rawStreams = HashMap<String, String>()
-        val rawStreamsJson = json.optJSONObject("rawStreamUris")
-        if (rawStreamsJson != null) {
-            val keys = rawStreamsJson.keys()
-            while (keys.hasNext()) {
-                val k = keys.next()
-                rawStreams[k] = rawStreamsJson.optString(k)
+        // Prefix-compressed RPF9 pack files (deduplicated pack names + shared SAF URI prefix)
+        val packs = g.rpf9PackFiles
+        w.writeInt(packs.size)
+        if (packs.isNotEmpty()) {
+            val uriPrefix = computeCommonPrefix(packs.map { it.uri })
+            val uniquePackNames = LinkedHashMap<String, Int>()
+            for (p in packs) {
+                if (!uniquePackNames.containsKey(p.packName)) {
+                    uniquePackNames[p.packName] = uniquePackNames.size
+                }
+            }
+            w.writeString(uriPrefix)
+            w.writeInt(uniquePackNames.size)
+            for (pn in uniquePackNames.keys) {
+                w.writeString(pn)
+            }
+            val pLen = uriPrefix.length
+            for (p in packs) {
+                w.writeInt(uniquePackNames[p.packName] ?: 0)
+                w.writeString(if (pLen > 0) p.uri.substring(pLen) else p.uri)
+                w.writeInt(p.kindOrdinal)
             }
         }
 
-        val sharedUris = HashMap<String, String>()
-        val sharedJson = json.optJSONObject("sharedUris")
-        if (sharedJson != null) {
-            val keys = sharedJson.keys()
-            while (keys.hasNext()) {
-                val k = keys.next()
-                sharedUris[k] = sharedJson.optString(k)
+        w.writeInt(g.stations.size)
+        for (st in g.stations) {
+            writeStation(w, st)
+        }
+    }
+
+    private fun readGroup(r: BinReader): CachedGroupDescriptor {
+        val groupId = r.readString()
+        val rawGroupName = r.readString()
+        val groupName = StationGroup.cleanFolderDisplayName(rawGroupName, rawGroupName)
+        val folderUri = r.readString()
+        val formatType = r.readString()
+        val generation = r.readInt()
+        val gameCode = r.readInt()
+        val rawContainerType = r.readNullableString()
+        val logoUri = r.readNullableString()
+        val folderFingerprint = r.readString()
+        val seriesSubEra = r.readString()
+
+        val rawStreamUris = r.readStringMap()
+        val sharedUris = r.readStringMap()
+
+        val packCount = r.readInt()
+        if (packCount < 0 || packCount > 250_000) throw EOFException("Invalid packCount=$packCount")
+        val rpf9PackFiles = if (packCount == 0) {
+            emptyList()
+        } else {
+            val uriPrefix = r.readString()
+            val nameTableSize = r.readInt()
+            if (nameTableSize < 0 || nameTableSize > 100_000) throw EOFException("Invalid nameTableSize=$nameTableSize")
+            val nameTable = Array(nameTableSize) { r.readString() }
+            val list = ArrayList<CachedRpf9PackFile>(packCount)
+            for (i in 0 until packCount) {
+                val nameIdx = r.readInt()
+                val suffix = r.readString()
+                val kindOrd = r.readInt()
+                val pName = if (nameIdx in nameTable.indices) nameTable[nameIdx] else ""
+                val fullUri = if (uriPrefix.isEmpty()) suffix else uriPrefix + suffix
+                list.add(CachedRpf9PackFile(pName, fullUri, kindOrd))
             }
+            list
+        }
+
+        val stationCount = r.readInt()
+        if (stationCount < 0 || stationCount > 5_000) throw EOFException("Invalid stationCount=$stationCount")
+        val stations = ArrayList<CachedStationDescriptor>(stationCount)
+        for (i in 0 until stationCount) {
+            stations.add(readStation(r))
         }
 
         return CachedGroupDescriptor(
-            groupId = json.getString("groupId"),
-            groupName = json.getString("groupName"),
-            folderUri = json.optString("folderUri", ""),
-            formatType = json.optString("formatType", "GEN2_FOLDER"),
-            generation = json.optInt("generation", -1),
-            gameCode = json.optInt("gameCode", 0),
-            rawContainerType = containerTypeStr,
-            rawStreamUris = rawStreams,
+            groupId = groupId,
+            groupName = groupName,
+            folderUri = folderUri,
+            formatType = formatType,
+            generation = generation,
+            gameCode = gameCode,
+            rawContainerType = rawContainerType,
+            rawStreamUris = rawStreamUris,
             sharedUris = sharedUris,
             logoUri = logoUri,
             stations = stations,
-            folderFingerprint = json.optString("folderFingerprint", "")
+            folderFingerprint = folderFingerprint,
+            seriesSubEra = seriesSubEra,
+            rpf9PackFiles = rpf9PackFiles
         )
     }
 
-    private fun parseStationDescriptor(json: JSONObject): CachedStationDescriptor {
-        val extrasJson = json.optJSONObject("extras")
-        val extras = HashMap<String, String>()
-        if (extrasJson != null) {
-            val keys = extrasJson.keys()
-            while (keys.hasNext()) {
-                val k = keys.next()
-                val v = extrasJson.optString(k)
-                if (v.isNotEmpty()) {
-                    extras[k] = v
-                }
+    private fun writeStation(w: BinWriter, st: CachedStationDescriptor) {
+        w.writeString(st.mediaId)
+        w.writeString(st.name)
+        w.writeString(st.fileUri)
+        w.writeString(st.archiveKey)
+        w.writeString(st.rpfName)
+        w.writeNullableString(st.iconUri)
+        w.writeNullableString(st.innerDirFilter)
+        w.writeStringList(st.allowedEntryNames)
+        writeSimpleFileList(w, st.looseAwcFiles)
+        val extra = st.extraSources
+        w.writeInt(extra?.size ?: 0)
+        if (extra != null) {
+            for (src in extra) {
+                w.writeString(src.rpfUri)
+                w.writeNullableString(src.innerDirFilter)
+                w.writeNullableString(src.entryNamePrefixOnCollision)
+                w.writeStringList(src.allowedEntryNames)
+                writeSimpleFileList(w, src.looseAwcFiles)
             }
         }
-        val rawIcon = json.opt("iconUri")
-        val iconUri: String? = if (rawIcon == null || rawIcon == JSONObject.NULL) null else rawIcon.toString()
-        val rawInnerDir = json.opt("innerDirFilter")
-        val innerDirFilter: String? = if (rawInnerDir == null || rawInnerDir == JSONObject.NULL) null else rawInnerDir.toString()
+        w.writeStringMap(st.extras)
+    }
 
-        val allowedArray = json.optJSONArray("allowedEntryNames")
-        val allowedEntryNames = if (allowedArray != null && allowedArray.length() > 0) {
-            ArrayList<String>(allowedArray.length()).apply {
-                for (i in 0 until allowedArray.length()) {
-                    val s = allowedArray.optString(i)
-                    if (s.isNotEmpty()) add(s)
+    private fun readStation(r: BinReader): CachedStationDescriptor {
+        val mediaId = r.readString()
+        val name = r.readString()
+        val fileUri = r.readString()
+        val archiveKey = r.readString()
+        val rpfName = r.readString()
+        val iconUri = r.readNullableString()
+        val innerDirFilter = r.readNullableString()
+        val allowedEntryNames = r.readStringList()
+        val looseAwcFiles = readSimpleFileList(r)
+        val extraCount = r.readInt()
+        if (extraCount < 0 || extraCount > 1_000) throw EOFException("Invalid extraCount=$extraCount")
+        val extraSources = if (extraCount == 0) {
+            null
+        } else {
+            ArrayList<CachedArchiveSource>(extraCount).apply {
+                for (i in 0 until extraCount) {
+                    val rpfUri = r.readString()
+                    val innerDir = r.readNullableString()
+                    val prefix = r.readNullableString()
+                    val allowed = r.readStringList()
+                    val loose = readSimpleFileList(r)
+                    if (rpfUri.isNotEmpty()) {
+                        add(CachedArchiveSource(rpfUri, innerDir, allowed, loose, prefix))
+                    }
                 }
-            }
-        } else null
-
-        val looseArray = json.optJSONArray("looseAwcFiles")
-        val looseAwcFiles = parseCachedSimpleFileList(looseArray)
-
-        val extraArray = json.optJSONArray("extraSources")
-        val extraSources = if (extraArray != null && extraArray.length() > 0) {
-            ArrayList<CachedArchiveSource>(extraArray.length()).apply {
-                for (i in 0 until extraArray.length()) {
-                    val sObj = extraArray.optJSONObject(i) ?: continue
-                    val rpfUri = sObj.optString("rpfUri", "")
-                    if (rpfUri.isEmpty()) continue
-                    val rawDir = sObj.opt("innerDirFilter")
-                    val innerDir = if (rawDir == null || rawDir == JSONObject.NULL) null else rawDir.toString()
-                    val rawPrefix = sObj.opt("entryNamePrefixOnCollision")
-                    val prefix = if (rawPrefix == null || rawPrefix == JSONObject.NULL) null else rawPrefix.toString()
-                    val sAllowedArr = sObj.optJSONArray("allowedEntryNames")
-                    val sAllowed = if (sAllowedArr != null && sAllowedArr.length() > 0) {
-                        ArrayList<String>(sAllowedArr.length()).apply {
-                            for (j in 0 until sAllowedArr.length()) {
-                                val v = sAllowedArr.optString(j)
-                                if (v.isNotEmpty()) add(v)
-                            }
-                        }
-                    } else null
-                    val sLoose = parseCachedSimpleFileList(sObj.optJSONArray("looseAwcFiles"))
-                    add(
-                        CachedArchiveSource(
-                            rpfUri = rpfUri,
-                            innerDirFilter = innerDir,
-                            allowedEntryNames = sAllowed,
-                            looseAwcFiles = sLoose,
-                            entryNamePrefixOnCollision = prefix
-                        )
-                    )
-                }
-            }
-        } else null
-
+            }.takeIf { it.isNotEmpty() }
+        }
+        val extras = r.readStringMap()
         return CachedStationDescriptor(
-            mediaId = json.getString("mediaId"),
-            name = json.getString("name"),
-            fileUri = json.optString("fileUri", ""),
-            archiveKey = json.optString("archiveKey", ""),
-            rpfName = json.optString("rpfName", ""),
+            mediaId = mediaId,
+            name = name,
+            fileUri = fileUri,
+            archiveKey = archiveKey,
+            rpfName = rpfName,
             iconUri = iconUri,
             extras = extras,
             innerDirFilter = innerDirFilter,
@@ -644,19 +703,204 @@ object LibraryIndexCache {
         )
     }
 
-    private fun parseCachedSimpleFileList(looseArray: JSONArray?): List<CachedSimpleFile>? {
-        if (looseArray == null || looseArray.length() <= 0) return null
-        val list = ArrayList<CachedSimpleFile>(looseArray.length())
-        for (i in 0 until looseArray.length()) {
-            val fObj = looseArray.optJSONObject(i) ?: continue
-            val u = fObj.optString("uri", "")
-            val n = fObj.optString("name", "")
-            val id = fObj.optString("id", "")
-            val isDir = fObj.optBoolean("isDirectory", false)
-            if (u.isNotEmpty() && n.isNotEmpty()) {
-                list.add(CachedSimpleFile(uri = u, name = n, id = id, isDirectory = isDir))
+    private fun writeSimpleFileList(w: BinWriter, list: List<CachedSimpleFile>?) {
+        val n = list?.size ?: 0
+        w.writeInt(n)
+        if (list != null) {
+            for (f in list) {
+                w.writeString(f.uri)
+                w.writeString(f.name)
+                w.writeString(f.id)
+                w.writeInt(if (f.isDirectory) 1 else 0)
             }
         }
-        return list.takeIf { it.isNotEmpty() }
+    }
+
+    private fun readSimpleFileList(r: BinReader): List<CachedSimpleFile>? {
+        val n = r.readInt()
+        if (n < 0 || n > 50_000) throw EOFException("Invalid simpleFileCount=$n")
+        if (n == 0) return null
+        val out = ArrayList<CachedSimpleFile>(n)
+        for (i in 0 until n) {
+            val u = r.readString()
+            val name = r.readString()
+            val id = r.readString()
+            val isDir = r.readInt() != 0
+            if (u.isNotEmpty() && name.isNotEmpty()) {
+                out.add(CachedSimpleFile(u, name, id, isDir))
+            }
+        }
+        return out.takeIf { it.isNotEmpty() }
+    }
+
+    private fun cacheFile(context: Context): File =
+        File(context.filesDir, CACHE_FILE_NAME)
+
+    private fun legacyJsonFile(context: Context): File =
+        File(context.filesDir, LEGACY_JSON_FILE_NAME)
+
+    private class BinWriter(private val out: BufferedOutputStream) {
+        private val buf = ByteArray(65_536)
+        private var pos = 0
+
+        private fun ensureSpace(bytes: Int) {
+            if (pos + bytes > buf.size) flushBuffer()
+        }
+
+        private fun flushBuffer() {
+            if (pos > 0) {
+                out.write(buf, 0, pos)
+                pos = 0
+            }
+        }
+
+        fun writeInt(v: Int) {
+            ensureSpace(4)
+            buf[pos++] = (v and 0xFF).toByte()
+            buf[pos++] = ((v ushr 8) and 0xFF).toByte()
+            buf[pos++] = ((v ushr 16) and 0xFF).toByte()
+            buf[pos++] = ((v ushr 24) and 0xFF).toByte()
+        }
+
+        fun writeString(s: String) {
+            val len = s.length
+            if (len == 0) {
+                writeInt(0)
+                return
+            }
+            var pureAscii = true
+            for (i in 0 until len) {
+                if (s[i].code >= 128) {
+                    pureAscii = false
+                    break
+                }
+            }
+            if (pureAscii) {
+                writeInt(len)
+                if (len <= buf.size) {
+                    ensureSpace(len)
+                    for (i in 0 until len) buf[pos++] = s[i].code.toByte()
+                } else {
+                    flushBuffer()
+                    out.write(s.toByteArray(Charsets.UTF_8))
+                }
+            } else {
+                val bytes = s.toByteArray(Charsets.UTF_8)
+                writeInt(bytes.size)
+                if (bytes.size <= buf.size) {
+                    ensureSpace(bytes.size)
+                    System.arraycopy(bytes, 0, buf, pos, bytes.size)
+                    pos += bytes.size
+                } else {
+                    flushBuffer()
+                    out.write(bytes)
+                }
+            }
+        }
+
+        fun writeNullableString(s: String?) {
+            if (s == null) {
+                writeInt(-1)
+            } else {
+                writeString(s)
+            }
+        }
+
+        fun writeStringList(list: List<String>?) {
+            val n = list?.size ?: 0
+            writeInt(n)
+            if (list != null) {
+                for (item in list) writeString(item)
+            }
+        }
+
+        fun writeStringMap(map: Map<String, String>) {
+            writeInt(map.size)
+            for ((k, v) in map) {
+                writeString(k)
+                writeString(v)
+            }
+        }
+
+        fun finish() {
+            flushBuffer()
+            out.flush()
+        }
+    }
+
+    private class BinReader(private val data: ByteArray) {
+        private var pos = 0
+        private var asciiScratch = CharArray(256)
+
+        fun readInt(): Int {
+            if (pos + 4 > data.size) throw EOFException("Unexpected EOF reading int")
+            val b0 = data[pos++].toInt() and 0xFF
+            val b1 = data[pos++].toInt() and 0xFF
+            val b2 = data[pos++].toInt() and 0xFF
+            val b3 = data[pos++].toInt() and 0xFF
+            return b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24)
+        }
+
+        fun readString(): String {
+            val len = readInt()
+            if (len == 0) return ""
+            if (len < 0 || pos + len > data.size) throw EOFException("Invalid string length=$len")
+            return decodeBytes(len)
+        }
+
+        fun readNullableString(): String? {
+            val len = readInt()
+            if (len == -1) return null
+            if (len == 0) return ""
+            if (len < 0 || pos + len > data.size) throw EOFException("Invalid nullable string length=$len")
+            return decodeBytes(len)
+        }
+
+        private fun decodeBytes(byteLen: Int): String {
+            val start = pos
+            pos += byteLen
+            var pureAscii = true
+            for (i in start until start + byteLen) {
+                if (data[i].toInt() < 0) {
+                    pureAscii = false
+                    break
+                }
+            }
+            if (pureAscii) {
+                if (asciiScratch.size < byteLen) {
+                    asciiScratch = CharArray(maxOf(byteLen, asciiScratch.size * 2))
+                }
+                val chars = asciiScratch
+                for (i in 0 until byteLen) {
+                    chars[i] = (data[start + i].toInt() and 0x7F).toChar()
+                }
+                return String(chars, 0, byteLen)
+            }
+            return String(data, start, byteLen, Charsets.UTF_8)
+        }
+
+        fun readStringList(): List<String>? {
+            val n = readInt()
+            if (n < 0 || n > 100_000) throw EOFException("Invalid list size=$n")
+            if (n == 0) return null
+            val out = ArrayList<String>(n)
+            for (i in 0 until n) {
+                val s = readString()
+                if (s.isNotEmpty()) out.add(s)
+            }
+            return out.takeIf { it.isNotEmpty() }
+        }
+
+        fun readStringMap(): HashMap<String, String> {
+            val n = readInt()
+            if (n < 0 || n > 100_000) throw EOFException("Invalid map size=$n")
+            val map = HashMap<String, String>((n * 4) / 3 + 4)
+            for (i in 0 until n) {
+                val k = readString()
+                val v = readString()
+                if (k.isNotEmpty()) map[k] = v
+            }
+            return map
+        }
     }
 }

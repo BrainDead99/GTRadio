@@ -48,6 +48,8 @@ import com.sc.gtradio.media.core.ExpandedPlayerMode
 import com.sc.gtradio.media.core.RadioTelemetryBridge
 import com.sc.gtradio.media.core.RevampedHubLogic
 import com.sc.gtradio.media.core.RevampedPlayerLogic
+import com.sc.gtradio.media.core.SleepTimerMode
+import com.sc.gtradio.media.core.SleepTimerState
 import com.sc.gtradio.media.core.StationInfoRepository
 import com.sc.gtradio.media.core.TracklistContract
 import com.sc.gtradio.media.groupName
@@ -112,6 +114,9 @@ class RevampedExpandedPlayerController(
     private var currentSessionExtras: Bundle? = null
     private var lastArtPopKey: String? = null
     private var seekTickerJob: Job? = null
+    private var sleepTimerJob: Job? = null
+    private var latestSleepTimerState: SleepTimerState = SleepTimerState()
+    private var activeDspSheetBinding: SheetRevampedDspOptionsBinding? = null
 
     private var audioRouteMonitor: AudioOutputRouteMonitor? = null
     private var latestRoute = AudioRouteState(AudioRouteType.SPEAKER, "Phone Speaker")
@@ -165,6 +170,7 @@ class RevampedExpandedPlayerController(
         binding.expandedCollapseBtn.setOnClickListener { collapse() }
         binding.expandedMoreBtn.setOnClickListener { showDspOptionsSheet() }
         binding.expandedDspQuickBtn.setOnClickListener { showDspOptionsSheet() }
+        binding.expandedSleepTimerPill.setOnClickListener { showDspOptionsSheet() }
         binding.expandedQueueBtn.setOnClickListener { showQueueBottomSheet() }
 
         binding.expandedPlayPauseBtn.setOnClickListener {
@@ -333,11 +339,20 @@ class RevampedExpandedPlayerController(
             latestRoute = route
             renderAudioRoute(route)
         }.also { it.start() }
+        sleepTimerJob?.cancel()
+        sleepTimerJob = scope.launch {
+            RadioTelemetryBridge.sleepTimer.collect { state ->
+                latestSleepTimerState = state
+                renderSleepTimerUi(state)
+            }
+        }
     }
 
     fun onStop() {
         audioRouteMonitor?.stop()
         audioRouteMonitor = null
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
         binding.expandedSilkWave.setPlaybackActive(false)
         seekTickerJob?.cancel()
         seekTickerJob = null
@@ -505,8 +520,67 @@ class RevampedExpandedPlayerController(
         renderHeroArtwork(title = title, artist = artist, isTalk = isTalk, isPod = isPod)
         renderTransportState()
         renderAudioRoute(latestRoute)
+        renderSleepTimerUi(latestSleepTimerState)
         if (vis.showSeekBarAndTimestamps) {
             updateSeekBarAndTimestamps()
+        }
+    }
+
+    private fun renderSleepTimerUi(state: SleepTimerState) {
+        val (isTalk, isPod) = resolveSpokenWordFlags()
+        val isSpoken = isTalk || isPod
+        if (state.isActive) {
+            binding.expandedSleepTimerPill.visibility = View.VISIBLE
+            binding.expandedSleepTimerPill.text = "Sleep • ${state.formattedBadge(isSpoken)}"
+        } else {
+            binding.expandedSleepTimerPill.visibility = View.GONE
+        }
+        activeDspSheetBinding?.let { bindSleepTimerInSheet(it, state) }
+    }
+
+    private fun bindSleepTimerInSheet(
+        sheetBinding: SheetRevampedDspOptionsBinding,
+        state: SleepTimerState
+    ) {
+        val isTracklist = isCurrentModeTracklist()
+        val (isTalk, isPod) = resolveSpokenWordFlags()
+        val isSpoken = isTalk || isPod
+
+        sheetBinding.dspSleepStatusText.text = if (state.isActive) {
+            state.formattedSummary(isSpoken)
+        } else {
+            "Off — fades out gently before pausing"
+        }
+        sheetBinding.dspSleepStatusText.setTextColor(
+            Color.parseColor(if (state.isActive) "#7C3AED" else "#6B7280")
+        )
+        sheetBinding.dspSleepCancelBtn.visibility = if (state.isActive) View.VISIBLE else View.GONE
+
+        val activePresetMin = if (state.mode == SleepTimerMode.DURATION) {
+            (state.totalDurationMs / 60_000L).toInt()
+        } else -1
+
+        fun styleChip(tv: android.widget.TextView, selected: Boolean) {
+            tv.setBackgroundResource(
+                if (selected) R.drawable.bg_revamped_filter_active else R.drawable.bg_revamped_filter_idle
+            )
+            tv.setTextColor(Color.parseColor(if (selected) "#7C3AED" else "#374151"))
+        }
+        styleChip(sheetBinding.dspSleepPreset15, activePresetMin == 15)
+        styleChip(sheetBinding.dspSleepPreset30, activePresetMin == 30)
+        styleChip(sheetBinding.dspSleepPreset45, activePresetMin == 45)
+        styleChip(sheetBinding.dspSleepPreset60, activePresetMin == 60)
+
+        if (isTracklist) {
+            sheetBinding.dspSleepEndOfTrackBtn.visibility = View.VISIBLE
+            sheetBinding.dspSleepEndOfTrackBtn.text = if (isSpoken) {
+                "End of Current Episode"
+            } else {
+                "End of Current Song"
+            }
+            styleChip(sheetBinding.dspSleepEndOfTrackBtn, state.mode == SleepTimerMode.END_OF_TRACK)
+        } else {
+            sheetBinding.dspSleepEndOfTrackBtn.visibility = View.GONE
         }
     }
 
@@ -703,9 +777,23 @@ class RevampedExpandedPlayerController(
     }
 
     private fun showDspOptionsSheet() {
-        val dialog = BottomSheetDialog(context)
-        val sheetBinding = SheetRevampedDspOptionsBinding.inflate(LayoutInflater.from(context))
+        val dialog = BottomSheetDialog(context, com.google.android.material.R.style.ThemeOverlay_Material3_BottomSheetDialog)
+        val sheetBinding = SheetRevampedDspOptionsBinding.inflate(LayoutInflater.from(dialog.context))
         dialog.setContentView(sheetBinding.root)
+        activeDspSheetBinding = sheetBinding
+        dialog.setOnDismissListener {
+            if (activeDspSheetBinding === sheetBinding) {
+                activeDspSheetBinding = null
+            }
+        }
+
+        // Guard against Android 16 SwitchCompat.makeLayout() null CharSequence crash
+        listOf(sheetBinding.dspCarEqSwitch, sheetBinding.dspLoudnessSwitch).forEach { sw ->
+            sw.text = ""
+            sw.textOn = ""
+            sw.textOff = ""
+            sw.showText = false
+        }
 
         val prefs = PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
         sheetBinding.dspCarEqSwitch.isChecked = prefs.getBoolean("car_stereo_eq_enabled", false)
@@ -743,6 +831,14 @@ class RevampedExpandedPlayerController(
         } else {
             sheetBinding.dspRpf3PolishSection.visibility = View.GONE
         }
+
+        sheetBinding.dspSleepPreset15.setOnClickListener { musicServiceConnection.setSleepTimerMinutes(15) }
+        sheetBinding.dspSleepPreset30.setOnClickListener { musicServiceConnection.setSleepTimerMinutes(30) }
+        sheetBinding.dspSleepPreset45.setOnClickListener { musicServiceConnection.setSleepTimerMinutes(45) }
+        sheetBinding.dspSleepPreset60.setOnClickListener { musicServiceConnection.setSleepTimerMinutes(60) }
+        sheetBinding.dspSleepEndOfTrackBtn.setOnClickListener { musicServiceConnection.setSleepTimerEndOfTrack() }
+        sheetBinding.dspSleepCancelBtn.setOnClickListener { musicServiceConnection.cancelSleepTimer() }
+        bindSleepTimerInSheet(sheetBinding, latestSleepTimerState)
 
         dialog.show()
     }

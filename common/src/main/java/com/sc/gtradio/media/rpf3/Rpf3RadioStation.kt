@@ -3550,7 +3550,9 @@ private val RPF3_INTRO_ALIASES = mapOf(
     ) {
         val token = cleanPlayGeneration.incrementAndGet()
         activeCleanJob?.cancel()
-        activeCleanJob = stationScope.launch(StationDispatchers.ioDispatcher) {
+        // Run directly on Dispatchers.IO (never queuing behind prewarm/background workers)
+        // so tapping a track never stalls Main or waits on archive prewarm slots.
+        activeCleanJob = stationScope.launch(Dispatchers.IO) {
             try {
                 val items = getDiscreteSongItems()
                 val targetItem = items.find { it.trackName.equals(trackId, ignoreCase = true) }
@@ -3629,15 +3631,18 @@ private val RPF3_INTRO_ALIASES = mapOf(
         onEpisodeFinished: () -> Unit,
         onMetadataReady: (durationMs: Long) -> Unit
     ) {
-        val pool = getTracklistSongPool()
-        val targetItem = pool.find { it.trackName.equals(audioKey, ignoreCase = true) } ?: run {
-            onEpisodeFinished()
-            return
-        }
         val token = cleanPlayGeneration.incrementAndGet()
         activeCleanJob?.cancel()
-        activeCleanJob = stationScope.launch(StationDispatchers.ioDispatcher) {
+        activeCleanJob = stationScope.launch(Dispatchers.IO) {
             try {
+                val pool = getTracklistSongPool()
+                val targetItem = pool.find { it.trackName.equals(audioKey, ignoreCase = true) }
+                if (targetItem == null) {
+                    withContext(Dispatchers.Main.immediate) {
+                        if (token == cleanPlayGeneration.get()) onEpisodeFinished()
+                    }
+                    return@launch
+                }
                 val uri = resolvePlaybackUri(targetItem.archive, targetItem.trackName)
                 if (token != cleanPlayGeneration.get()) return@launch
                 if (uri == null) {
@@ -3659,7 +3664,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
                 }
             } catch (e: Exception) {
                 if (e !is CancellationException) {
-                    GTRadioLogger.log("Rpf3RadioStation: Error playing talk episode '${targetItem.trackName}'", e)
+                    GTRadioLogger.log("Rpf3RadioStation: Error playing talk episode '${audioKey}'", e)
                 }
                 withContext(Dispatchers.Main.immediate) {
                     if (token == cleanPlayGeneration.get()) onEpisodeFinished()

@@ -284,13 +284,32 @@ class GTRadioPlayer(val exoPlayer: ExoPlayer) : ForwardingPlayer(exoPlayer) {
     private var switchFadeJob: Job? = null
     var stationTrimGain: Float = 1.0f
         private set
+    var sleepFadeGain: Float = 1.0f
+        private set
 
     fun getSwitchFadeGain(): Float = switchFadeGain
 
     private fun applyEffectiveVolume() {
-        val effective = if (isMutedForTuningStatic) 0f else (musicDuckGain * switchFadeGain * stationTrimGain).coerceIn(0f, 1f)
+        val effective = if (isMutedForTuningStatic) {
+            0f
+        } else {
+            (musicDuckGain * switchFadeGain * stationTrimGain * sleepFadeGain).coerceIn(0f, 1f)
+        }
         exoPlayer.volume = effective
-        djVoiceOverlayPlayer?.setFadeGain((switchFadeGain * stationTrimGain).coerceIn(0f, 1f))
+        djVoiceOverlayPlayer?.setFadeGain((switchFadeGain * stationTrimGain * sleepFadeGain).coerceIn(0f, 1f))
+    }
+
+    fun setSleepFadeGain(gain: Float) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { setSleepFadeGain(gain) }
+            return
+        }
+        sleepFadeGain = gain.coerceIn(0f, 1f)
+        applyEffectiveVolume()
+    }
+
+    fun resetSleepFadeGain() {
+        setSleepFadeGain(1.0f)
     }
 
     fun setStationTrimGain(gain: Float) {

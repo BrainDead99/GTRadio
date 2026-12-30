@@ -106,6 +106,9 @@ class MainActivity : AppCompatActivity() {
         defaultRootBackground = binding.root.background
 
         applySkinChromeTokens()
+        if (appliedSkin == BuiltInSkin.REVAMPED) {
+            applyPearlEdgeToEdgeChrome()
+        }
 
         ViewCompat.setOnApplyWindowInsetsListener(binding.root) { _, insets ->
             val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
@@ -117,6 +120,12 @@ class MainActivity : AppCompatActivity() {
         val musicConnection = InjectorUtils.provideMusicServiceConnection(this)
 
         val navController = findNavController(R.id.nav_host_fragment_content_main)
+        if (appliedSkin == BuiltInSkin.REVAMPED &&
+            savedInstanceState != null &&
+            navController.currentDestination?.id != R.id.FirstFragment
+        ) {
+            navController.popBackStack(R.id.FirstFragment, false)
+        }
         appBarConfiguration = AppBarConfiguration(navController.graph)
         setupActionBarWithNavController(navController, appBarConfiguration)
 
@@ -200,7 +209,7 @@ class MainActivity : AppCompatActivity() {
     private fun syncChromeForActiveOverlays() {
         if (!::binding.isInitialized) return
         if (isFullscreenThemeActive) return
-        if (isSplashOverlayActive || isRevampedEntranceOverlayActive) {
+        if (isSplashOverlayActive || isRevampedEntranceOverlayActive || appliedSkin == BuiltInSkin.REVAMPED) {
             applyPearlEdgeToEdgeChrome()
         } else {
             restoreStandardAppChrome()
@@ -342,7 +351,7 @@ class MainActivity : AppCompatActivity() {
             window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
             binding.root.setBackgroundColor(Color.BLACK)
             insetsController.isAppearanceLightStatusBars = false
-        } else if (isSplashOverlayActive || isRevampedEntranceOverlayActive) {
+        } else if (isSplashOverlayActive || isRevampedEntranceOverlayActive || appliedSkin == BuiltInSkin.REVAMPED) {
             applyPearlEdgeToEdgeChrome()
             return
         } else {
