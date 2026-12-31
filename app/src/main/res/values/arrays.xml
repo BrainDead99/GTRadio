@@ -26,6 +26,16 @@
         <item>enhanced_hybrid</item>
         <item>authentic_1to1</item>
     </string-array>
+    <string-array name="rpf3_library_combine_entries">
+        <item>@string/rpf3_library_combine_mode_separated</item>
+        <item>@string/rpf3_library_combine_mode_unified</item>
+        <item>@string/rpf3_library_combine_mode_smart_split</item>
+    </string-array>
+    <string-array name="rpf3_library_combine_values">
+        <item>separated</item>
+        <item>combined_unified</item>
+        <item>combined_smart_split</item>
+    </string-array>
     <string-array name="rpf3_headset_polish_entries">
         <item>@string/rpf3_headset_polish_mode_off</item>
         <item>@string/rpf3_headset_polish_mode_subtle</item>

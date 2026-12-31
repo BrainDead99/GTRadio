@@ -72,14 +72,23 @@ class StationGroup private constructor(
 
     var isRpf3Group: Boolean = false
         internal set
+    var isCombinedVirtualGroup: Boolean = false
+        internal set
+    internal var rpf3CombineMode: Rpf3LibraryCombineMode = Rpf3LibraryCombineMode.SEPARATED
+    internal var combinedBaseGroup: StationGroup? = null
+    internal var combinedEpisodicGroup: StationGroup? = null
     internal val rpf3StationArchives = HashMap<String, Rpf3Archive>()
     internal val rpf3StationKeys = HashMap<String, String>()
+    internal val rpf3CombinedSpecs = HashMap<String, Rpf3CombinedStationSpec>()
     internal var rpf3ExtraTracksArchive: Rpf3Archive? = null
     internal var rpf3Ep1SfxArchive: Rpf3Archive? = null
     internal var rpf3Ep2SfxArchive: Rpf3Archive? = null
     internal var rpf3AdvertsArchive: Rpf3Archive? = null
     internal var rpf3NewsArchive: Rpf3Archive? = null
     internal var rpf3WeatherArchive: Rpf3Archive? = null
+    internal var rpf3ExtraAdvertsArchives: List<Rpf3Archive> = emptyList()
+    internal var rpf3ExtraNewsArchives: List<Rpf3Archive> = emptyList()
+    internal var rpf3ExtraWeatherArchives: List<Rpf3Archive> = emptyList()
 
     var isRpf7Group: Boolean = false
         internal set
@@ -1222,6 +1231,265 @@ class StationGroup private constructor(
                 .build()
 
             return group
+        }
+
+        /**
+         * Creates an in-memory virtual combined Gen3.1 (RPF3) [StationGroup] merging [baseGroup]
+         * (`gen3_rpf3`) and [episodicGroup] (`gen3_eflc`) according to [mode] (`COMBINED_UNIFIED`
+         * or `COMBINED_SMART_SPLIT`) with ZERO disk mutation and ZERO SAF I/O.
+         */
+        fun createCombinedRpf3Group(
+            baseGroup: StationGroup,
+            episodicGroup: StationGroup,
+            mode: Rpf3LibraryCombineMode,
+            context: Context
+        ): StationGroup {
+            val virtualGroup = StationGroup(baseGroup.folderDoc, context, skipScan = true)
+            virtualGroup.isRpf3Group = true
+            virtualGroup.isCombinedVirtualGroup = true
+            virtualGroup.rpf3CombineMode = mode
+            virtualGroup.combinedBaseGroup = baseGroup
+            virtualGroup.combinedEpisodicGroup = episodicGroup
+            virtualGroup.generation = 3
+            virtualGroup.seriesSubEra = "gen3_rpf3"
+            virtualGroup.canonicalSeriesId = "gen3_rpf3"
+            virtualGroup.baseDisplayName = baseGroup.baseDisplayName.ifBlank { baseGroup.groupName }
+            virtualGroup.customDisplayName = baseGroup.customDisplayName
+            virtualGroup.groupName = Rpf3CombineMode.buildCombinedDisplayName(baseGroup.groupName)
+            virtualGroup.mediaId = Rpf3CombineMode.buildCombinedGroupId(
+                mode = mode,
+                baseGroupId = baseGroup.mediaItem.mediaId,
+                episodicGroupId = episodicGroup.mediaItem.mediaId
+            )
+            virtualGroup.cachedFolderFingerprint =
+                "${baseGroup.cachedFolderFingerprint}|${episodicGroup.cachedFolderFingerprint}|${mode.prefValue}"
+            virtualGroup.radioConfUri = baseGroup.radioConfUri
+            virtualGroup.radioConfIconFolder = baseGroup.radioConfIconFolder
+            virtualGroup.radioConfSeriesLogoUri = Rpf3CombineMode.resolveCombinedSeriesLogoUri(
+                baseGroup.radioConfSeriesLogoUri?.toString(),
+                episodicGroup.radioConfSeriesLogoUri?.toString()
+            )?.let { Uri.parse(it) }
+            virtualGroup.folderAutoLogoUri = baseGroup.folderAutoLogoUri ?: episodicGroup.folderAutoLogoUri
+            virtualGroup.isValid = true
+
+            // Pool shared broadcast archives (Base + Episodic)
+            virtualGroup.rpf3AdvertsArchive = baseGroup.rpf3AdvertsArchive ?: episodicGroup.rpf3AdvertsArchive
+            virtualGroup.rpf3ExtraAdvertsArchives = listOfNotNull(episodicGroup.rpf3AdvertsArchive)
+                .filter { it !== virtualGroup.rpf3AdvertsArchive }
+            virtualGroup.rpf3NewsArchive = baseGroup.rpf3NewsArchive ?: episodicGroup.rpf3NewsArchive
+            virtualGroup.rpf3ExtraNewsArchives = listOfNotNull(episodicGroup.rpf3NewsArchive)
+                .filter { it !== virtualGroup.rpf3NewsArchive }
+            virtualGroup.rpf3WeatherArchive = baseGroup.rpf3WeatherArchive ?: episodicGroup.rpf3WeatherArchive
+            virtualGroup.rpf3ExtraWeatherArchives = listOfNotNull(episodicGroup.rpf3WeatherArchive)
+                .filter { it !== virtualGroup.rpf3WeatherArchive }
+            virtualGroup.rpf3Ep1SfxArchive = episodicGroup.rpf3Ep1SfxArchive ?: baseGroup.rpf3Ep1SfxArchive
+            virtualGroup.rpf3Ep2SfxArchive = episodicGroup.rpf3Ep2SfxArchive ?: baseGroup.rpf3Ep2SfxArchive
+            virtualGroup.rpf3ExtraTracksArchive = baseGroup.rpf3ExtraTracksArchive ?: episodicGroup.rpf3ExtraTracksArchive
+
+            // Index Base and Episodic stations by canonical station key
+            data class SourceEntry(
+                val mediaItem: MediaItem,
+                val rawKey: String,
+                val archive: Rpf3Archive?,
+                val title: String
+            )
+
+            val baseByKey = LinkedHashMap<String, SourceEntry>()
+            val baseNamesByKey = LinkedHashMap<String, String>()
+            for (st in baseGroup.stationList) {
+                val title = st.mediaMetadata.title?.toString().orEmpty()
+                val rawKey = baseGroup.rpf3StationKeys[st.mediaId]
+                    ?: baseGroup.rpf3StationKeys[title]
+                    ?: baseGroup.stationEntryKey(st)
+                val ck = Rpf3CombineMode.canonicalStationKey(rawKey)
+                if (ck.isNotEmpty() && !baseByKey.containsKey(ck)) {
+                    val arch = baseGroup.rpf3StationArchives[st.mediaId] ?: baseGroup.rpf3StationArchives[title]
+                    baseByKey[ck] = SourceEntry(st, rawKey, arch, title)
+                    baseNamesByKey[ck] = title
+                }
+            }
+
+            val epByKey = LinkedHashMap<String, SourceEntry>()
+            val epNamesByKey = LinkedHashMap<String, String>()
+            for (st in episodicGroup.stationList) {
+                val title = st.mediaMetadata.title?.toString().orEmpty()
+                val rawKey = episodicGroup.rpf3StationKeys[st.mediaId]
+                    ?: episodicGroup.rpf3StationKeys[title]
+                    ?: episodicGroup.stationEntryKey(st)
+                val ck = Rpf3CombineMode.canonicalStationKey(rawKey)
+                if (ck.isNotEmpty() && !epByKey.containsKey(ck)) {
+                    val arch = episodicGroup.rpf3StationArchives[st.mediaId] ?: episodicGroup.rpf3StationArchives[title]
+                    epByKey[ck] = SourceEntry(st, rawKey, arch, title)
+                    epNamesByKey[ck] = title
+                }
+            }
+
+            val dynamicEnabled = DynamicThemeManager.isDynamicThemeEnabled(context)
+            val baseThemePack = if (dynamicEnabled) {
+                DynamicThemeManager.getCachedThemeForSeries(baseGroup.groupName)
+                    ?: DynamicThemeManager.getCachedThemeForSeries(baseGroup.baseDisplayName)
+            } else null
+            val epThemePack = if (dynamicEnabled) {
+                DynamicThemeManager.getCachedThemeForSeries(episodicGroup.groupName)
+                    ?: DynamicThemeManager.getCachedThemeForSeries(episodicGroup.baseDisplayName)
+            } else null
+
+            val plannedSlots = Rpf3CombineMode.planCombinedStationDial(baseNamesByKey, epNamesByKey, mode)
+            val combinedStations = ArrayList<MediaItem>(plannedSlots.size)
+
+            for (slot in plannedSlots) {
+                val baseSrc = if (slot.hasBaseSource) baseByKey[slot.canonicalKey] else null
+                val epSrc = if (slot.hasEpisodicSource) epByKey[slot.canonicalKey] else null
+                val primaryArch = baseSrc?.archive ?: epSrc?.archive ?: continue
+
+                val stMediaId = if (slot.isEpisodicSplitChannel) {
+                    "${virtualGroup.mediaId}::${slot.canonicalKey}::ep"
+                } else {
+                    "${virtualGroup.mediaId}::${slot.canonicalKey}"
+                }
+
+                val baseConfIcon = baseSrc?.let {
+                    baseGroup.resolveRadioConfIconUri(it.rawKey, slot.canonicalKey, it.title)
+                } ?: baseGroup.resolveRadioConfIconUri(slot.canonicalKey, slot.displayName.removeSuffix(" (Episodic)"))
+                val epConfIcon = epSrc?.let {
+                    episodicGroup.resolveRadioConfIconUri(it.rawKey, slot.canonicalKey, it.title)
+                } ?: episodicGroup.resolveRadioConfIconUri(slot.canonicalKey, slot.displayName.removeSuffix(" (Episodic)"))
+
+                val combinedConfIconStr = Rpf3CombineMode.resolveCombinedStationIconUri(
+                    role = slot.role,
+                    isEpisodicSplitChannel = slot.isEpisodicSplitChannel,
+                    baseIconUri = baseConfIcon?.toString(),
+                    episodicIconUri = epConfIcon?.toString()
+                )
+                val lookupTitle = slot.displayName.removeSuffix(" (Episodic)").trim()
+                val themeIcon = if (slot.primaryOrigin == Rpf3ContentOrigin.EPISODIC) {
+                    epThemePack?.let { DynamicThemeManager.resolveStationIconUri(it.stationIconUris, lookupTitle) }
+                        ?: baseThemePack?.let { DynamicThemeManager.resolveStationIconUri(it.stationIconUris, lookupTitle) }
+                } else {
+                    baseThemePack?.let { DynamicThemeManager.resolveStationIconUri(it.stationIconUris, lookupTitle) }
+                        ?: epThemePack?.let { DynamicThemeManager.resolveStationIconUri(it.stationIconUris, lookupTitle) }
+                }
+                val finalIconUri = RadioConfIni.resolveIconUriPriority(
+                    dynamicThemeEnabled = dynamicEnabled,
+                    dynamicThemeIconUri = themeIcon?.toString(),
+                    radioConfIconUri = combinedConfIconStr,
+                    gen4NativeIconUri = null,
+                    isGen4Series = false
+                )?.let { Uri.parse(it) }
+
+                val owningOrigin = Rpf3CombineMode.resolveOwningOriginForEdit(slot.role, slot.isEpisodicSplitChannel)
+                val ownerGroup = if (owningOrigin == Rpf3ContentOrigin.EPISODIC) episodicGroup else baseGroup
+                val ownerRawKey = if (owningOrigin == Rpf3ContentOrigin.EPISODIC) {
+                    epSrc?.rawKey ?: slot.canonicalKey
+                } else {
+                    baseSrc?.rawKey ?: slot.canonicalKey
+                }
+                val entryKey = RadioConfIni.normalizeEntryKey(ownerRawKey).ifEmpty { slot.canonicalKey }
+                val stSubEra = Rpf3CombineMode.subEraForOrigin(slot.primaryOrigin)
+
+                val stExtras = Bundle().apply {
+                    putString("media_id", stMediaId)
+                    putString("group_name", virtualGroup.groupName)
+                    putString("series_format", "RPF3")
+                    putString("series_sub_era", stSubEra)
+                    putString(RadioConfIni.EXTRA_SERIES_ID, ownerGroup.canonicalSeriesId.ifBlank { ownerGroup.computeCanonicalSeriesId() })
+                    putString(RadioConfIni.EXTRA_ENTRY_KEY, entryKey)
+                    putString(Rpf3CombineMode.EXTRA_OWNING_GROUP_ID, ownerGroup.mediaItem.mediaId)
+                    putString(Rpf3CombineMode.EXTRA_OWNING_SERIES_ID, ownerGroup.canonicalSeriesId.ifBlank { ownerGroup.computeCanonicalSeriesId() })
+                    putString(Rpf3CombineMode.EXTRA_OWNING_FOLDER_URI, ownerGroup.folderDoc.uri.toString())
+                    putString(Rpf3CombineMode.EXTRA_OWNING_ICON_FOLDER, ownerGroup.radioConfIconFolder)
+                    ownerGroup.radioConfUri?.let { putString(Rpf3CombineMode.EXTRA_OWNING_RADIOCONF_URI, it.toString()) }
+                }
+
+                val stMeta = MediaMetadata.Builder()
+                    .setTitle(slot.displayName)
+                    .setDisplayTitle(slot.displayName)
+                    .setSubtitle(virtualGroup.groupName)
+                    .setArtist(virtualGroup.groupName)
+                    .setAlbumTitle(virtualGroup.groupName)
+                    .setIsPlayable(true)
+                    .setIsBrowsable(false)
+                    .apply { if (finalIconUri != null) setArtworkUri(finalIconUri) }
+                    .setExtras(stExtras)
+                    .build()
+
+                val stItem = MediaItem.Builder()
+                    .setMediaId(stMediaId)
+                    .setMediaMetadata(stMeta)
+                    .build()
+                combinedStations.add(stItem)
+
+                val primaryKey = if (slot.primaryOrigin == Rpf3ContentOrigin.EPISODIC) {
+                    epSrc?.rawKey ?: "${slot.canonicalKey}.rpf"
+                } else {
+                    baseSrc?.rawKey ?: "${slot.canonicalKey}.rpf"
+                }
+                virtualGroup.rpf3StationArchives[stMediaId] = primaryArch
+                virtualGroup.rpf3StationArchives[slot.displayName] = primaryArch
+                virtualGroup.rpf3StationKeys[stMediaId] = primaryKey
+                virtualGroup.rpf3StationKeys[slot.displayName] = primaryKey
+
+                val spec = Rpf3CombinedStationSpec(
+                    primaryOrigin = slot.primaryOrigin,
+                    isDualPersonalityMerged = slot.isDualPersonalityMerged,
+                    baseStationArchive = baseSrc?.archive,
+                    baseStationKey = baseSrc?.rawKey,
+                    baseExtraTracksArchive = if (slot.hasBaseSource) baseGroup.rpf3ExtraTracksArchive else null,
+                    episodicStationArchive = epSrc?.archive,
+                    episodicStationKey = epSrc?.rawKey,
+                    episodicExtraTracksArchive = if (slot.hasEpisodicSource) episodicGroup.rpf3ExtraTracksArchive else null,
+                    extraAdvertsArchives = virtualGroup.rpf3ExtraAdvertsArchives,
+                    extraNewsArchives = virtualGroup.rpf3ExtraNewsArchives,
+                    extraWeatherArchives = virtualGroup.rpf3ExtraWeatherArchives,
+                    lookupStationName = lookupTitle
+                )
+                virtualGroup.rpf3CombinedSpecs[stMediaId] = spec
+                virtualGroup.rpf3CombinedSpecs[slot.displayName] = spec
+            }
+
+            // Expose combined read-only icon lookup map for Talk Radio show cards as well
+            virtualGroup.radioConfIconUris.clear()
+            virtualGroup.radioConfIconUris.putAll(episodicGroup.radioConfIconUris)
+            virtualGroup.radioConfIconUris.putAll(baseGroup.radioConfIconUris)
+
+            virtualGroup.stationList = combinedStations
+
+            val resolvedLogoStr = RadioConfIni.resolveIconUriPriority(
+                dynamicThemeEnabled = dynamicEnabled,
+                dynamicThemeIconUri = (baseThemePack?.groupLogoUri ?: epThemePack?.groupLogoUri)?.toString(),
+                radioConfIconUri = (virtualGroup.radioConfSeriesLogoUri ?: virtualGroup.folderAutoLogoUri)?.toString(),
+                gen4NativeIconUri = null,
+                isGen4Series = false
+            )
+            val resolvedLogoUri = resolvedLogoStr?.let { Uri.parse(it) }
+            val gExtras = Bundle().apply {
+                putString("media_id", virtualGroup.mediaId)
+                putInt("station_count", combinedStations.size)
+                putString("series_format", "RPF3")
+                putString("series_sub_era", "gen3_rpf3")
+                putString(RadioConfIni.EXTRA_SERIES_ID, baseGroup.canonicalSeriesId.ifBlank { "gen3_rpf3" })
+                putString(RadioConfIni.EXTRA_SERIES_FOLDER_URI, baseGroup.folderDoc.uri.toString())
+                baseGroup.radioConfUri?.let { putString(RadioConfIni.EXTRA_RADIOCONF_URI, it.toString()) }
+                putString(RadioConfIni.EXTRA_ICON_FOLDER, baseGroup.radioConfIconFolder)
+                putString(RadioConfIni.EXTRA_BASE_DISPLAY_NAME, baseGroup.baseDisplayName.ifBlank { baseGroup.groupName })
+                baseGroup.customDisplayName?.let { putString(RadioConfIni.EXTRA_CUSTOM_DISPLAY_NAME, it) }
+                virtualGroup.radioConfSeriesLogoUri?.let { putString(RadioConfIni.EXTRA_SERIES_LOGO_URI, it.toString()) }
+                putString(Rpf3CombineMode.EXTRA_OWNING_GROUP_ID, baseGroup.mediaItem.mediaId)
+            }
+            val gMeta = MediaMetadata.Builder()
+                .setTitle(virtualGroup.groupName)
+                .setDisplayTitle(virtualGroup.groupName)
+                .setIsPlayable(false)
+                .setIsBrowsable(true)
+                .apply { if (resolvedLogoUri != null) setArtworkUri(resolvedLogoUri) }
+                .setExtras(gExtras)
+                .build()
+            virtualGroup.mediaItem = MediaItem.Builder()
+                .setMediaId(virtualGroup.mediaId)
+                .setMediaMetadata(gMeta)
+                .build()
+
+            return virtualGroup
         }
     }
 
@@ -2891,6 +3159,7 @@ init {
         val stKey = rpf3StationKeys[stMediaId]
             ?: rpf3StationKeys[titleKey]
             ?: arch.rpfName.lowercase()
+        val combinedSpec = rpf3CombinedSpecs[stMediaId] ?: rpf3CombinedSpecs[titleKey]
         return Rpf3RadioStation(
             stationGroupId = stationGroupId,
             mediaId = stMediaId,
@@ -2908,7 +3177,8 @@ init {
             adsEnabled = adsEnabled,
             weatherChatterEnabled = weatherChatterEnabled,
             newsReportsEnabled = newsReportsEnabled,
-            engineMode = rpf3EngineMode
+            engineMode = rpf3EngineMode,
+            combinedSpec = combinedSpec
         )
     }
 
@@ -3613,15 +3883,16 @@ init {
             }
             if (!Rpf3KeyManager.isUnlocked(context)) return
 
-            val shared = listOfNotNull(
+            val shared = (listOfNotNull(
                 rpf3AdvertsArchive,
                 rpf3NewsArchive,
                 rpf3WeatherArchive,
                 rpf3ExtraTracksArchive,
                 rpf3Ep1SfxArchive,
                 rpf3Ep2SfxArchive
-            ).distinct()
-            val stations = rpf3StationArchives.values.distinct()
+            ) + rpf3ExtraAdvertsArchives + rpf3ExtraNewsArchives + rpf3ExtraWeatherArchives).distinct()
+            val stations = (rpf3StationArchives.values +
+                rpf3CombinedSpecs.values.flatMap { listOfNotNull(it.baseStationArchive, it.episodicStationArchive, it.baseExtraTracksArchive, it.episodicExtraTracksArchive) }).distinct()
             val all = (shared + stations).distinct()
             if (all.isEmpty()) return
 

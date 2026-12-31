@@ -268,7 +268,7 @@ object StationInfoRepository {
             "gen1_4" -> return listOf("gen1_vcs")
             "gen1_1" -> return emptyList()
             "gen2" -> return listOf("gen2")
-            "gen3_rpf3_exp" -> return resolvePrefixes(SeriesEra.GEN3_RPF3, "EPISODES", null)
+            "gen3_rpf3_exp", "gen3_eflc" -> return listOf("gen3_eflc", "gen3_rpf3")
             "gen3_rpf3" -> return listOf("gen3_rpf3")
             "gen3_rpf7" -> return listOf("gen3_rpf7")
             "gen4_rpf9" -> return listOf("gen4_rpf9")

@@ -31,7 +31,12 @@ data class RevampedLiveStationItem(
     val genre: String = "",
     val seriesSubEra: String = "",
     val seriesFormat: String = "",
-    val radioConfKey: String = ""
+    val radioConfKey: String = "",
+    val owningGroupId: String = "",
+    val owningSeriesId: String = "",
+    val owningFolderUri: String = "",
+    val owningIconFolder: String = "",
+    val owningRadioConfUri: String? = null
 )
 
 data class RevampedTracklistStationItem(
@@ -47,7 +52,12 @@ data class RevampedTracklistStationItem(
     val sectionKind: String = "STATION", // STATION, MIX, AMBIENT
     val seriesSubEra: String = "",
     val seriesFormat: String = "",
-    val radioConfKey: String = ""
+    val radioConfKey: String = "",
+    val owningGroupId: String = "",
+    val owningSeriesId: String = "",
+    val owningFolderUri: String = "",
+    val owningIconFolder: String = "",
+    val owningRadioConfUri: String? = null
 )
 
 data class RevampedShowItem(
@@ -64,7 +74,12 @@ data class RevampedShowItem(
     val iconUri: Uri?,
     val seriesSubEra: String = "",
     val seriesFormat: String = "",
-    val radioConfKey: String = ""
+    val radioConfKey: String = "",
+    val owningGroupId: String = "",
+    val owningSeriesId: String = "",
+    val owningFolderUri: String = "",
+    val owningIconFolder: String = "",
+    val owningRadioConfUri: String? = null
 )
 
 data class RevampedSeriesCatalog(
@@ -80,6 +95,7 @@ data class RevampedSeriesCatalog(
     val customDisplayName: String? = null,
     val radioConfUri: String? = null,
     val iconFolder: String = "icons",
+    val owningGroupId: String = "",
     val knownStationCount: Int = -1,
     val liveStationsLoaded: Boolean = false,
     val liveStations: List<RevampedLiveStationItem> = emptyList(),

@@ -35,12 +35,35 @@ import java.util.concurrent.ConcurrentHashMap
 data class Rpf3SongItem(
     val archive: Rpf3Archive,
     val trackName: String,
-    val introNames: List<String> = emptyList()
+    val introNames: List<String> = emptyList(),
+    val origin: Rpf3ContentOrigin = Rpf3ContentOrigin.BASE,
+    val introClips: List<Rpf3ClipRef> = emptyList()
 )
 
 data class Rpf3ClipRef(
     val archive: Rpf3Archive,
-    val trackKey: String
+    val trackKey: String,
+    val origin: Rpf3ContentOrigin = Rpf3ContentOrigin.BASE
+)
+
+/**
+ * Multi-archive descriptor used in Combined Gen3.1 modes (`COMBINED_UNIFIED` / `COMBINED_SMART_SPLIT`)
+ * so a single station can hold origin-tagged Base and/or Episodic archives and draw from pooled
+ * deduplicated broadcast archives without mutating physical folders on disk.
+ */
+data class Rpf3CombinedStationSpec(
+    val primaryOrigin: Rpf3ContentOrigin = Rpf3ContentOrigin.BASE,
+    val isDualPersonalityMerged: Boolean = false,
+    val baseStationArchive: Rpf3Archive? = null,
+    val baseStationKey: String? = null,
+    val baseExtraTracksArchive: Rpf3Archive? = null,
+    val episodicStationArchive: Rpf3Archive? = null,
+    val episodicStationKey: String? = null,
+    val episodicExtraTracksArchive: Rpf3Archive? = null,
+    val extraAdvertsArchives: List<Rpf3Archive> = emptyList(),
+    val extraNewsArchives: List<Rpf3Archive> = emptyList(),
+    val extraWeatherArchives: List<Rpf3Archive> = emptyList(),
+    val lookupStationName: String = ""
 )
 
 private val RPF3_INTRO_ALIASES = mapOf(
@@ -64,14 +87,19 @@ private val RPF3_INTRO_ALIASES = mapOf(
     adsEnabled: Boolean,
     weatherChatterEnabled: Boolean,
     newsReportsEnabled: Boolean,
-    private val engineMode: Rpf3BroadcastEngineMode = Rpf3BroadcastEngineMode.ENHANCED_HYBRID
+    private val engineMode: Rpf3BroadcastEngineMode = Rpf3BroadcastEngineMode.ENHANCED_HYBRID,
+    private val combinedSpec: Rpf3CombinedStationSpec? = null
 ) : RadioStation, TracklistCapableStation, TalkTracklistCapableStation {
 
     override var onMetadataChanged: ((MediaMetadata) -> Unit)? = null
     override var stationName: String = (mediaItem.mediaMetadata.title ?: stationArchive.rpfName).toString()
 
     private val stationTitle: String = stationName
-    private val groupTitle: String = (mediaItem.mediaMetadata.subtitle ?: "GTA IV").toString()
+    private val infoLookupStationName: String = combinedSpec?.lookupStationName?.takeIf { it.isNotBlank() }
+        ?: stationTitle.removeSuffix(" (Episodic)").trim()
+    private val primaryOrigin: Rpf3ContentOrigin = combinedSpec?.primaryOrigin ?: Rpf3ContentOrigin.BASE
+    private val isDualPersonalityMerged: Boolean = combinedSpec?.isDualPersonalityMerged == true
+    private val groupTitle: String = (mediaItem.mediaMetadata.subtitle ?: "Gen3.1").toString()
     @Volatile private var cachedStationLogo: Bitmap? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val rng = Random()
@@ -90,7 +118,12 @@ private val RPF3_INTRO_ALIASES = mapOf(
         return bmp
     }
 
-    private var _currentMetadata: MediaMetadata = buildStationMetadata(stationTitle, "", getCachedStationLogoOnly())
+    private var _currentMetadata: MediaMetadata = buildStationMetadata(
+        stationTitle,
+        "",
+        getCachedStationLogoOnly(),
+        originOverride = primaryOrigin
+    )
     override val metadata: MediaMetadata
         get() = _currentMetadata
 
@@ -148,6 +181,10 @@ private val RPF3_INTRO_ALIASES = mapOf(
             d.adsEnabled = if (isNoCommercial) false else this.adsEnabled
             d.weatherChatterEnabled = if (isNoCommercial) false else this.weatherChatterEnabled
             d.newsReportsEnabled = if (isNoCommercial) false else this.newsReportsEnabled
+            d.strictOriginIsolation = isDualPersonalityMerged
+            d.originOfSong = { it.origin }
+            d.originOfClip = { it.origin }
+            d.activeOrigin = primaryOrigin
         }
     }
 
@@ -345,9 +382,30 @@ private val RPF3_INTRO_ALIASES = mapOf(
 
     private fun materializeClip(keyOrScoped: String): Uri? {
         stationArchive.materializeAudioUri(keyOrScoped)?.let { return it }
+        combinedSpec?.baseStationArchive?.materializeAudioUri(keyOrScoped)?.let { return it }
+        combinedSpec?.episodicStationArchive?.materializeAudioUri(keyOrScoped)?.let { return it }
         ep1SfxArchive?.materializeAudioUri(keyOrScoped)?.let { return it }
         ep2SfxArchive?.materializeAudioUri(keyOrScoped)?.let { return it }
         extraTracksArchive?.materializeAudioUri(keyOrScoped)?.let { return it }
+        combinedSpec?.baseExtraTracksArchive?.materializeAudioUri(keyOrScoped)?.let { return it }
+        combinedSpec?.episodicExtraTracksArchive?.materializeAudioUri(keyOrScoped)?.let { return it }
+        return null
+    }
+
+    private fun pickOriginSafeIntro(song: Rpf3SongItem): Rpf3ClipRef? {
+        if (song.introClips.isNotEmpty()) {
+            val pool = Rpf3CombineMode.filterVoiceCandidatesByOrigin(
+                candidates = song.introClips,
+                activeOrigin = song.origin,
+                strictOriginIsolation = isDualPersonalityMerged,
+                originOf = { it.origin }
+            )
+            if (pool.isNotEmpty()) return pool[rng.nextInt(pool.size)]
+            return null
+        }
+        if (song.introNames.isNotEmpty()) {
+            return Rpf3ClipRef(song.archive, song.introNames[rng.nextInt(song.introNames.size)], song.origin)
+        }
         return null
     }
 
@@ -362,9 +420,17 @@ private val RPF3_INTRO_ALIASES = mapOf(
         tracklistSongItems.clear()
 
         val keyLower = stationKey.lowercase(Locale.ROOT)
-        val isDedicatedStationRpf = !stationArchive.rpfName.uppercase(Locale.ROOT).startsWith("EP")
-        if (isDedicatedStationRpf) {
-            for (entry in stationArchive.getFileEntries()) {
+        val seenSongs = HashSet<String>()
+        fun addTracklistSong(arch: Rpf3Archive, trackName: String, origin: Rpf3ContentOrigin) {
+            val upper = trackName.uppercase(Locale.ROOT)
+            if (seenSongs.add(upper)) {
+                tracklistSongItems.add(Rpf3SongItem(arch, upper, emptyList(), origin))
+            }
+        }
+
+        fun indexDedicatedRpfTracks(arch: Rpf3Archive?, origin: Rpf3ContentOrigin) {
+            if (arch == null || arch.rpfName.uppercase(Locale.ROOT).startsWith("EP")) return
+            for (entry in arch.getFileEntries()) {
                 if (entry.isWaveBank) continue
                 val eName = entry.name.uppercase(Locale.ROOT)
                 if (eName in setOf("TIME", "GENERAL", "INTRO", "TO", "NULLTRACK")) continue
@@ -380,60 +446,77 @@ private val RPF3_INTRO_ALIASES = mapOf(
                 ) {
                     continue
                 }
-                tracklistSongItems.add(Rpf3SongItem(stationArchive, eName, emptyList()))
+                addTracklistSong(arch, eName, origin)
             }
         }
 
-        if (extraTracksArchive != null) {
+        fun indexExtraTracks(extraArch: Rpf3Archive?, keyHint: String, origin: Rpf3ContentOrigin) {
+            if (extraArch == null) return
             val extraSet = when {
-                keyLower.contains("beat_95") -> Rpf3MetadataRepository.beatExtraTracks
-                keyLower.contains("bobby_konders") -> Rpf3MetadataRepository.massiveBExtraTracks
-                keyLower.contains("dance_mix") -> Rpf3MetadataRepository.electroChocExtraTracks
-                keyLower.contains("ramjam") -> Rpf3MetadataRepository.ramJamExtraTracks
+                keyHint.contains("beat_95") -> Rpf3MetadataRepository.beatExtraTracks
+                keyHint.contains("bobby_konders") -> Rpf3MetadataRepository.massiveBExtraTracks
+                keyHint.contains("dance_mix") -> Rpf3MetadataRepository.electroChocExtraTracks
+                keyHint.contains("ramjam") -> Rpf3MetadataRepository.ramJamExtraTracks
                 else -> emptySet()
             }
-            if (extraSet.isNotEmpty()) {
-                for (extraName in extraSet) {
-                    if (extraTracksArchive.hasEntry(extraName)) {
-                        tracklistSongItems.add(Rpf3SongItem(extraTracksArchive, extraName, emptyList()))
-                    }
+            for (extraName in extraSet) {
+                if (extraArch.hasEntry(extraName)) {
+                    addTracklistSong(extraArch, extraName, origin)
                 }
             }
         }
 
-        if (ep1SfxArchive != null) {
+        val spec = combinedSpec
+        if (spec != null) {
+            if (spec.baseStationArchive != null) {
+                val bk = (spec.baseStationKey ?: keyLower).lowercase(Locale.ROOT)
+                indexDedicatedRpfTracks(spec.baseStationArchive, Rpf3ContentOrigin.BASE)
+                indexExtraTracks(spec.baseExtraTracksArchive ?: extraTracksArchive, bk, Rpf3ContentOrigin.BASE)
+            }
+            if (spec.episodicStationArchive != null) {
+                val ek = (spec.episodicStationKey ?: keyLower).lowercase(Locale.ROOT)
+                indexDedicatedRpfTracks(spec.episodicStationArchive, Rpf3ContentOrigin.EPISODIC)
+                indexExtraTracks(spec.episodicExtraTracksArchive, ek, Rpf3ContentOrigin.EPISODIC)
+            }
+        } else {
+            indexDedicatedRpfTracks(stationArchive, primaryOrigin)
+            indexExtraTracks(extraTracksArchive, keyLower, primaryOrigin)
+        }
+
+        val includeEpisodicTracks = spec == null ||
+            spec.episodicStationArchive != null ||
+            spec.primaryOrigin == Rpf3ContentOrigin.EPISODIC
+        val epKeyLower = (spec?.episodicStationKey ?: keyLower).lowercase(Locale.ROOT)
+
+        if (includeEpisodicTracks && ep1SfxArchive != null) {
             val ep1Set = when {
-                keyLower.contains("liberty_rock") -> Rpf3MetadataRepository.eflcLibertyRockEp1Tracks
-                keyLower.contains("dance_rock") -> Rpf3MetadataRepository.eflcRadioBrokerEp1Tracks
-                keyLower.contains("hardcore") || keyLower == "eflc_lchc" -> Rpf3MetadataRepository.eflcLchcEp1Tracks
-                keyLower.contains("beat_95") || keyLower == "eflc_beat" -> Rpf3MetadataRepository.eflcBeatEp1Tracks
-                keyLower.contains("wktt") -> Rpf3MetadataRepository.eflcWkttEp1Tracks
+                epKeyLower.contains("liberty_rock") -> Rpf3MetadataRepository.eflcLibertyRockEp1Tracks
+                epKeyLower.contains("dance_rock") -> Rpf3MetadataRepository.eflcRadioBrokerEp1Tracks
+                epKeyLower.contains("hardcore") || epKeyLower == "eflc_lchc" -> Rpf3MetadataRepository.eflcLchcEp1Tracks
+                epKeyLower.contains("beat_95") || epKeyLower == "eflc_beat" -> Rpf3MetadataRepository.eflcBeatEp1Tracks
+                epKeyLower.contains("wktt") -> Rpf3MetadataRepository.eflcWkttEp1Tracks
                 else -> emptySet()
             }
-            if (ep1Set.isNotEmpty()) {
-                for (tName in ep1Set) {
-                    if (ep1SfxArchive.hasEntry(tName)) {
-                        tracklistSongItems.add(Rpf3SongItem(ep1SfxArchive, tName, emptyList()))
-                    }
+            for (tName in ep1Set) {
+                if (ep1SfxArchive.hasEntry(tName)) {
+                    addTracklistSong(ep1SfxArchive, tName, Rpf3ContentOrigin.EPISODIC)
                 }
             }
         }
 
-        if (ep2SfxArchive != null) {
+        if (includeEpisodicTracks && ep2SfxArchive != null) {
             val ep2Set = when {
-                keyLower.contains("k109") -> Rpf3MetadataRepository.eflcK109Ep2Tracks
-                keyLower.contains("dance_mix") || keyLower == "eflc_electro_choc" -> Rpf3MetadataRepository.eflcElectroChocEp2Tracks
-                keyLower.contains("vladivostok") || keyLower == "eflc_vladivostok" -> Rpf3MetadataRepository.eflcVladivostokEp2Tracks
-                keyLower.contains("san_juan") || keyLower == "eflc_san_juan" -> Rpf3MetadataRepository.eflcSanJuanEp2Tracks
-                keyLower.contains("wktt") -> Rpf3MetadataRepository.eflcWkttEp2Tracks
-                keyLower.contains("lazlow") -> Rpf3MetadataRepository.eflcIntegrityEp2Tracks
+                epKeyLower.contains("k109") -> Rpf3MetadataRepository.eflcK109Ep2Tracks
+                epKeyLower.contains("dance_mix") || epKeyLower == "eflc_electro_choc" -> Rpf3MetadataRepository.eflcElectroChocEp2Tracks
+                epKeyLower.contains("vladivostok") || epKeyLower == "eflc_vladivostok" -> Rpf3MetadataRepository.eflcVladivostokEp2Tracks
+                epKeyLower.contains("san_juan") || epKeyLower == "eflc_san_juan" -> Rpf3MetadataRepository.eflcSanJuanEp2Tracks
+                epKeyLower.contains("wktt") -> Rpf3MetadataRepository.eflcWkttEp2Tracks
+                epKeyLower.contains("lazlow") -> Rpf3MetadataRepository.eflcIntegrityEp2Tracks
                 else -> emptySet()
             }
-            if (ep2Set.isNotEmpty()) {
-                for (tName in ep2Set) {
-                    if (ep2SfxArchive.hasEntry(tName)) {
-                        tracklistSongItems.add(Rpf3SongItem(ep2SfxArchive, tName, emptyList()))
-                    }
+            for (tName in ep2Set) {
+                if (ep2SfxArchive.hasEntry(tName)) {
+                    addTracklistSong(ep2SfxArchive, tName, Rpf3ContentOrigin.EPISODIC)
                 }
             }
         }
@@ -454,6 +537,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
         ensureStationLogoLoadedOnIo()
 
         val keyLower = stationKey.lowercase(Locale.ROOT)
+        val spec = combinedSpec
 
         val ids = ArrayList<Rpf3ClipRef>()
         val solos = ArrayList<Rpf3ClipRef>()
@@ -461,15 +545,45 @@ private val RPF3_INTRO_ALIASES = mapOf(
         val toAds = ArrayList<Rpf3ClipRef>()
         val toNews = ArrayList<Rpf3ClipRef>()
         val toWeather = ArrayList<Rpf3ClipRef>()
-        val introMap = HashMap<String, MutableList<String>>()
+        val introClipsByOrigin = EnumMap<Rpf3ContentOrigin, HashMap<String, MutableList<Rpf3ClipRef>>>(Rpf3ContentOrigin::class.java).apply {
+            put(Rpf3ContentOrigin.BASE, HashMap())
+            put(Rpf3ContentOrigin.EPISODIC, HashMap())
+        }
         val songItems = ArrayList<Rpf3SongItem>()
+        val seenSongNames = HashSet<String>()
 
-        val isDedicatedStationRpf = !stationArchive.rpfName.uppercase().startsWith("EP")
-        if (isDedicatedStationRpf) {
-            for (sub in stationArchive.getBankSubTracks()) {
-                val pName = sub.parentEntryName.uppercase()
-                val sName = sub.subName.uppercase()
-                val ref = Rpf3ClipRef(stationArchive, "$pName#$sName")
+        fun addSongWithIntros(arch: Rpf3Archive, trackName: String, origin: Rpf3ContentOrigin) {
+            val upper = trackName.uppercase(Locale.ROOT)
+            if (!seenSongNames.add(upper)) return
+            val lookupKey = RPF3_INTRO_ALIASES[upper] ?: upper
+            val matchedIntros = if (isDualPersonalityMerged) {
+                introClipsByOrigin[origin]?.get(lookupKey)?.toList().orEmpty()
+            } else {
+                val combined = ArrayList<Rpf3ClipRef>()
+                introClipsByOrigin[origin]?.get(lookupKey)?.let { combined.addAll(it) }
+                val other = if (origin == Rpf3ContentOrigin.BASE) Rpf3ContentOrigin.EPISODIC else Rpf3ContentOrigin.BASE
+                introClipsByOrigin[other]?.get(lookupKey)?.let { combined.addAll(it) }
+                combined
+            }
+            songItems.add(
+                Rpf3SongItem(
+                    archive = arch,
+                    trackName = upper,
+                    introNames = matchedIntros.map { it.trackKey },
+                    origin = origin,
+                    introClips = matchedIntros
+                )
+            )
+        }
+
+        fun indexDedicatedRpfBanksAndSongs(arch: Rpf3Archive?, origin: Rpf3ContentOrigin) {
+            if (arch == null || arch.rpfName.uppercase(Locale.ROOT).startsWith("EP")) return
+            val originIntroMap = introClipsByOrigin[origin]!!
+            for (sub in arch.getBankSubTracks()) {
+                val pName = sub.parentEntryName.uppercase(Locale.ROOT)
+                val sName = sub.subName.uppercase(Locale.ROOT)
+                val scopedKey = "$pName#$sName"
+                val ref = Rpf3ClipRef(arch, scopedKey, origin)
                 when {
                     sName.startsWith("MORNING_") -> morningDjList.add(ref)
                     sName.startsWith("AFTERNOON_") -> afternoonDjList.add(ref)
@@ -481,16 +595,16 @@ private val RPF3_INTRO_ALIASES = mapOf(
                     pName == "GENERAL" || sName.startsWith("GENERAL") -> generals.add(ref)
                     pName == "INTRO" -> {
                         val baseSong = sName.replace(Regex("_\\d+$"), "")
-                        introMap.getOrPut(baseSong) { ArrayList() }.add("$pName#$sName")
+                        originIntroMap.getOrPut(baseSong) { ArrayList() }.add(ref)
                     }
                 }
             }
 
-            for (entry in stationArchive.getFileEntries()) {
+            for (entry in arch.getFileEntries()) {
                 if (entry.isWaveBank) continue
-                val eName = entry.name.uppercase()
+                val eName = entry.name.uppercase(Locale.ROOT)
                 if (eName in setOf("TIME", "GENERAL", "INTRO", "TO", "NULLTRACK")) continue
-                val ref = Rpf3ClipRef(stationArchive, eName)
+                val ref = Rpf3ClipRef(arch, eName, origin)
                 when {
                     eName.startsWith("ID_") -> ids.add(ref)
                     eName.startsWith("SOLO_") -> solos.add(ref)
@@ -501,24 +615,22 @@ private val RPF3_INTRO_ALIASES = mapOf(
                     eName.startsWith("TO_AD") -> toAds.add(ref)
                     eName.startsWith("TO_NEWS") -> toNews.add(ref)
                     eName.startsWith("TO_WEATHER") -> toWeather.add(ref)
-                    else -> {
-                        val lookupKey = RPF3_INTRO_ALIASES[eName] ?: eName
-                        val intros = introMap[lookupKey] ?: emptyList()
-                        songItems.add(Rpf3SongItem(stationArchive, eName, intros))
-                    }
+                    else -> addSongWithIntros(arch, eName, origin)
                 }
             }
         }
 
-        // Helper to index DLC DJ banks and Solo clips from EP1_SFX.rpf or EP2_SFX.rpf
+        // Helper to index Episodic DLC DJ banks and Solo clips from EP1_SFX.rpf or EP2_SFX.rpf
         fun indexDlcDjAssets(dlcArch: Rpf3Archive?, djBankPrefix: String, soloPrefix: String) {
             if (dlcArch == null) return
+            val origin = Rpf3ContentOrigin.EPISODIC
+            val originIntroMap = introClipsByOrigin[origin]!!
             for (sub in dlcArch.getBankSubTracks()) {
-                val pName = sub.parentEntryName.uppercase()
+                val pName = sub.parentEntryName.uppercase(Locale.ROOT)
                 if (!pName.startsWith(djBankPrefix)) continue
-                val sName = sub.subName.uppercase()
+                val sName = sub.subName.uppercase(Locale.ROOT)
                 val scopedKey = "$pName#$sName"
-                val ref = Rpf3ClipRef(dlcArch, scopedKey)
+                val ref = Rpf3ClipRef(dlcArch, scopedKey, origin)
                 when {
                     pName.endsWith("_TIME") -> {
                         when {
@@ -538,70 +650,92 @@ private val RPF3_INTRO_ALIASES = mapOf(
                     pName.endsWith("_GENERAL") -> generals.add(ref)
                     pName.endsWith("_INTRO") -> {
                         val baseSong = sName.replace(Regex("_\\d+$"), "")
-                        introMap.getOrPut(baseSong) { ArrayList() }.add(scopedKey)
+                        originIntroMap.getOrPut(baseSong) { ArrayList() }.add(ref)
                     }
                 }
             }
             for (entry in dlcArch.getFileEntries()) {
-                if (!entry.isWaveBank && entry.name.uppercase().startsWith(soloPrefix)) {
-                    solos.add(Rpf3ClipRef(dlcArch, entry.name.uppercase()))
+                if (!entry.isWaveBank && entry.name.uppercase(Locale.ROOT).startsWith(soloPrefix)) {
+                    solos.add(Rpf3ClipRef(dlcArch, entry.name.uppercase(Locale.ROOT), origin))
                 }
             }
         }
 
-        when {
-            keyLower.contains("liberty_rock") -> indexDlcDjAssets(ep1SfxArchive, "DJ_LIBERTY_ROCK_", "LIBERTY_ROCK_SOLO_")
-            keyLower.contains("dance_rock") -> indexDlcDjAssets(ep1SfxArchive, "DJ_DANCE_ROCK_", "DANCE_ROCK_SOLO_")
-            keyLower.contains("k109") -> indexDlcDjAssets(ep2SfxArchive, "DJ_K109_THE_STUDIO_", "K109_THE_STUDIO_SOLO_")
+        val includeEpisodicContent = spec == null ||
+            spec.episodicStationArchive != null ||
+            spec.primaryOrigin == Rpf3ContentOrigin.EPISODIC
+        val epKeyLower = (spec?.episodicStationKey ?: keyLower).lowercase(Locale.ROOT)
+
+        // Index DLC DJ assets BEFORE songs so EP1/EP2 song intros attach cleanly
+        if (includeEpisodicContent) {
+            when {
+                epKeyLower.contains("liberty_rock") -> indexDlcDjAssets(ep1SfxArchive, "DJ_LIBERTY_ROCK_", "LIBERTY_ROCK_SOLO_")
+                epKeyLower.contains("dance_rock") -> indexDlcDjAssets(ep1SfxArchive, "DJ_DANCE_ROCK_", "DANCE_ROCK_SOLO_")
+                epKeyLower.contains("k109") -> indexDlcDjAssets(ep2SfxArchive, "DJ_K109_THE_STUDIO_", "K109_THE_STUDIO_SOLO_")
+            }
         }
 
-        if (extraTracksArchive != null) {
+        fun indexExtraTracksFull(extraArch: Rpf3Archive?, keyHint: String, origin: Rpf3ContentOrigin) {
+            if (extraArch == null) return
             val extraSet = when {
-                keyLower.contains("beat_95") -> Rpf3MetadataRepository.beatExtraTracks
-                keyLower.contains("bobby_konders") -> Rpf3MetadataRepository.massiveBExtraTracks
-                keyLower.contains("dance_mix") -> Rpf3MetadataRepository.electroChocExtraTracks
-                keyLower.contains("ramjam") -> Rpf3MetadataRepository.ramJamExtraTracks
+                keyHint.contains("beat_95") -> Rpf3MetadataRepository.beatExtraTracks
+                keyHint.contains("bobby_konders") -> Rpf3MetadataRepository.massiveBExtraTracks
+                keyHint.contains("dance_mix") -> Rpf3MetadataRepository.electroChocExtraTracks
+                keyHint.contains("ramjam") -> Rpf3MetadataRepository.ramJamExtraTracks
                 else -> emptySet()
             }
             for (extraName in extraSet) {
-                if (extraTracksArchive.hasEntry(extraName)) {
-                    val lookupKey = RPF3_INTRO_ALIASES[extraName] ?: extraName
-                    songItems.add(Rpf3SongItem(extraTracksArchive, extraName, introMap[lookupKey] ?: emptyList()))
+                if (extraArch.hasEntry(extraName)) {
+                    addSongWithIntros(extraArch, extraName, origin)
                 }
             }
         }
 
-        if (ep1SfxArchive != null) {
+        if (spec != null) {
+            if (spec.baseStationArchive != null) {
+                val bk = (spec.baseStationKey ?: keyLower).lowercase(Locale.ROOT)
+                indexDedicatedRpfBanksAndSongs(spec.baseStationArchive, Rpf3ContentOrigin.BASE)
+                indexExtraTracksFull(spec.baseExtraTracksArchive ?: extraTracksArchive, bk, Rpf3ContentOrigin.BASE)
+            }
+            if (spec.episodicStationArchive != null) {
+                val ek = (spec.episodicStationKey ?: keyLower).lowercase(Locale.ROOT)
+                indexDedicatedRpfBanksAndSongs(spec.episodicStationArchive, Rpf3ContentOrigin.EPISODIC)
+                indexExtraTracksFull(spec.episodicExtraTracksArchive, ek, Rpf3ContentOrigin.EPISODIC)
+            }
+        } else {
+            indexDedicatedRpfBanksAndSongs(stationArchive, primaryOrigin)
+            indexExtraTracksFull(extraTracksArchive, keyLower, primaryOrigin)
+        }
+
+        if (includeEpisodicContent && ep1SfxArchive != null) {
             val ep1Set = when {
-                keyLower.contains("liberty_rock") -> Rpf3MetadataRepository.eflcLibertyRockEp1Tracks
-                keyLower.contains("dance_rock") -> Rpf3MetadataRepository.eflcRadioBrokerEp1Tracks
-                keyLower.contains("hardcore") || keyLower == "eflc_lchc" -> Rpf3MetadataRepository.eflcLchcEp1Tracks
-                keyLower.contains("beat_95") || keyLower == "eflc_beat" -> Rpf3MetadataRepository.eflcBeatEp1Tracks
-                keyLower.contains("wktt") -> Rpf3MetadataRepository.eflcWkttEp1Tracks
+                epKeyLower.contains("liberty_rock") -> Rpf3MetadataRepository.eflcLibertyRockEp1Tracks
+                epKeyLower.contains("dance_rock") -> Rpf3MetadataRepository.eflcRadioBrokerEp1Tracks
+                epKeyLower.contains("hardcore") || epKeyLower == "eflc_lchc" -> Rpf3MetadataRepository.eflcLchcEp1Tracks
+                epKeyLower.contains("beat_95") || epKeyLower == "eflc_beat" -> Rpf3MetadataRepository.eflcBeatEp1Tracks
+                epKeyLower.contains("wktt") -> Rpf3MetadataRepository.eflcWkttEp1Tracks
                 else -> emptySet()
             }
             for (tName in ep1Set) {
                 if (ep1SfxArchive.hasEntry(tName)) {
-                    val lookupKey = RPF3_INTRO_ALIASES[tName] ?: tName
-                    songItems.add(Rpf3SongItem(ep1SfxArchive, tName, introMap[lookupKey] ?: emptyList()))
+                    addSongWithIntros(ep1SfxArchive, tName, Rpf3ContentOrigin.EPISODIC)
                 }
             }
         }
 
-        if (ep2SfxArchive != null) {
+        if (includeEpisodicContent && ep2SfxArchive != null) {
             val ep2Set = when {
-                keyLower.contains("k109") -> Rpf3MetadataRepository.eflcK109Ep2Tracks
-                keyLower.contains("dance_mix") || keyLower == "eflc_electro_choc" -> Rpf3MetadataRepository.eflcElectroChocEp2Tracks
-                keyLower.contains("vladivostok") || keyLower == "eflc_vladivostok" -> Rpf3MetadataRepository.eflcVladivostokEp2Tracks
-                keyLower.contains("san_juan") || keyLower == "eflc_san_juan" -> Rpf3MetadataRepository.eflcSanJuanEp2Tracks
-                keyLower.contains("wktt") -> Rpf3MetadataRepository.eflcWkttEp2Tracks
-                keyLower.contains("lazlow") -> Rpf3MetadataRepository.eflcIntegrityEp2Tracks
+                epKeyLower.contains("k109") -> Rpf3MetadataRepository.eflcK109Ep2Tracks
+                epKeyLower.contains("dance_mix") || epKeyLower == "eflc_electro_choc" -> Rpf3MetadataRepository.eflcElectroChocEp2Tracks
+                epKeyLower.contains("vladivostok") || epKeyLower == "eflc_vladivostok" -> Rpf3MetadataRepository.eflcVladivostokEp2Tracks
+                epKeyLower.contains("san_juan") || epKeyLower == "eflc_san_juan" -> Rpf3MetadataRepository.eflcSanJuanEp2Tracks
+                epKeyLower.contains("wktt") -> Rpf3MetadataRepository.eflcWkttEp2Tracks
+                epKeyLower.contains("lazlow") -> Rpf3MetadataRepository.eflcIntegrityEp2Tracks
                 else -> emptySet()
             }
             for (tName in ep2Set) {
                 if (ep2SfxArchive.hasEntry(tName)) {
-                    val lookupKey = RPF3_INTRO_ALIASES[tName] ?: tName
-                    songItems.add(Rpf3SongItem(ep2SfxArchive, tName, introMap[lookupKey] ?: emptyList()))
+                    addSongWithIntros(ep2SfxArchive, tName, Rpf3ContentOrigin.EPISODIC)
                 }
             }
         }
@@ -639,7 +773,9 @@ private val RPF3_INTRO_ALIASES = mapOf(
         val isSanJ = isSanJuanStation() || stationFlags.isSpanishStation
         director.maxAdsPerBreak = maxAds
 
+        // Deduplicated pooled adverts (Base + Episodic RADIO_ADVERTS + EP1 AD0* + EP2 AD1*)
         val allAdverts = ArrayList<Rpf3ClipRef>()
+        val seenAdNames = HashSet<String>()
         fun shouldIncludeAd(adName: String): Boolean {
             val u = adName.uppercase(Locale.ROOT)
             return when {
@@ -648,35 +784,71 @@ private val RPF3_INTRO_ALIASES = mapOf(
                 else -> !u.contains("RUSSIAN") && !u.contains("SPANISH")
             }
         }
+        fun addAdIfNew(arch: Rpf3Archive, name: String, origin: Rpf3ContentOrigin) {
+            val u = name.uppercase(Locale.ROOT)
+            if (shouldIncludeAd(u) && seenAdNames.add(u)) {
+                allAdverts.add(Rpf3ClipRef(arch, name, origin))
+            }
+        }
 
-        advertsArchive?.getFileEntries()?.filter { !it.isWaveBank && shouldIncludeAd(it.name) }?.forEach {
-            allAdverts.add(Rpf3ClipRef(advertsArchive, it.name))
+        val pooledAdArchives = buildList {
+            advertsArchive?.let { add(it to Rpf3ContentOrigin.BASE) }
+            spec?.extraAdvertsArchives?.forEach { add(it to Rpf3ContentOrigin.EPISODIC) }
         }
-        ep1SfxArchive?.getFileEntries()?.filter { !it.isWaveBank && it.name.uppercase(Locale.ROOT).startsWith("AD0") && shouldIncludeAd(it.name) }?.forEach {
-            allAdverts.add(Rpf3ClipRef(ep1SfxArchive, it.name))
+        for ((arch, orig) in pooledAdArchives) {
+            arch.getFileEntries().filter { !it.isWaveBank }.forEach { addAdIfNew(arch, it.name, orig) }
         }
-        ep2SfxArchive?.getFileEntries()?.filter { !it.isWaveBank && it.name.uppercase(Locale.ROOT).startsWith("AD1") && shouldIncludeAd(it.name) }?.forEach {
-            allAdverts.add(Rpf3ClipRef(ep2SfxArchive, it.name))
+        ep1SfxArchive?.getFileEntries()?.filter { !it.isWaveBank && it.name.uppercase(Locale.ROOT).startsWith("AD0") }?.forEach {
+            addAdIfNew(ep1SfxArchive, it.name, Rpf3ContentOrigin.EPISODIC)
+        }
+        ep2SfxArchive?.getFileEntries()?.filter { !it.isWaveBank && it.name.uppercase(Locale.ROOT).startsWith("AD1") }?.forEach {
+            addAdIfNew(ep2SfxArchive, it.name, Rpf3ContentOrigin.EPISODIC)
         }
         director.advertQueue.reset(allAdverts) { clip ->
             val u = clip.trackKey.uppercase(Locale.ROOT)
             if (u.contains("AD037_RUSSIAN_WHIZ") || u.contains("AD038_SPANISH_WHIZ")) 2.0f else 1.0f
         }
 
+        // Deduplicated pooled news (Base + Episodic RADIO_NEWS + EP1 NEWS_* + EP2 NEWS_MONO_*)
         val allNews = ArrayList<Rpf3ClipRef>()
-        newsArchive?.getFileEntries()?.filter { !it.isWaveBank }?.forEach {
-            allNews.add(Rpf3ClipRef(newsArchive, it.name))
+        val seenNewsNames = HashSet<String>()
+        fun addNewsIfNew(arch: Rpf3Archive, name: String, origin: Rpf3ContentOrigin) {
+            val u = name.uppercase(Locale.ROOT)
+            if (seenNewsNames.add(u)) {
+                allNews.add(Rpf3ClipRef(arch, name, origin))
+            }
         }
-        ep1SfxArchive?.getFileEntries()?.filter { !it.isWaveBank && it.name.uppercase().startsWith("NEWS_") }?.forEach {
-            allNews.add(Rpf3ClipRef(ep1SfxArchive, it.name))
+        val pooledNewsArchives = buildList {
+            newsArchive?.let { add(it to Rpf3ContentOrigin.BASE) }
+            spec?.extraNewsArchives?.forEach { add(it to Rpf3ContentOrigin.EPISODIC) }
         }
-        ep2SfxArchive?.getFileEntries()?.filter { !it.isWaveBank && it.name.uppercase().startsWith("NEWS_MONO_") }?.forEach {
-            allNews.add(Rpf3ClipRef(ep2SfxArchive, it.name))
+        for ((arch, orig) in pooledNewsArchives) {
+            arch.getFileEntries().filter { !it.isWaveBank }.forEach { addNewsIfNew(arch, it.name, orig) }
+        }
+        ep1SfxArchive?.getFileEntries()?.filter { !it.isWaveBank && it.name.uppercase(Locale.ROOT).startsWith("NEWS_") }?.forEach {
+            addNewsIfNew(ep1SfxArchive, it.name, Rpf3ContentOrigin.EPISODIC)
+        }
+        ep2SfxArchive?.getFileEntries()?.filter { !it.isWaveBank && it.name.uppercase(Locale.ROOT).startsWith("NEWS_MONO_") }?.forEach {
+            addNewsIfNew(ep2SfxArchive, it.name, Rpf3ContentOrigin.EPISODIC)
         }
         director.newsQueue.reset(allNews)
 
-        weatherArchive?.let { arch ->
-            val allWeather = arch.getFileEntries().filter { !it.isWaveBank }.map { Rpf3ClipRef(arch, it.name) }
+        // Deduplicated pooled weather (Base + Episodic RADIO_WEATHER)
+        val pooledWeatherArchives = buildList {
+            weatherArchive?.let { add(it to Rpf3ContentOrigin.BASE) }
+            spec?.extraWeatherArchives?.forEach { add(it to Rpf3ContentOrigin.EPISODIC) }
+        }
+        if (pooledWeatherArchives.isNotEmpty()) {
+            val allWeather = ArrayList<Rpf3ClipRef>()
+            val seenWeatherNames = HashSet<String>()
+            for ((arch, orig) in pooledWeatherArchives) {
+                for (entry in arch.getFileEntries()) {
+                    if (entry.isWaveBank) continue
+                    if (seenWeatherNames.add(entry.name.uppercase(Locale.ROOT))) {
+                        allWeather.add(Rpf3ClipRef(arch, entry.name, orig))
+                    }
+                }
+            }
             director.weatherQueue.reset(allWeather)
             val suns = ArrayList<Rpf3ClipRef>()
             val clouds = ArrayList<Rpf3ClipRef>()
@@ -684,7 +856,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
             val rains = ArrayList<Rpf3ClipRef>()
             val winds = ArrayList<Rpf3ClipRef>()
             for (w in allWeather) {
-                val u = w.trackKey.uppercase()
+                val u = w.trackKey.uppercase(Locale.ROOT)
                 when {
                     u.startsWith("SUN_") -> suns.add(w)
                     u.startsWith("CLOUD_") -> clouds.add(w)
@@ -711,14 +883,40 @@ private val RPF3_INTRO_ALIASES = mapOf(
         return prefs.getBoolean("download_album_art_enabled", true)
     }
 
+    private fun resolveActiveOrigin(): Rpf3ContentOrigin =
+        currentSongItem?.origin ?: primaryOrigin
+
+    private fun resolveLiveOriginInfo(origin: Rpf3ContentOrigin = resolveActiveOrigin()): Triple<String?, String?, String> {
+        val subEra = Rpf3CombineMode.subEraForOrigin(origin)
+        val info = StationInfoRepository.lookup(
+            context = context,
+            stationName = infoLookupStationName,
+            era = SeriesEra.GEN3_RPF3,
+            subEraHint = subEra,
+            isTalkStation = isTalkRadio
+        )
+        return Triple(info?.djHost?.takeIf { it.isNotBlank() }, info?.genre?.takeIf { it.isNotBlank() }, subEra)
+    }
+
     private fun buildStationMetadata(
         trackTitle: String,
         trackSubtitle: String,
         art: Bitmap?,
         isSongOrShow: Boolean = false,
         cleanArtist: String = "",
-        cleanAlbum: String = ""
+        cleanAlbum: String = "",
+        originOverride: Rpf3ContentOrigin? = null
     ): MediaMetadata {
+        val activeOrigin = originOverride ?: resolveActiveOrigin()
+        val extraBundle = android.os.Bundle().apply {
+            if (isDualPersonalityMerged || combinedSpec != null) {
+                val (host, genre, subEra) = resolveLiveOriginInfo(activeOrigin)
+                putString(Rpf3CombineMode.EXTRA_ACTIVE_SUB_ERA, subEra)
+                putString("series_sub_era", subEra)
+                if (!host.isNullOrBlank()) putString(Rpf3CombineMode.EXTRA_LIVE_HOST, host)
+                if (!genre.isNullOrBlank()) putString(Rpf3CombineMode.EXTRA_LIVE_GENRE, genre)
+            }
+        }
         return buildStationMediaMetadata(
             mediaId = mediaItem.mediaId,
             title = trackTitle,
@@ -729,7 +927,8 @@ private val RPF3_INTRO_ALIASES = mapOf(
             groupTitle = groupTitle,
             art = art,
             isSong = isSongOrShow,
-            durationMs = -1L
+            durationMs = -1L,
+            extras = extraBundle
         )
     }
 
@@ -822,12 +1021,20 @@ private val RPF3_INTRO_ALIASES = mapOf(
     private var isStationActive = false
 
     private fun emitBroadcastTelemetry(segmentType: RadioSegmentType) {
+        val (liveHost, liveGenre, activeSubEra) = if (isDualPersonalityMerged || combinedSpec != null) {
+            resolveLiveOriginInfo(resolveActiveOrigin())
+        } else {
+            Triple(null, null, null)
+        }
         RadioTelemetryBridge.updateBroadcastState(
             era = SeriesEra.GEN3_RPF3,
             segmentType = segmentType,
             cueType = null,
             isTalkStation = isTalkRadio,
-            activeStationId = mediaId
+            activeStationId = mediaId,
+            liveHost = liveHost,
+            liveGenre = liveGenre,
+            activeSubEra = activeSubEra
         )
     }
 
@@ -1384,11 +1591,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
                 }
                 if (director.songQueue.isEmpty()) return null
 
-                val event = director.pickNextEvent { song ->
-                    if (song.introNames.isNotEmpty()) {
-                        Rpf3ClipRef(song.archive, song.introNames[rng.nextInt(song.introNames.size)])
-                    } else null
-                }
+                val event = director.pickNextEvent { song -> pickOriginSafeIntro(song) }
                 val resolved = resolveEventForPrewarm(
                     event = event,
                     remainingMs = remainingMs,
@@ -1409,11 +1612,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
         }
         if (director.songQueue.isEmpty()) return null
 
-        val event = director.pickNextEvent { song ->
-            if (song.introNames.isNotEmpty()) {
-                Rpf3ClipRef(song.archive, song.introNames[rng.nextInt(song.introNames.size)])
-            } else null
-        }
+        val event = director.pickNextEvent { song -> pickOriginSafeIntro(song) }
         return resolveEventForPrewarm(
             event = event,
             remainingMs = 0L,
@@ -2276,12 +2475,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
                 return null
             }
 
-            val event = director.pickNextEvent { song ->
-                if (song.introNames.isNotEmpty()) {
-                    val intro = song.introNames[rng.nextInt(song.introNames.size)]
-                    Rpf3ClipRef(song.archive, intro)
-                } else null
-            }
+            val event = director.pickNextEvent { song -> pickOriginSafeIntro(song) }
 
             when (event) {
                 is Gen3BroadcastEvent.SongEvent -> {
@@ -2683,12 +2877,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
             return
         }
 
-        val event = director.pickNextEvent { song ->
-            if (song.introNames.isNotEmpty()) {
-                val intro = song.introNames[rng.nextInt(song.introNames.size)]
-                Rpf3ClipRef(song.archive, intro)
-            } else null
-        }
+        val event = director.pickNextEvent { song -> pickOriginSafeIntro(song) }
         if (emitMetadata) {
             setStationOnlyMetadata()
         }
@@ -2936,12 +3125,7 @@ private val RPF3_INTRO_ALIASES = mapOf(
     private fun prefetchNextEvent(expectedGen: Int) {
         if (!_playing || playGeneration.get() != expectedGen) return
         if (director.songQueue.isEmpty()) return
-        val event = director.pickNextEvent { song ->
-            if (song.introNames.isNotEmpty()) {
-                val intro = song.introNames[rng.nextInt(song.introNames.size)]
-                Rpf3ClipRef(song.archive, intro)
-            } else null
-        }
+        val event = director.pickNextEvent { song -> pickOriginSafeIntro(song) }
         when (event) {
             is Gen3BroadcastEvent.SongEvent -> {
                 val item = event.song

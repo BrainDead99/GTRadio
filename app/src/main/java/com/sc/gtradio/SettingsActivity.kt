@@ -46,6 +46,7 @@ import com.sc.gtradio.media.core.RadioConfIni
 import com.sc.gtradio.media.core.RadioTelemetryBridge
 import com.sc.gtradio.media.core.TracklistCatalogCache
 import com.sc.gtradio.media.rpf3.Rpf3KeyManager
+import com.sc.gtradio.media.rpf3.Rpf3LibraryCombineMode
 import com.sc.gtradio.media.rpf3.Rpf3MetadataRepository
 import com.sc.gtradio.media.rpf7.Rpf7KeyManager
 import com.sc.gtradio.media.rpf7.Rpf7MetadataRepository
@@ -575,6 +576,26 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
                         "$label — 10-slot song & 5-slot DJ history, authentic continuous mix stations, Hit-the-Post timing & -8 dB symmetric ducking, 30m TOD cooldown."
                     } else {
                         "$label — Age-biased anti-repeat selection, full discrete mix track rotation, 12m TOD cooldown, balanced -6 dB symmetric ducking."
+                    }
+                }
+            }
+
+            val rpf3CombinePref = findPreference<ListPreference>(Rpf3LibraryCombineMode.PREF_KEY)
+            rpf3CombinePref?.let { pref ->
+                val available = RadioTelemetryBridge.rpf3CombineAvailable.value
+                pref.isEnabled = available
+                pref.summaryProvider = Preference.SummaryProvider<ListPreference> { listPref ->
+                    if (!RadioTelemetryBridge.rpf3CombineAvailable.value) {
+                        getString(R.string.rpf3_library_combine_mode_requires_both)
+                    } else {
+                        when (Rpf3LibraryCombineMode.fromPref(listPref.value)) {
+                            Rpf3LibraryCombineMode.COMBINED_UNIFIED ->
+                                "${getString(R.string.rpf3_library_combine_mode_unified)} — Merges Base + Episodic into one 22-station dial in memory."
+                            Rpf3LibraryCombineMode.COMBINED_SMART_SPLIT ->
+                                "${getString(R.string.rpf3_library_combine_mode_smart_split)} — Merges 5 same-host stations and splits 5 dual-personality stations into Base + (Episodic)."
+                            Rpf3LibraryCombineMode.SEPARATED ->
+                                "${getString(R.string.rpf3_library_combine_mode_separated)} — Keeps Base and Episodic Gen3.1 folders as separate libraries."
+                        }
                     }
                 }
             }

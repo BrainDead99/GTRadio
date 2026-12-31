@@ -55,6 +55,7 @@ import com.sc.gtradio.media.core.SleepTimerMode
 import com.sc.gtradio.media.core.SleepTimerState
 import com.sc.gtradio.media.core.StationInfoRepository
 import com.sc.gtradio.media.core.TracklistContract
+import com.sc.gtradio.media.rpf3.Rpf3CombineMode
 import com.sc.gtradio.media.groupName
 import com.sc.gtradio.media.iconBitmap
 import com.sc.gtradio.media.mediaId
@@ -544,15 +545,29 @@ class RevampedExpandedPlayerController(
                 if (isSong && artist.isNotBlank()) {
                     listOf(artist, album).filter { it.isNotBlank() }.joinToString(" • ")
                 } else {
-                    val info = StationInfoRepository.lookup(
-                        context = context.applicationContext,
-                        stationName = stationLabel,
-                        seriesHint = currentNowPlaying.groupName
-                    )
-                    if (info != null) {
-                        RevampedHubLogic.formatStationSubtitle(info.genre, info.djHost)
+                    val liveGenre = currentNowPlaying.extras?.getString(Rpf3CombineMode.EXTRA_LIVE_GENRE)
+                        ?.takeIf { it.isNotBlank() }
+                        ?: RadioTelemetryBridge.telemetry.value.liveGenre
+                    val liveHost = currentNowPlaying.extras?.getString(Rpf3CombineMode.EXTRA_LIVE_HOST)
+                        ?.takeIf { it.isNotBlank() }
+                        ?: RadioTelemetryBridge.telemetry.value.liveHost
+                    if (!liveGenre.isNullOrBlank() || !liveHost.isNullOrBlank()) {
+                        RevampedHubLogic.formatStationSubtitle(liveGenre.orEmpty(), liveHost.orEmpty())
                     } else {
-                        rawSub.ifBlank { artist }
+                        val subEraHint = currentNowPlaying.extras?.getString(Rpf3CombineMode.EXTRA_ACTIVE_SUB_ERA)
+                            ?: currentNowPlaying.extras?.getString("series_sub_era")
+                            ?: RadioTelemetryBridge.telemetry.value.activeSubEra
+                        val info = StationInfoRepository.lookup(
+                            context = context.applicationContext,
+                            stationName = stationLabel.removeSuffix(" (Episodic)").trim(),
+                            seriesHint = currentNowPlaying.groupName,
+                            subEraHint = subEraHint
+                        )
+                        if (info != null) {
+                            RevampedHubLogic.formatStationSubtitle(info.genre, info.djHost)
+                        } else {
+                            rawSub.ifBlank { artist }
+                        }
                     }
                 }
             }

@@ -47,6 +47,13 @@
     <string name="rpf3_broadcast_engine_mode_dialog_title">Choose Gen3.1 Engine Mode</string>
     <string name="rpf3_broadcast_engine_mode_hybrid">Enhanced Hybrid (Default)</string>
     <string name="rpf3_broadcast_engine_mode_authentic">Authentic 1:1 (Original Engine)</string>
+    <string name="rpf3_library_combine_mode_key">rpf3_library_combine_mode</string>
+    <string name="rpf3_library_combine_mode_title">Gen3.1 (RPF3) Library Mode</string>
+    <string name="rpf3_library_combine_mode_dialog_title">Choose Gen3.1 (RPF3) Library Mode</string>
+    <string name="rpf3_library_combine_mode_separated">Separated (Default)</string>
+    <string name="rpf3_library_combine_mode_unified">Combined — Unified Dial (22 Stations)</string>
+    <string name="rpf3_library_combine_mode_smart_split">Combined — Smart Split (27 Stations)</string>
+    <string name="rpf3_library_combine_mode_requires_both">Requires both Base and Episodic Gen3.1 folders</string>
     <string name="rpf3_headset_polish_mode_key">rpf3_headset_polish_mode</string>
     <string name="rpf3_headset_polish_mode_title">Gen3.1 (RPF3) Headset Audio Polish</string>
     <string name="rpf3_headset_polish_mode_dialog_title">Gen3.1 (RPF3) Headset Audio Polish</string>

@@ -898,17 +898,25 @@ class ModernHeadUnitSkinController : BuiltInSkinController {
         } else {
             null
         }
-        val stationInfo = if (!stationNameForInfo.isNullOrBlank()) {
+        val liveGenreOverride = lastTelemetry.liveGenre?.takeIf { it.isNotBlank() }
+        val liveHostOverride = lastTelemetry.liveHost?.takeIf { it.isNotBlank() }
+        val stationInfo = if (liveGenreOverride != null || liveHostOverride != null) {
+            com.sc.gtradio.media.core.ResolvedStationInfo(
+                genre = liveGenreOverride.orEmpty(),
+                djHost = liveHostOverride.orEmpty()
+            )
+        } else if (!stationNameForInfo.isNullOrBlank()) {
             StationInfoRepository.lookup(
                 context = ctx,
-                stationName = stationNameForInfo,
+                stationName = stationNameForInfo.removeSuffix(" (Episodic)").trim(),
                 era = era,
                 seriesHint = lastSeriesTitle,
                 currentTrackTitle = lastTrackTitle,
                 currentTrackArtist = lastTrackArtist,
                 timeBucket = clock.bucket,
                 isTalkStation = lastTelemetry.isTalkStation,
-                stationMediaId = lastTelemetry.activeStationId ?: lastActiveStationId
+                stationMediaId = lastTelemetry.activeStationId ?: lastActiveStationId,
+                subEraHint = lastTelemetry.activeSubEra
             )
         } else {
             null

@@ -132,6 +132,14 @@
                     android:title="@string/rpf3_broadcast_engine_mode_title"
                     app:iconSpaceReserved="false" />
                 <ListPreference
+                    android:defaultValue="separated"
+                    android:dialogTitle="@string/rpf3_library_combine_mode_dialog_title"
+                    android:entries="@array/rpf3_library_combine_entries"
+                    android:entryValues="@array/rpf3_library_combine_values"
+                    android:key="@string/rpf3_library_combine_mode_key"
+                    android:title="@string/rpf3_library_combine_mode_title"
+                    app:iconSpaceReserved="false" />
+                <ListPreference
                     android:defaultValue="off"
                     android:dialogTitle="@string/rpf3_headset_polish_mode_dialog_title"
                     android:entries="@array/rpf3_headset_polish_entries"

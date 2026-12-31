@@ -46,6 +46,7 @@ import com.sc.gtradio.media.core.SleepTimerState
 import com.sc.gtradio.media.core.TracklistCatalogCache
 import com.sc.gtradio.media.core.TracklistContract
 import com.sc.gtradio.media.rpf3.Rpf3KeyManager
+import com.sc.gtradio.media.rpf3.Rpf3LibraryCombineMode
 import com.sc.gtradio.media.rpf7.Rpf7KeyManager
 import com.sc.gtradio.skins.BuiltInSkin
 import kotlinx.coroutines.Dispatchers
@@ -246,6 +247,13 @@ class RevampedSettingsController(
         binding.settingsRpf3PolishRow.setOnClickListener { showRpf3PolishSheet() }
         binding.settingsGen2EngineRow.setOnClickListener { showGen2EngineSheet() }
         binding.settingsRpf3EngineRow.setOnClickListener { showRpf3EngineSheet() }
+        binding.settingsRpf3CombineModeRow.setOnClickListener {
+            if (RadioTelemetryBridge.rpf3CombineAvailable.value) {
+                showRpf3CombineModeSheet()
+            } else {
+                Toast.makeText(activity, appCtx.getString(R.string.rpf3_library_combine_mode_requires_both), Toast.LENGTH_SHORT).show()
+            }
+        }
         binding.settingsRpf7EngineRow.setOnClickListener { showRpf7EngineSheet() }
 
         binding.settingsBulkArtScanRow.setOnClickListener {
@@ -601,11 +609,64 @@ class RevampedSettingsController(
             appCtx.getString(R.string.rpf3_broadcast_engine_mode_hybrid)
         }
 
+        updateRpf3CombineModeRow(RadioTelemetryBridge.rpf3CombineAvailable.value)
+
         val rpf7Val = prefs.getString(appCtx.getString(R.string.rpf7_broadcast_engine_mode_key), "enhanced_hybrid")
         binding.settingsRpf7EngineSummary.text = if (rpf7Val == "authentic_1to1") {
             appCtx.getString(R.string.rpf7_broadcast_engine_mode_authentic)
         } else {
             appCtx.getString(R.string.rpf7_broadcast_engine_mode_hybrid)
+        }
+    }
+
+    private fun updateRpf3CombineModeRow(available: Boolean) {
+        val mode = Rpf3LibraryCombineMode.fromPref(prefs.getString(Rpf3LibraryCombineMode.PREF_KEY, null))
+        binding.settingsRpf3CombineModeRow.isEnabled = available
+        binding.settingsRpf3CombineModeRow.alpha = if (available) 1.0f else 0.48f
+        if (!available) {
+            binding.settingsRpf3CombineModeSummary.text = appCtx.getString(R.string.rpf3_library_combine_mode_requires_both)
+            binding.settingsRpf3CombineModeSummary.setTextColor(Color.parseColor("#6B7280"))
+        } else {
+            binding.settingsRpf3CombineModeSummary.text = when (mode) {
+                Rpf3LibraryCombineMode.SEPARATED -> appCtx.getString(R.string.rpf3_library_combine_mode_separated)
+                Rpf3LibraryCombineMode.COMBINED_UNIFIED -> appCtx.getString(R.string.rpf3_library_combine_mode_unified)
+                Rpf3LibraryCombineMode.COMBINED_SMART_SPLIT -> appCtx.getString(R.string.rpf3_library_combine_mode_smart_split)
+            }
+            binding.settingsRpf3CombineModeSummary.setTextColor(Color.parseColor("#7C3AED"))
+        }
+    }
+
+    private fun showRpf3CombineModeSheet() {
+        val current = Rpf3LibraryCombineMode.fromPref(prefs.getString(Rpf3LibraryCombineMode.PREF_KEY, null)).prefValue
+        val options = listOf(
+            ChoiceOption(
+                value = Rpf3LibraryCombineMode.SEPARATED.prefValue,
+                title = appCtx.getString(R.string.rpf3_library_combine_mode_separated),
+                description = "Keep Base and Episodic Gen3.1 folders as separate library cards."
+            ),
+            ChoiceOption(
+                value = Rpf3LibraryCombineMode.COMBINED_UNIFIED.prefValue,
+                title = appCtx.getString(R.string.rpf3_library_combine_mode_unified),
+                description = "Merge Base + Episodic into one 22-station dial with origin-isolated hosts and pooled broadcasts."
+            ),
+            ChoiceOption(
+                value = Rpf3LibraryCombineMode.COMBINED_SMART_SPLIT.prefValue,
+                title = appCtx.getString(R.string.rpf3_library_combine_mode_smart_split),
+                description = "Merge the 5 same-host shared stations while splitting the 5 dual-personality stations into Base and (Episodic) channels."
+            )
+        )
+        showChoiceSheet(
+            title = appCtx.getString(R.string.rpf3_library_combine_mode_title),
+            subtitle = "Merges purely in memory — physical folders and radioconf.ini stay untouched.",
+            options = options,
+            selectedValue = current
+        ) { picked ->
+            prefs.edit().putString(Rpf3LibraryCombineMode.PREF_KEY, picked).apply()
+            updateRpf3CombineModeRow(RadioTelemetryBridge.rpf3CombineAvailable.value)
+            activity.lifecycleScope.launch {
+                kotlinx.coroutines.delay(100L)
+                refreshCustomLibrariesSection()
+            }
         }
     }
 
@@ -669,6 +730,11 @@ class RevampedSettingsController(
         lastCompletedArtVersion = AlbumArtBulkScanner.state.value.completedVersion
         activity.lifecycleScope.launch {
             activity.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    RadioTelemetryBridge.rpf3CombineAvailable.collect { available ->
+                        updateRpf3CombineModeRow(available)
+                    }
+                }
                 launch {
                     RadioTelemetryBridge.sleepTimer.collect { state ->
                         latestSleepState = state

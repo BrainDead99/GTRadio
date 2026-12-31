@@ -21,7 +21,10 @@ data class RadioHardwareTelemetry(
     val channelCount: Int = 2,
     val sampleRateHz: Int = 44100,
     val plannedWeatherState: WeatherState? = null,
-    val activeStationId: String? = null
+    val activeStationId: String? = null,
+    val liveHost: String? = null,
+    val liveGenre: String? = null,
+    val activeSubEra: String? = null
 )
 
 enum class LibraryScanStage(val progressFraction: Float) {
@@ -56,6 +59,13 @@ object RadioTelemetryBridge {
 
     private val _sleepTimer = MutableStateFlow(SleepTimerState())
     val sleepTimer: StateFlow<SleepTimerState> = _sleepTimer.asStateFlow()
+
+    private val _rpf3CombineAvailable = MutableStateFlow(false)
+    val rpf3CombineAvailable: StateFlow<Boolean> = _rpf3CombineAvailable.asStateFlow()
+
+    fun setRpf3CombineAvailable(available: Boolean) {
+        _rpf3CombineAvailable.value = available
+    }
 
     fun updateSleepTimer(state: SleepTimerState) {
         _sleepTimer.value = state
@@ -222,14 +232,20 @@ object RadioTelemetryBridge {
         segmentType: RadioSegmentType,
         cueType: String? = null,
         isTalkStation: Boolean = false,
-        activeStationId: String? = null
+        activeStationId: String? = null,
+        liveHost: String? = null,
+        liveGenre: String? = null,
+        activeSubEra: String? = null
     ) {
         _telemetry.update { cur ->
             if (cur.era == era &&
                 cur.segmentType == segmentType &&
                 cur.cueType == cueType &&
                 cur.isTalkStation == isTalkStation &&
-                cur.activeStationId == activeStationId
+                cur.activeStationId == activeStationId &&
+                cur.liveHost == liveHost &&
+                cur.liveGenre == liveGenre &&
+                cur.activeSubEra == activeSubEra
             ) {
                 cur
             } else {
@@ -238,7 +254,10 @@ object RadioTelemetryBridge {
                     segmentType = segmentType,
                     cueType = cueType,
                     isTalkStation = isTalkStation,
-                    activeStationId = activeStationId
+                    activeStationId = activeStationId,
+                    liveHost = liveHost,
+                    liveGenre = liveGenre,
+                    activeSubEra = activeSubEra
                 )
             }
         }
@@ -259,7 +278,10 @@ object RadioTelemetryBridge {
                 isTalkStation = false,
                 isDjDucking = false,
                 plannedWeatherState = null,
-                activeStationId = null
+                activeStationId = null,
+                liveHost = null,
+                liveGenre = null,
+                activeSubEra = null
             )
         }
     }

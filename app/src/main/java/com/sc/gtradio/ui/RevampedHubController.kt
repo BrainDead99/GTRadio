@@ -49,6 +49,7 @@ import com.sc.gtradio.media.core.RevampedHubLogic
 import com.sc.gtradio.media.core.StationInfoRepository
 import com.sc.gtradio.media.core.TracklistCatalogCache
 import com.sc.gtradio.media.core.TracklistContract
+import com.sc.gtradio.media.rpf3.Rpf3CombineMode
 import com.sc.gtradio.media.groupName
 import com.sc.gtradio.media.iconBitmap
 import com.sc.gtradio.media.mediaId
@@ -416,6 +417,9 @@ class RevampedHubController(
             seriesMap.remove(rid)
             fetchedLiveGroups.remove(rid)
             fetchedTracklistGroups.remove(rid)
+            if (openDrillDownGroupId == rid) {
+                closeDrillDown()
+            }
         }
         seriesOrder.clear()
         seriesOrder.addAll(nextIds)
@@ -437,6 +441,7 @@ class RevampedHubController(
             val iconFolder = extras?.getString(RadioConfIni.EXTRA_ICON_FOLDER)
                 ?.takeIf { it.isNotBlank() }
                 ?: RadioConfIni.DEFAULT_ICON_FOLDER
+            val owningGroupId = extras?.getString(Rpf3CombineMode.EXTRA_OWNING_GROUP_ID).orEmpty()
             val reportedCount = extras?.getInt("station_count", -1) ?: -1
             val logoUri = item.mediaMetadata.artworkUri
             val existing = seriesMap[gid]
@@ -461,6 +466,7 @@ class RevampedHubController(
                 customDisplayName = customName,
                 radioConfUri = radioConfUri ?: existing.radioConfUri,
                 iconFolder = iconFolder,
+                owningGroupId = owningGroupId.ifBlank { existing.owningGroupId },
                 knownStationCount = preservedCount
             ) ?: RevampedSeriesCatalog(
                 groupId = gid,
@@ -475,6 +481,7 @@ class RevampedHubController(
                 customDisplayName = customName,
                 radioConfUri = radioConfUri,
                 iconFolder = iconFolder,
+                owningGroupId = owningGroupId,
                 knownStationCount = preservedCount
             )
 
@@ -510,7 +517,7 @@ class RevampedHubController(
                         ?: RadioConfIni.normalizeEntryKey(name)
                     val info = StationInfoRepository.lookup(
                         context = context.applicationContext,
-                        stationName = name,
+                        stationName = name.removeSuffix(" (Episodic)").trim(),
                         seriesHint = seriesName,
                         stationMediaId = st.mediaId,
                         subEraHint = subEra.ifBlank { null }
@@ -531,7 +538,12 @@ class RevampedHubController(
                         genre = formattedGenre,
                         seriesSubEra = subEra,
                         seriesFormat = format,
-                        radioConfKey = confKey
+                        radioConfKey = confKey,
+                        owningGroupId = stExtras?.getString(Rpf3CombineMode.EXTRA_OWNING_GROUP_ID).orEmpty(),
+                        owningSeriesId = stExtras?.getString(Rpf3CombineMode.EXTRA_OWNING_SERIES_ID).orEmpty(),
+                        owningFolderUri = stExtras?.getString(Rpf3CombineMode.EXTRA_OWNING_FOLDER_URI).orEmpty(),
+                        owningIconFolder = stExtras?.getString(Rpf3CombineMode.EXTRA_OWNING_ICON_FOLDER).orEmpty(),
+                        owningRadioConfUri = stExtras?.getString(Rpf3CombineMode.EXTRA_OWNING_RADIOCONF_URI)
                     )
                 }
                 withContext(Dispatchers.Main.immediate) {
@@ -632,7 +644,7 @@ class RevampedHubController(
                                 ?: 0
                             val info = StationInfoRepository.lookup(
                                 context = context.applicationContext,
-                                stationName = stName,
+                                stationName = stName.removeSuffix(" (Episodic)").trim(),
                                 seriesHint = seriesName,
                                 stationMediaId = rawStationId,
                                 subEraHint = seriesSubEra.ifBlank { null }
@@ -1840,7 +1852,7 @@ class RevampedHubController(
         val series = seriesMap[groupId] ?: return null
         if (series.folderUri.isBlank()) return null
         return SeriesCustomizationTarget(
-            groupId = series.groupId,
+            groupId = series.owningGroupId.ifBlank { series.groupId },
             seriesId = series.seriesId.ifBlank {
                 RadioConfIni.canonicalSeriesId(seriesSubEra = series.seriesSubEra, formatType = series.seriesFormat)
             },
@@ -1859,22 +1871,25 @@ class RevampedHubController(
 
     fun buildItemTargetForLiveStation(station: RevampedLiveStationItem): ItemCustomizationTarget? {
         val series = seriesMap[station.groupId] ?: return null
-        if (series.folderUri.isBlank()) return null
+        val effectiveFolderUri = station.owningFolderUri.ifBlank { series.folderUri }
+        if (effectiveFolderUri.isBlank()) return null
         val key = station.radioConfKey.ifBlank { RadioConfIni.normalizeEntryKey(station.stationName) }
         return ItemCustomizationTarget(
-            groupId = series.groupId,
-            seriesId = series.seriesId.ifBlank {
-                RadioConfIni.canonicalSeriesId(seriesSubEra = series.seriesSubEra, formatType = series.seriesFormat)
+            groupId = station.owningGroupId.ifBlank { series.owningGroupId.ifBlank { series.groupId } },
+            seriesId = station.owningSeriesId.ifBlank {
+                series.seriesId.ifBlank {
+                    RadioConfIni.canonicalSeriesId(seriesSubEra = series.seriesSubEra, formatType = series.seriesFormat)
+                }
             },
-            folderUri = series.folderUri,
+            folderUri = effectiveFolderUri,
             seriesName = series.seriesName,
             entryKey = key,
             itemTitle = station.stationName,
             itemKindLabel = if (station.isTalkStation) "Talk Radio" else "Radio Station",
             currentIconUri = station.iconUri,
             fallbackIconRes = if (station.isTalkStation) R.drawable.ic_revamped_mic_20 else R.drawable.ic_revamped_radio_20,
-            iconFolder = series.iconFolder.ifBlank { RadioConfIni.DEFAULT_ICON_FOLDER },
-            radioConfUri = series.radioConfUri,
+            iconFolder = station.owningIconFolder.ifBlank { series.iconFolder.ifBlank { RadioConfIni.DEFAULT_ICON_FOLDER } },
+            radioConfUri = station.owningRadioConfUri ?: series.radioConfUri,
             seriesSubEra = station.seriesSubEra.ifBlank { series.seriesSubEra },
             seriesFormat = station.seriesFormat.ifBlank { series.seriesFormat },
             mediaId = station.mediaId,
@@ -1884,8 +1899,9 @@ class RevampedHubController(
 
     fun buildItemTargetForTracklistStation(station: RevampedTracklistStationItem): ItemCustomizationTarget? {
         val series = seriesMap[station.groupId] ?: return null
-        if (series.folderUri.isBlank()) return null
         val liveMatch = series.liveStations.find { it.mediaId == station.rawStationId }
+        val effectiveFolderUri = liveMatch?.owningFolderUri?.takeIf { it.isNotBlank() } ?: series.folderUri
+        if (effectiveFolderUri.isBlank()) return null
         val key = station.radioConfKey
             .ifBlank { liveMatch?.radioConfKey.orEmpty() }
             .ifBlank { RadioConfIni.normalizeEntryKey(station.stationName) }
@@ -1895,19 +1911,22 @@ class RevampedHubController(
             else -> "Radio Station"
         }
         return ItemCustomizationTarget(
-            groupId = series.groupId,
-            seriesId = series.seriesId.ifBlank {
-                RadioConfIni.canonicalSeriesId(seriesSubEra = series.seriesSubEra, formatType = series.seriesFormat)
-            },
-            folderUri = series.folderUri,
+            groupId = liveMatch?.owningGroupId?.takeIf { it.isNotBlank() }
+                ?: series.owningGroupId.ifBlank { series.groupId },
+            seriesId = liveMatch?.owningSeriesId?.takeIf { it.isNotBlank() }
+                ?: series.seriesId.ifBlank {
+                    RadioConfIni.canonicalSeriesId(seriesSubEra = series.seriesSubEra, formatType = series.seriesFormat)
+                },
+            folderUri = effectiveFolderUri,
             seriesName = series.seriesName,
             entryKey = key,
             itemTitle = station.stationName,
             itemKindLabel = kindLabel,
             currentIconUri = station.iconUri ?: liveMatch?.iconUri,
             fallbackIconRes = R.drawable.ic_revamped_music_note_20,
-            iconFolder = series.iconFolder.ifBlank { RadioConfIni.DEFAULT_ICON_FOLDER },
-            radioConfUri = series.radioConfUri,
+            iconFolder = liveMatch?.owningIconFolder?.takeIf { it.isNotBlank() }
+                ?: series.iconFolder.ifBlank { RadioConfIni.DEFAULT_ICON_FOLDER },
+            radioConfUri = liveMatch?.owningRadioConfUri ?: series.radioConfUri,
             seriesSubEra = station.seriesSubEra.ifBlank { series.seriesSubEra },
             seriesFormat = station.seriesFormat.ifBlank { series.seriesFormat },
             mediaId = station.rawStationId,
