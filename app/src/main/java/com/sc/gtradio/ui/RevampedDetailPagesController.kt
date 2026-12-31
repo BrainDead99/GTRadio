@@ -82,6 +82,9 @@ class RevampedDetailPagesController(
     private var pendingStaggerSongs = false
     private var pendingStaggerEpisodes = false
 
+    var onCustomizeStation: ((RevampedTracklistStationItem) -> Unit)? = null
+    var onCustomizeShow: ((RevampedShowItem) -> Unit)? = null
+
     private enum class DetailKind { NONE, STATION, SHOW }
 
     private data class SongRowModel(
@@ -161,12 +164,18 @@ class RevampedDetailPagesController(
                 right = padH + sys.right,
                 bottom = padTop
             )
-            // Position floating Back button safely below statusBars inset while Hero Banner bleeds edge-to-edge
+            // Position floating Back & Edit buttons safely below statusBars inset while Hero Banner bleeds edge-to-edge
             val backLp = showBinding.showDetailBackBtn.layoutParams as? FrameLayout.LayoutParams
             if (backLp != null) {
                 backLp.leftMargin = padH + sys.left
                 backLp.topMargin = padTop + sys.top
                 showBinding.showDetailBackBtn.layoutParams = backLp
+            }
+            val editLp = showBinding.showDetailEditBtn.layoutParams as? FrameLayout.LayoutParams
+            if (editLp != null) {
+                editLp.rightMargin = padH + sys.right
+                editLp.topMargin = padTop + sys.top
+                showBinding.showDetailEditBtn.layoutParams = editLp
             }
             val heroLp = showBinding.showHeroBanner.layoutParams
             val targetHeroH = (272f * density).roundToInt() + sys.top
@@ -185,10 +194,14 @@ class RevampedDetailPagesController(
 
     private fun setupStationDetail() {
         RevampedArtworkLoader.attachSpringPress(stationBinding.stationDetailBackBtn, 0.90f)
+        RevampedArtworkLoader.attachSpringPress(stationBinding.stationDetailEditBtn, 0.90f)
         RevampedArtworkLoader.attachSpringPress(stationBinding.stationDetailPlayAllBtn, 0.95f)
         RevampedArtworkLoader.attachSpringPress(stationBinding.stationDetailShuffleBtn, 0.95f)
 
         stationBinding.stationDetailBackBtn.setOnClickListener { closeDetail() }
+        stationBinding.stationDetailEditBtn.setOnClickListener {
+            activeStation?.let { onCustomizeStation?.invoke(it) }
+        }
 
         stationBinding.stationDetailPlayAllBtn.setOnClickListener {
             val first = loadedSongs.firstOrNull() ?: return@setOnClickListener
@@ -216,9 +229,13 @@ class RevampedDetailPagesController(
 
     private fun setupShowDetail() {
         RevampedArtworkLoader.attachSpringPress(showBinding.showDetailBackBtn, 0.90f)
+        RevampedArtworkLoader.attachSpringPress(showBinding.showDetailEditBtn, 0.90f)
         RevampedArtworkLoader.attachSpringPress(showBinding.showHeroPlayCta, 0.95f)
 
         showBinding.showDetailBackBtn.setOnClickListener { closeDetail() }
+        showBinding.showDetailEditBtn.setOnClickListener {
+            activeShow?.let { onCustomizeShow?.invoke(it) }
+        }
 
         showBinding.showHeroPlayCta.setOnClickListener {
             if (loadedEpisodes.isEmpty()) return@setOnClickListener
@@ -244,6 +261,50 @@ class RevampedDetailPagesController(
             layoutManager = LinearLayoutManager(context)
             adapter = episodesAdapter
             (itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
+        }
+    }
+
+    fun refreshActiveStationIcon(newIconUri: android.net.Uri?) {
+        val st = activeStation ?: return
+        val updated = st.copy(iconUri = newIconUri)
+        activeStation = updated
+        if (activeDetailKind == DetailKind.STATION) {
+            RevampedArtworkLoader.bindStationOrShowIcon(
+                imageView = stationBinding.stationDetailLogo,
+                scope = scope,
+                explicitUri = updated.iconUri,
+                seriesName = updated.seriesName,
+                label = updated.stationName,
+                fallbackRes = R.drawable.ic_revamped_music_note_20,
+                maxDimPx = 0,
+                seriesSubEra = updated.seriesSubEra,
+                seriesFormat = updated.seriesFormat,
+                mediaId = updated.rawStationId,
+                cornerRadiusDp = 16f,
+                fullResolution = true
+            )
+        }
+    }
+
+    fun refreshActiveShowIcon(newIconUri: android.net.Uri?) {
+        val show = activeShow ?: return
+        val updated = show.copy(iconUri = newIconUri)
+        activeShow = updated
+        if (activeDetailKind == DetailKind.SHOW) {
+            RevampedArtworkLoader.bindStationOrShowIcon(
+                imageView = showBinding.showHeroArt,
+                scope = scope,
+                explicitUri = updated.iconUri,
+                seriesName = updated.seriesName,
+                label = updated.title,
+                fallbackRes = if (updated.isPodcast) R.drawable.ic_revamped_mic_20 else R.drawable.ic_revamped_radio_20,
+                maxDimPx = 0,
+                seriesSubEra = updated.seriesSubEra,
+                seriesFormat = updated.seriesFormat,
+                mediaId = updated.showBrowseId,
+                cornerRadiusDp = 24f,
+                fullResolution = true
+            )
         }
     }
 

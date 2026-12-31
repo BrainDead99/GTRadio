@@ -10,6 +10,7 @@ import android.os.Build
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -22,6 +23,7 @@ import androidx.core.view.updatePadding
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.media3.common.MediaItem
 import androidx.preference.PreferenceManager
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.materialswitch.MaterialSwitch
@@ -35,6 +37,8 @@ import com.sc.gtradio.media.Rpf3HeadsetPolishMode
 import com.sc.gtradio.media.artwork.AlbumArtBulkScanner
 import com.sc.gtradio.media.artwork.AlbumArtDownloader
 import com.sc.gtradio.media.core.LibraryIndexCache
+import com.sc.gtradio.media.core.RadioConfIni
+import com.sc.gtradio.media.core.RadioConfKeySpec
 import com.sc.gtradio.media.core.RadioTelemetryBridge
 import com.sc.gtradio.media.core.RevampedHubLogic
 import com.sc.gtradio.media.core.SleepTimerMode
@@ -63,7 +67,9 @@ class RevampedSettingsController(
     private val onPickAudioFolder: () -> Unit,
     private val onPickKeyFolder: () -> Unit,
     private val onPickThemeFolder: () -> Unit,
-    private val onSkinChanged: () -> Unit
+    private val onSkinChanged: () -> Unit,
+    private val onRequestImagePick: (onPicked: (Uri) -> Unit) -> Unit = {},
+    private val onRequestGrantWriteAccess: (initialTreeUri: Uri?, onGranted: () -> Unit) -> Unit = { _, _ -> }
 ) {
     private val appCtx = activity.applicationContext
     private val prefs = PreferenceManager.getDefaultSharedPreferences(appCtx)
@@ -71,6 +77,13 @@ class RevampedSettingsController(
     private var lastCompletedArtVersion = -1
     private var latestSleepState: SleepTimerState = SleepTimerState()
     private var activeSleepSheetUpdater: ((SleepTimerState) -> Unit)? = null
+    private val customizationSheet = RevampedCustomizationSheet(
+        context = activity,
+        scope = activity.lifecycleScope,
+        musicServiceConnection = musicServiceConnection,
+        onRequestImagePick = onRequestImagePick,
+        onRequestGrantWriteAccess = onRequestGrantWriteAccess
+    )
 
     private data class ChoiceOption(
         val value: String,
@@ -88,11 +101,13 @@ class RevampedSettingsController(
         bindInteractions()
         refreshAllSummaries()
         refreshStorageBreakdown()
+        refreshCustomLibrariesSection()
         observeLiveFlows()
     }
 
     fun onResume() {
         binding.settingsAuroraBackground.resumeAnimation()
+        refreshCustomLibrariesSection()
     }
 
     fun onPause() {
@@ -164,6 +179,15 @@ class RevampedSettingsController(
         binding.settingsAudioFolderRow.setOnClickListener { onPickAudioFolder() }
         binding.settingsKeyFolderRow.setOnClickListener { onPickKeyFolder() }
         binding.settingsThemeFolderRow.setOnClickListener { onPickThemeFolder() }
+        RevampedArtworkLoader.attachSpringPress(binding.settingsGrantWriteAccessBtn, 0.95f)
+        binding.settingsGrantWriteAccessBtn.setOnClickListener {
+            val rootUri = prefs.getString(appCtx.getString(R.string.radio_folders_uri_key), null)
+                ?.takeIf { it.isNotBlank() }
+                ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            onRequestGrantWriteAccess(rootUri) {
+                refreshCustomLibrariesSection()
+            }
+        }
 
         binding.settingsRescanRow.setOnClickListener {
             binding.settingsRescanSummary.text = "Rescanning audio library & themes..."
@@ -234,6 +258,273 @@ class RevampedSettingsController(
         }
 
         binding.settingsDiagnosticLogsRow.setOnClickListener { showDiagnosticReportSheet() }
+    }
+
+    fun refreshCustomLibrariesSection() {
+        val rootAudioUri = prefs.getString(appCtx.getString(R.string.radio_folders_uri_key), "").orEmpty()
+        val hasWrite = rootAudioUri.isBlank() || RadioConfIni.hasSafWritePermission(appCtx, rootAudioUri)
+        binding.settingsWriteAccessBanner.visibility = if (rootAudioUri.isNotBlank() && !hasWrite) View.VISIBLE else View.GONE
+
+        musicServiceConnection.fetchChildrenOnce("root", onResult = { groups ->
+            populateCustomSeriesRows(groups)
+        }, onError = {
+            if (binding.settingsSeriesCustomizeList.childCount == 0) {
+                binding.settingsSeriesCustomizeEmpty.visibility = View.VISIBLE
+            }
+        })
+    }
+
+    private fun populateCustomSeriesRows(groups: List<MediaItem>) {
+        val container = binding.settingsSeriesCustomizeList
+        container.removeAllViews()
+        if (groups.isEmpty()) {
+            binding.settingsSeriesCustomizeEmpty.visibility = View.VISIBLE
+            return
+        }
+        binding.settingsSeriesCustomizeEmpty.visibility = View.GONE
+
+        for ((idx, item) in groups.withIndex()) {
+            if (idx > 0) {
+                val divider = View(activity).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        (1f * density).roundToInt().coerceAtLeast(1)
+                    ).apply {
+                        marginStart = (68f * density).roundToInt()
+                        marginEnd = (16f * density).roundToInt()
+                    }
+                    setBackgroundColor(Color.parseColor("#F3EEFF"))
+                }
+                container.addView(divider)
+            }
+
+            val extras = item.mediaMetadata.extras
+            val groupId = item.mediaId
+            val displayName = item.mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() } ?: groupId
+            val subEra = extras?.getString("series_sub_era").orEmpty()
+            val format = extras?.getString("series_format").orEmpty()
+            val seriesId = extras?.getString(RadioConfIni.EXTRA_SERIES_ID)
+                ?.takeIf { it.isNotBlank() }
+                ?: RadioConfIni.canonicalSeriesId(seriesSubEra = subEra, formatType = format)
+            val folderUri = extras?.getString(RadioConfIni.EXTRA_SERIES_FOLDER_URI).orEmpty()
+            val baseName = extras?.getString(RadioConfIni.EXTRA_BASE_DISPLAY_NAME).orEmpty().ifBlank { displayName }
+            val customName = extras?.getString(RadioConfIni.EXTRA_CUSTOM_DISPLAY_NAME)?.takeIf { it.isNotBlank() }
+            val confUri = extras?.getString(RadioConfIni.EXTRA_RADIOCONF_URI)?.takeIf { it.isNotBlank() }
+            val iconFolder = extras?.getString(RadioConfIni.EXTRA_ICON_FOLDER)
+                ?.takeIf { it.isNotBlank() }
+                ?: RadioConfIni.DEFAULT_ICON_FOLDER
+            val stCount = extras?.getInt("station_count", 0) ?: 0
+            val logoUri = item.mediaMetadata.artworkUri
+
+            val row = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                val ph = (16f * density).roundToInt()
+                val pv = (11f * density).roundToInt()
+                setPadding(ph, pv, ph, pv)
+                val tv = TypedValue()
+                if (activity.theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true)) {
+                    setBackgroundResource(tv.resourceId)
+                }
+            }
+
+            val iconIv = ImageView(activity).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    (42f * density).roundToInt(),
+                    (42f * density).roundToInt()
+                )
+                setBackgroundResource(R.drawable.bg_revamped_icon_tile)
+            }
+            RevampedArtworkLoader.applyRoundedCornerClip(iconIv, 10f)
+            RevampedArtworkLoader.bindStationOrShowIcon(
+                imageView = iconIv,
+                scope = activity.lifecycleScope,
+                explicitUri = logoUri,
+                seriesName = displayName,
+                label = displayName,
+                fallbackRes = R.drawable.ic_revamped_radio_20,
+                maxDimPx = 0,
+                seriesSubEra = subEra,
+                seriesFormat = format,
+                cornerRadiusDp = 10f,
+                fullResolution = true
+            )
+
+            val textCol = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = (12f * density).roundToInt()
+                    marginEnd = (8f * density).roundToInt()
+                }
+            }
+            val titleTv = TextView(activity).apply {
+                text = displayName
+                setTextColor(Color.parseColor("#0F0D1A"))
+                textSize = 15f
+                setTypeface(typeface, Typeface.BOLD)
+                maxLines = 1
+            }
+            val subTv = TextView(activity).apply {
+                val stWord = if (stCount == 1) "Station" else "Stations"
+                text = "$seriesId • $stCount $stWord"
+                setTextColor(Color.parseColor("#6B7280"))
+                textSize = 12f
+                maxLines = 1
+            }
+            textCol.addView(titleTv)
+            textCol.addView(subTv)
+
+            val pill = TextView(activity).apply {
+                text = "Customize"
+                setTextColor(Color.parseColor("#7C3AED"))
+                textSize = 12f
+                setTypeface(typeface, Typeface.BOLD)
+                setBackgroundResource(R.drawable.bg_revamped_filter_active)
+                val ph = (11f * density).roundToInt()
+                val pv = (5f * density).roundToInt()
+                setPadding(ph, pv, ph, pv)
+            }
+
+            row.addView(iconIv)
+            row.addView(textCol)
+            row.addView(pill)
+
+            row.setOnClickListener {
+                if (folderUri.isBlank()) {
+                    Toast.makeText(activity, "Rescan library once to enable radioconf.ini editing for this series.", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                openSeriesBrowserForSettings(
+                    SeriesCustomizationTarget(
+                        groupId = groupId,
+                        seriesId = seriesId,
+                        folderUri = folderUri,
+                        currentDisplayName = displayName,
+                        baseDisplayName = baseName,
+                        customDisplayName = customName,
+                        currentLogoUri = logoUri,
+                        iconFolder = iconFolder,
+                        radioConfUri = confUri,
+                        seriesSubEra = subEra,
+                        seriesFormat = format
+                    )
+                )
+            }
+            container.addView(row)
+        }
+    }
+
+    private fun openSeriesBrowserForSettings(seriesTarget: SeriesCustomizationTarget) {
+        musicServiceConnection.fetchChildrenOnce(seriesTarget.groupId, onResult = { liveItems ->
+            musicServiceConnection.fetchChildrenOnce(
+                TracklistContract.GROUP_PREFIX + seriesTarget.groupId,
+                onResult = { tlItems ->
+                    launchSeriesBrowserSheet(seriesTarget, liveItems, tlItems)
+                },
+                onError = {
+                    launchSeriesBrowserSheet(seriesTarget, liveItems, emptyList())
+                }
+            )
+        }, onError = {
+            launchSeriesBrowserSheet(seriesTarget, emptyList(), emptyList())
+        })
+    }
+
+    private fun launchSeriesBrowserSheet(
+        seriesTarget: SeriesCustomizationTarget,
+        liveItems: List<MediaItem>,
+        tlItems: List<MediaItem>
+    ) {
+        val seenKeys = HashSet<String>()
+        val targets = ArrayList<ItemCustomizationTarget>()
+        val keySpecs = ArrayList<RadioConfKeySpec>()
+
+        for (st in liveItems) {
+            val title = st.mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() } ?: st.mediaId
+            val key = st.mediaMetadata.extras?.getString(RadioConfIni.EXTRA_ENTRY_KEY)
+                ?.takeIf { it.isNotBlank() }
+                ?: RadioConfIni.normalizeEntryKey(title)
+            if (key.isNotEmpty() && seenKeys.add(key)) {
+                keySpecs.add(RadioConfKeySpec(key, title))
+                targets.add(
+                    ItemCustomizationTarget(
+                        groupId = seriesTarget.groupId,
+                        seriesId = seriesTarget.seriesId,
+                        folderUri = seriesTarget.folderUri,
+                        seriesName = seriesTarget.currentDisplayName,
+                        entryKey = key,
+                        itemTitle = title,
+                        itemKindLabel = "Radio Station",
+                        currentIconUri = st.mediaMetadata.artworkUri,
+                        fallbackIconRes = R.drawable.ic_revamped_radio_20,
+                        iconFolder = seriesTarget.iconFolder,
+                        radioConfUri = seriesTarget.radioConfUri,
+                        seriesSubEra = seriesTarget.seriesSubEra,
+                        seriesFormat = seriesTarget.seriesFormat,
+                        mediaId = st.mediaId
+                    )
+                )
+            }
+        }
+
+        for (tl in tlItems) {
+            val id = tl.mediaId
+            val extras = tl.mediaMetadata.extras
+            val isTalkOrPod = id.startsWith(TracklistContract.TALK_SHOW_PREFIX) ||
+                id.startsWith(TracklistContract.PODCAST_SHOW_PREFIX)
+            val isMix = id.startsWith(TracklistContract.STATION_PREFIX + TracklistContract.RPF9_MIX_STATION_PREFIX)
+            if (!isTalkOrPod && !isMix) continue
+
+            val title = tl.mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() } ?: id
+            val key = extras?.getString(RadioConfIni.EXTRA_ENTRY_KEY)
+                ?.takeIf { it.isNotBlank() }
+                ?: RadioConfIni.normalizeEntryKey(id.substringAfterLast("::", title))
+            if (key.isNotEmpty() && seenKeys.add(key)) {
+                val isPod = extras?.getBoolean(TracklistContract.EXTRA_IS_PODCAST_EPISODE, false) == true ||
+                    id.startsWith(TracklistContract.PODCAST_SHOW_PREFIX)
+                val kind = when {
+                    isMix -> "Club Mix"
+                    isPod -> "Podcast"
+                    else -> "Talk Radio"
+                }
+                val fallback = when {
+                    isMix -> R.drawable.ic_revamped_music_note_20
+                    isPod -> R.drawable.ic_revamped_mic_20
+                    else -> R.drawable.ic_revamped_radio_20
+                }
+                keySpecs.add(RadioConfKeySpec(key, title))
+                targets.add(
+                    ItemCustomizationTarget(
+                        groupId = seriesTarget.groupId,
+                        seriesId = seriesTarget.seriesId,
+                        folderUri = seriesTarget.folderUri,
+                        seriesName = seriesTarget.currentDisplayName,
+                        entryKey = key,
+                        itemTitle = title,
+                        itemKindLabel = kind,
+                        currentIconUri = tl.mediaMetadata.artworkUri,
+                        fallbackIconRes = fallback,
+                        iconFolder = seriesTarget.iconFolder,
+                        radioConfUri = seriesTarget.radioConfUri,
+                        seriesSubEra = seriesTarget.seriesSubEra,
+                        seriesFormat = seriesTarget.seriesFormat,
+                        mediaId = id
+                    )
+                )
+            }
+        }
+
+        val enrichedTargets = targets.map { it.copy(fallbackKeySpecs = keySpecs) }
+        customizationSheet.showSeriesCatalogBrowser(
+            seriesTarget = seriesTarget.copy(fallbackKeySpecs = keySpecs),
+            items = enrichedTargets,
+            onAnyChanged = {
+                activity.lifecycleScope.launch {
+                    kotlinx.coroutines.delay(120L)
+                    refreshCustomLibrariesSection()
+                }
+            }
+        )
     }
 
     fun refreshAllSummaries() {

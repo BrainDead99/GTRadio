@@ -631,6 +631,90 @@
                     </LinearLayout>
                 </LinearLayout>
 
+                <!-- SECTION 1B: LIBRARIES & CUSTOM ICONS (radioconf.ini) -->
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="22dp"
+                    android:layout_marginBottom="8dp"
+                    android:letterSpacing="0.06"
+                    android:text="LIBRARIES &amp; CUSTOM ICONS"
+                    android:textColor="#7C3AED"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:id="@+id/settingsCustomLibrariesCard"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_revamped_settings_card"
+                    android:elevation="2dp"
+                    android:orientation="vertical"
+                    android:paddingVertical="10dp">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingHorizontal="16dp"
+                        android:paddingBottom="8dp"
+                        android:text="Customize each series display name, series logo, and station / talk / podcast icons via per-series radioconf.ini."
+                        android:textColor="#6B7280"
+                        android:textSize="12.5sp" />
+
+                    <!-- Read-only SAF Grant Access Banner (shown when folder write access is missing) -->
+                    <LinearLayout
+                        android:id="@+id/settingsWriteAccessBanner"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginHorizontal="14dp"
+                        android:layout_marginBottom="10dp"
+                        android:background="@drawable/bg_welcome_notice_card"
+                        android:orientation="vertical"
+                        android:padding="12dp"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:lineSpacingExtra="2dp"
+                            android:text="Your audio library currently has read-only access. Grant folder edit access so GTRadio can save radioconf.ini and custom icons."
+                            android:textColor="#374151"
+                            android:textSize="12.5sp" />
+
+                        <TextView
+                            android:id="@+id/settingsGrantWriteAccessBtn"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_revamped_cta_pill"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:paddingHorizontal="14dp"
+                            android:text="@string/custom_editor_grant_write_cta"
+                            android:textColor="#FFFFFF"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/settingsSeriesCustomizeList"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical" />
+
+                    <TextView
+                        android:id="@+id/settingsSeriesCustomizeEmpty"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingHorizontal="16dp"
+                        android:paddingVertical="8dp"
+                        android:text="No installed audio series detected yet."
+                        android:textColor="#9CA3AF"
+                        android:textSize="13sp"
+                        android:visibility="gone" />
+                </LinearLayout>
+
                 <!-- SECTION 2: SOUND & BROADCAST ENGINES -->
                 <TextView
                     android:layout_width="wrap_content"

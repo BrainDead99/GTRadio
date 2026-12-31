@@ -44,6 +44,20 @@ class StationGroup private constructor(
     var groupName: String = ""
     var seriesSubEra: String = ""
         internal set
+    var canonicalSeriesId: String = ""
+        internal set
+    internal var upstreamJsonName: String? = null
+    internal var baseDisplayName: String = ""
+    var customDisplayName: String? = null
+        internal set
+    var radioConfSeriesLogoUri: Uri? = null
+        internal set
+    internal val radioConfIconUris = HashMap<String, Uri>()
+    var radioConfUri: Uri? = null
+        internal set
+    var radioConfIconFolder: String = RadioConfIni.DEFAULT_ICON_FOLDER
+        internal set
+    internal var folderAutoLogoUri: Uri? = null
 
     @Volatile var isIndexing: Boolean = false
         internal set
@@ -960,8 +974,25 @@ class StationGroup private constructor(
             val resolvedDoc = doc ?: DocumentFile.fromFile(context.filesDir)
             val group = StationGroup(resolvedDoc, context, skipScan = true)
             group.generation = desc.generation
-            group.groupName = cleanFolderDisplayName(desc.groupName, desc.groupName)
             group.seriesSubEra = desc.seriesSubEra
+            group.canonicalSeriesId = desc.seriesId.ifBlank {
+                RadioConfIni.canonicalSeriesId(desc.seriesSubEra, desc.formatType, desc.generation, desc.gameCode)
+            }
+            group.customDisplayName = desc.customDisplayName?.takeIf { it.isNotBlank() }
+            group.baseDisplayName = desc.baseDisplayName.ifBlank {
+                cleanFolderDisplayName(desc.groupName, desc.groupName)
+            }
+            group.groupName = group.customDisplayName ?: group.baseDisplayName
+            group.radioConfSeriesLogoUri = desc.seriesLogoUri?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+            group.radioConfIconUris.clear()
+            desc.customIconUris.forEach { (k, v) ->
+                val nk = RadioConfIni.normalizeEntryKey(k)
+                if (nk.isNotEmpty() && v.isNotBlank()) {
+                    group.radioConfIconUris[nk] = Uri.parse(v)
+                }
+            }
+            group.radioConfUri = desc.radioConfUri?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+            group.radioConfIconFolder = desc.radioConfIconFolder.ifBlank { RadioConfIni.DEFAULT_ICON_FOLDER }
             group.mediaId = desc.groupId
             group.isValid = true
             group.cachedFolderFingerprint = desc.folderFingerprint
@@ -1070,8 +1101,15 @@ class StationGroup private constructor(
                 val validSavedIcon = rawIcon?.takeIf { u ->
                     !u.scheme.equals("file", ignoreCase = true) || java.io.File(u.path ?: "").isFile
                 }
-                val icon = validSavedIcon
-                    ?: rpf9ArchiveId?.let { Rpf9TtpfIconLoader.getCachedIconUri(it, st.name) }
+                val entryKey = st.extras[RadioConfIni.EXTRA_ENTRY_KEY]
+                    ?.takeIf { it.isNotBlank() }
+                    ?: RadioConfIni.normalizeEntryKey(st.archiveKey.ifBlank { st.name })
+                if (entryKey.isNotBlank()) {
+                    extras.putString(RadioConfIni.EXTRA_ENTRY_KEY, entryKey)
+                }
+                val confIcon = group.resolveRadioConfIconUri(entryKey, st.name)
+                val nativeIcon = rpf9ArchiveId?.let { Rpf9TtpfIconLoader.getCachedIconUri(it, st.name) }
+                val icon = confIcon ?: validSavedIcon ?: nativeIcon
                 val stMeta = MediaMetadata.Builder()
                     .setTitle(st.name)
                     .setDisplayTitle(st.name)
@@ -1153,7 +1191,7 @@ class StationGroup private constructor(
             }
             group.stationList = sList
 
-            val logo = desc.logoUri?.let { Uri.parse(it) }
+            val logo = group.radioConfSeriesLogoUri ?: desc.logoUri?.let { Uri.parse(it) }
             val gMeta = MediaMetadata.Builder()
                 .setTitle(resolvedGroupName)
                 .setDisplayTitle(resolvedGroupName)
@@ -1167,6 +1205,15 @@ class StationGroup private constructor(
                     if (desc.seriesSubEra.isNotBlank()) {
                         putString("series_sub_era", desc.seriesSubEra)
                     }
+                    putString(RadioConfIni.EXTRA_SERIES_ID, group.canonicalSeriesId)
+                    if (desc.folderUri.isNotBlank()) {
+                        putString(RadioConfIni.EXTRA_SERIES_FOLDER_URI, desc.folderUri)
+                    }
+                    group.radioConfUri?.let { putString(RadioConfIni.EXTRA_RADIOCONF_URI, it.toString()) }
+                    putString(RadioConfIni.EXTRA_ICON_FOLDER, group.radioConfIconFolder)
+                    putString(RadioConfIni.EXTRA_BASE_DISPLAY_NAME, group.baseDisplayName)
+                    group.customDisplayName?.let { putString(RadioConfIni.EXTRA_CUSTOM_DISPLAY_NAME, it) }
+                    group.radioConfSeriesLogoUri?.let { putString(RadioConfIni.EXTRA_SERIES_LOGO_URI, it.toString()) }
                 })
                 .build()
             group.mediaItem = MediaItem.Builder()
@@ -1234,6 +1281,10 @@ init {
                 getStationsList(folderDoc)
             }
             mediaItem = getMediaItem(folderDoc, simpleFiles, groupName)
+            if (generation in 1..4 && stationList.isNotEmpty()) {
+                folderAutoLogoUri = findFolderLogoUri(simpleFiles)
+                syncAndApplyRadioConf(simpleFiles)
+            }
         
             }
         }
@@ -2007,6 +2058,7 @@ init {
         rpf9StationHashes.putAll(rebuiltHashes)
 
         if (stationList.isNotEmpty()) {
+            folderAutoLogoUri = findFolderLogoUri(allFiles)
             val groupMeta = MediaMetadata.Builder()
                 .setTitle(groupName)
                 .setDisplayTitle(groupName)
@@ -2027,37 +2079,384 @@ init {
                 .build()
             mediaItem = MediaItem.Builder().setMediaId(mediaId).setMediaMetadata(groupMeta).build()
             isValid = true
+            syncAndApplyRadioConf(allFiles)
+        }
+    }
+
+    internal fun computeCanonicalSeriesId(): String {
+        val id = RadioConfIni.canonicalSeriesId(
+            seriesSubEra = seriesSubEra,
+            formatType = resolvedFormatType(),
+            generation = generation,
+            gen1GameCode = gen1GameCode
+        )
+        canonicalSeriesId = id
+        return id
+    }
+
+    private fun defaultEraFallbackLabel(): String = when {
+        isRpf9Group || generation == 4 -> "Gen4 Radio"
+        isRpf7Group -> "Gen3.2 Radio"
+        isRpf3Group -> "Gen3.1 Radio"
+        isGen2RawGroup || generation == 2 -> "Gen2 Radio"
+        isGen1RawGroup || generation == 1 -> "Gen1 Radio"
+        else -> "Radio Library"
+    }
+
+    fun stationEntryKey(st: MediaItem): String {
+        st.mediaMetadata.extras?.getString(RadioConfIni.EXTRA_ENTRY_KEY)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { return RadioConfIni.normalizeEntryKey(it) }
+        val title = st.mediaMetadata.title?.toString().orEmpty()
+        val raw = when {
+            isGen1RawGroup -> gen1StationFiles[st.mediaId]?.name ?: title
+            isGen2RawGroup -> st.mediaId.substringAfter("#SA_RAW#", title)
+            isRpf3Group -> rpf3StationKeys[st.mediaId] ?: title
+            isRpf7Group -> rpf7StationKeys[st.mediaId] ?: title
+            isRpf9Group -> {
+                val h = rpf9StationHashes[st.mediaId]
+                val stEntry = h?.let { rpf9SeriesIndex?.getStationByHash(it) }
+                stEntry?.displayName?.takeIf { it.isNotBlank() } ?: title
+            }
+            else -> title
+        }
+        return RadioConfIni.normalizeEntryKey(raw).ifEmpty { RadioConfIni.normalizeEntryKey(title) }
+    }
+
+    fun resolveRadioConfIconUri(vararg rawKeys: String?): Uri? {
+        if (radioConfIconUris.isEmpty()) return null
+        for (raw in rawKeys) {
+            val k = RadioConfIni.normalizeEntryKey(raw)
+            if (k.isNotEmpty()) {
+                radioConfIconUris[k]?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun collectRadioConfKeySpecs(): List<RadioConfKeySpec> {
+        val specs = ArrayList<RadioConfKeySpec>(stationList.size + 16)
+        val seen = HashSet<String>()
+        fun addSpec(rawKey: String?, displayName: String) {
+            val k = RadioConfIni.normalizeEntryKey(rawKey)
+            if (k.isNotEmpty() && seen.add(k)) {
+                specs.add(RadioConfKeySpec(k, displayName))
+            }
+        }
+        for (st in stationList) {
+            val title = st.mediaMetadata.title?.toString().orEmpty()
+            addSpec(stationEntryKey(st), title)
+        }
+        // Include bundled Talk Radio shows for this series (if non-Gen1)
+        if (!isGen1RawGroup && generation != 1) {
+            val talkSeriesKeys = when {
+                isGen2RawGroup -> listOf("gen2")
+                isRpf3Group -> if (seriesSubEra == "gen3_rpf3_exp") listOf("gen3_rpf3_exp", "gen3_eflc", "gen3_rpf3") else listOf("gen3_rpf3")
+                isRpf7Group -> listOf("gen3_rpf7")
+                isRpf9Group -> listOf(TalkShowRepository.SERIES_GEN4_RPF9)
+                else -> emptyList()
+            }
+            if (talkSeriesKeys.isNotEmpty()) {
+                runCatching { TalkShowRepository.ensureLoaded(context) }
+                for (sk in talkSeriesKeys) {
+                    for (show in TalkShowRepository.getCachedShowsForSeries(sk)) {
+                        addSpec(show.showId, show.showTitle)
+                    }
+                }
+            }
+        }
+        // Include Gen4 Talk Shows, Podcasts and Club Mixes when indexed
+        rpf9SeriesIndex?.let { idx ->
+            for (st in idx.stations) {
+                for (show in st.talkShows) {
+                    if (show.episodes.isNotEmpty()) {
+                        addSpec(show.showId, show.showTitle)
+                    }
+                }
+            }
+            for (pod in idx.podcasts) {
+                if (pod.episodes.isNotEmpty()) {
+                    addSpec(pod.channelId, pod.displayName)
+                }
+            }
+            for (mix in idx.mixes) {
+                if (mix.clips.isNotEmpty() || mix.unmixedClips.isNotEmpty()) {
+                    addSpec(mix.channelId, mix.displayName)
+                }
+            }
+        }
+        return specs
+    }
+
+    /**
+     * Reads, validates, auto-generates (on first scan with write permission), or line-preservingly
+     * merges `<SeriesFolder>/radioconf.ini`, then rebuilds group and station `MediaItem` metadata
+     * with strict display-name and 4-tier icon resolution priority.
+     */
+    internal fun syncAndApplyRadioConf(folderFiles: Array<SimpleFileInfo>?) {
+        val seriesId = computeCanonicalSeriesId()
+        val eraFallback = defaultEraFallbackLabel()
+        baseDisplayName = RadioConfIni.resolveSeriesDisplayName(
+            confDisplayName = null,
+            upstreamJsonName = upstreamJsonName,
+            cleanedFolderName = resolveFolderDisplayName(eraFallback),
+            eraFallback = eraFallback
+        )
+        val keySpecs = collectRadioConfKeySpecs()
+
+        val existing = RadioConfIni.readIniFromFolder(context, folderDoc, folderFiles)
+        if (existing != null) {
+            val (iniUri, iniText) = existing
+            when (val parsed = RadioConfIni.parseAndValidate(iniText, seriesId)) {
+                is RadioConfParseResult.Valid -> {
+                    val conf = parsed.data
+                    radioConfUri = iniUri
+                    radioConfIconFolder = conf.iconFolder
+                    customDisplayName = conf.displayName.takeIf { it.isNotBlank() }
+
+                    val (resolvedLogo, resolvedIcons) = RadioConfIni.resolveConfiguredIconUris(
+                        context = context,
+                        folderDoc = folderDoc,
+                        conf = conf,
+                        cachedFolderFiles = folderFiles
+                    )
+                    radioConfSeriesLogoUri = resolvedLogo
+                    radioConfIconUris.clear()
+                    radioConfIconUris.putAll(resolvedIcons)
+
+                    // Line-preserving rescan merge: append ONLY newly discovered keys when writeable
+                    val merged = RadioConfIni.mergeMissingKeys(iniText, seriesId, keySpecs)
+                    if (merged != null && RadioConfIni.hasSafWritePermission(context, folderDoc.uri.toString())) {
+                        RadioConfIni.writeIniToFolderSafe(context, folderDoc, merged, folderFiles)
+                    }
+                }
+                is RadioConfParseResult.SeriesIdMismatch, RadioConfParseResult.Invalid -> {
+                    // Ignored cleanly — never override audio engine or bleed icons across series
+                    radioConfUri = null
+                    customDisplayName = null
+                    radioConfSeriesLogoUri = null
+                    radioConfIconUris.clear()
+                }
+            }
+        } else {
+            radioConfUri = null
+            customDisplayName = null
+            radioConfSeriesLogoUri = null
+            radioConfIconUris.clear()
+            if (RadioConfIni.hasSafWritePermission(context, folderDoc.uri.toString()) && keySpecs.isNotEmpty()) {
+                val template = RadioConfIni.generateTemplate(seriesId, keySpecs)
+                val createdUri = RadioConfIni.writeIniToFolderSafe(context, folderDoc, template, folderFiles)
+                if (createdUri != null) {
+                    radioConfUri = createdUri
+                    GTRadioLogger.log("[RADIOCONF] Auto-generated radioconf.ini for '$baseDisplayName' ($seriesId, ${keySpecs.size} keys)")
+                }
+            }
+        }
+
+        rebuildGroupAndStationMediaItems(context)
+    }
+
+    /**
+     * Live zero-rescan update invoked by `GTRadioMusicService` immediately after an in-app edit
+     * saves `radioconf.ini`.
+     */
+    fun applyLiveRadioConfUpdate(
+        ctx: Context,
+        updateDisplayName: Boolean,
+        newCustomDisplayName: String?,
+        updateSeriesLogo: Boolean,
+        newSeriesLogoUri: String?,
+        updateEntryIcon: Boolean,
+        entryKey: String?,
+        newEntryIconUri: String?,
+        updatedRadioConfUri: String? = null,
+        updatedIconFolder: String? = null
+    ) {
+        if (!updatedRadioConfUri.isNullOrBlank()) {
+            radioConfUri = Uri.parse(updatedRadioConfUri)
+        }
+        if (!updatedIconFolder.isNullOrBlank()) {
+            radioConfIconFolder = RadioConfIni.sanitizeIconFolderName(updatedIconFolder)
+        }
+        if (updateDisplayName) {
+            customDisplayName = newCustomDisplayName?.trim()?.takeIf { it.isNotEmpty() }
+        }
+        if (updateSeriesLogo) {
+            radioConfSeriesLogoUri = newSeriesLogoUri?.trim()?.takeIf { it.isNotEmpty() }?.let { Uri.parse(it) }
+        }
+        if (updateEntryIcon && !entryKey.isNullOrBlank()) {
+            val normKey = RadioConfIni.normalizeEntryKey(entryKey)
+            if (normKey.isNotEmpty()) {
+                val cleanUri = newEntryIconUri?.trim()?.takeIf { it.isNotEmpty() }
+                if (cleanUri != null) {
+                    radioConfIconUris[normKey] = Uri.parse(cleanUri)
+                } else {
+                    radioConfIconUris.remove(normKey)
+                }
+            }
+        }
+        rebuildGroupAndStationMediaItems(ctx)
+    }
+
+    /**
+     * Rebuilds `mediaItem` and `stationList` applying the exact Display Name Priority and 4-tier
+     * Icon Resolution Priority (`DynamicTheme` if enabled -> `radioconf.ini` -> Gen4 native -> default).
+     */
+    fun rebuildGroupAndStationMediaItems(ctx: Context) {
+        val seriesId = if (canonicalSeriesId.isBlank()) computeCanonicalSeriesId() else canonicalSeriesId
+        val eraFallback = defaultEraFallbackLabel()
+        if (baseDisplayName.isBlank()) {
+            baseDisplayName = RadioConfIni.resolveSeriesDisplayName(
+                confDisplayName = null,
+                upstreamJsonName = upstreamJsonName,
+                cleanedFolderName = groupName.ifBlank { resolveFolderDisplayName(eraFallback) },
+                eraFallback = eraFallback
+            )
+        }
+        groupName = RadioConfIni.resolveSeriesDisplayName(
+            confDisplayName = customDisplayName,
+            upstreamJsonName = upstreamJsonName,
+            cleanedFolderName = baseDisplayName,
+            eraFallback = eraFallback
+        )
+
+        val dynamicEnabled = DynamicThemeManager.isDynamicThemeEnabled(ctx)
+        val themePack = if (dynamicEnabled) {
+            DynamicThemeManager.getCachedThemeForSeries(groupName)
+                ?: DynamicThemeManager.getCachedThemeForSeries(baseDisplayName)
+        } else {
+            null
+        }
+        val rpf9ArchiveId = if (isRpf9Group) rpf9SeriesIndex?.archiveId else null
+        val formatStr = resolvedFormatType()
+
+        val updatedStations = ArrayList<MediaItem>(stationList.size)
+        for (st in stationList) {
+            val title = st.mediaMetadata.title?.toString().orEmpty()
+            val entryKey = stationEntryKey(st)
+            val themeIconUri = themePack?.let {
+                DynamicThemeManager.resolveStationIconUri(it.stationIconUris, title)
+            }
+            val confIconUri = resolveRadioConfIconUri(entryKey, title)
+            val nativeIconUri = rpf9ArchiveId?.let { Rpf9TtpfIconLoader.getCachedIconUri(it, title) }
+            val resolvedStr = RadioConfIni.resolveIconUriPriority(
+                dynamicThemeEnabled = dynamicEnabled,
+                dynamicThemeIconUri = themeIconUri?.toString(),
+                radioConfIconUri = confIconUri?.toString(),
+                gen4NativeIconUri = nativeIconUri?.toString(),
+                isGen4Series = isRpf9Group
+            )
+            val resolvedUri = resolvedStr?.let { Uri.parse(it) }
+
+            val mergedExtras = Bundle().apply {
+                st.mediaMetadata.extras?.let { putAll(it) }
+                putString("media_id", st.mediaId)
+                putString("group_name", groupName)
+                putString("series_format", formatStr)
+                if (seriesSubEra.isNotBlank()) putString("series_sub_era", seriesSubEra)
+                putString(RadioConfIni.EXTRA_SERIES_ID, seriesId)
+                if (entryKey.isNotBlank()) putString(RadioConfIni.EXTRA_ENTRY_KEY, entryKey)
+            }
+
+            val metaBuilder = st.mediaMetadata.buildUpon()
+                .setSubtitle(groupName)
+                .setArtist(groupName)
+                .setAlbumTitle(groupName)
+                .setArtworkUri(resolvedUri)
+                .setExtras(mergedExtras)
+            updatedStations.add(st.buildUpon().setMediaMetadata(metaBuilder.build()).build())
+        }
+        stationList = updatedStations
+
+        if (::mediaItem.isInitialized) {
+            val resolvedLogoStr = RadioConfIni.resolveIconUriPriority(
+                dynamicThemeEnabled = dynamicEnabled,
+                dynamicThemeIconUri = themePack?.groupLogoUri?.toString(),
+                radioConfIconUri = (radioConfSeriesLogoUri ?: folderAutoLogoUri)?.toString(),
+                gen4NativeIconUri = null,
+                isGen4Series = false
+            )
+            val resolvedLogoUri = resolvedLogoStr?.let { Uri.parse(it) }
+            val groupExtras = Bundle().apply {
+                mediaItem.mediaMetadata.extras?.let { putAll(it) }
+                putString("media_id", mediaItem.mediaId)
+                putInt("station_count", stationList.size)
+                putString("series_format", formatStr)
+                if (seriesSubEra.isNotBlank()) putString("series_sub_era", seriesSubEra)
+                putString(RadioConfIni.EXTRA_SERIES_ID, seriesId)
+                putString(RadioConfIni.EXTRA_SERIES_FOLDER_URI, folderDoc.uri.toString())
+                radioConfUri?.let { putString(RadioConfIni.EXTRA_RADIOCONF_URI, it.toString()) }
+                putString(RadioConfIni.EXTRA_ICON_FOLDER, radioConfIconFolder)
+                putString(RadioConfIni.EXTRA_BASE_DISPLAY_NAME, baseDisplayName)
+                if (!customDisplayName.isNullOrBlank()) {
+                    putString(RadioConfIni.EXTRA_CUSTOM_DISPLAY_NAME, customDisplayName)
+                } else {
+                    remove(RadioConfIni.EXTRA_CUSTOM_DISPLAY_NAME)
+                }
+                if (radioConfSeriesLogoUri != null) {
+                    putString(RadioConfIni.EXTRA_SERIES_LOGO_URI, radioConfSeriesLogoUri.toString())
+                } else {
+                    remove(RadioConfIni.EXTRA_SERIES_LOGO_URI)
+                }
+            }
+            val updatedGroupMeta = mediaItem.mediaMetadata.buildUpon()
+                .setTitle(groupName)
+                .setDisplayTitle(groupName)
+                .setArtworkUri(resolvedLogoUri)
+                .setExtras(groupExtras)
+                .build()
+            mediaItem = mediaItem.buildUpon().setMediaMetadata(updatedGroupMeta).build()
         }
     }
 
     /**
      * Patches group logo & station icons from the already-warmed [DynamicThemeManager] cache
-     * without performing any SAF I/O. Returns `true` if any artwork URI changed.
+     * without performing any SAF I/O while preserving strict 4-tier icon priority.
+     * Returns `true` if any artwork URI changed.
      */
     fun applyThemeArtworkFromCache(ctx: Context): Boolean {
-        val pack = DynamicThemeManager.getCachedThemeForSeries(groupName) ?: return false
-        var changed = false
         val dynamicEnabled = DynamicThemeManager.isDynamicThemeEnabled(ctx)
-        if (::mediaItem.isInitialized && mediaItem.mediaMetadata.artworkUri == null && pack.groupLogoUri != null) {
-            val curMeta = mediaItem.mediaMetadata
-            val updatedMeta = curMeta.buildUpon().setArtworkUri(pack.groupLogoUri).build()
-            mediaItem = mediaItem.buildUpon().setMediaMetadata(updatedMeta).build()
-            changed = true
+        val pack = if (dynamicEnabled) {
+            DynamicThemeManager.getCachedThemeForSeries(groupName)
+                ?: DynamicThemeManager.getCachedThemeForSeries(baseDisplayName)
+        } else {
+            null
         }
-        val rpf9ArchiveId = rpf9SeriesIndex?.archiveId
+        var changed = false
+        if (::mediaItem.isInitialized) {
+            val curLogo = mediaItem.mediaMetadata.artworkUri
+            val preferredLogoStr = RadioConfIni.resolveIconUriPriority(
+                dynamicThemeEnabled = dynamicEnabled,
+                dynamicThemeIconUri = pack?.groupLogoUri?.toString(),
+                radioConfIconUri = (radioConfSeriesLogoUri ?: folderAutoLogoUri)?.toString(),
+                gen4NativeIconUri = null,
+                isGen4Series = false
+            )
+            val preferredLogo = preferredLogoStr?.let { Uri.parse(it) }
+            if (preferredLogo != curLogo) {
+                val updatedMeta = mediaItem.mediaMetadata.buildUpon().setArtworkUri(preferredLogo).build()
+                mediaItem = mediaItem.buildUpon().setMediaMetadata(updatedMeta).build()
+                changed = true
+            }
+        }
+        val rpf9ArchiveId = if (isRpf9Group) rpf9SeriesIndex?.archiveId else null
         val updatedList = ArrayList<MediaItem>(stationList.size)
         for (st in stationList) {
             val curUri = st.mediaMetadata.artworkUri
             val title = st.mediaMetadata.title?.toString().orEmpty()
-            val themeIconUri = DynamicThemeManager.resolveStationIconUri(pack.stationIconUris, title)
-            val preferredUri = if (isRpf9Group && rpf9ArchiveId != null) {
-                val nativeIconUri = Rpf9TtpfIconLoader.getCachedIconUri(rpf9ArchiveId, title)
-                if (dynamicEnabled) themeIconUri ?: nativeIconUri ?: curUri
-                else nativeIconUri ?: themeIconUri ?: curUri
-            } else {
-                curUri ?: themeIconUri
-            }
-            if (preferredUri != null && preferredUri != curUri) {
+            val entryKey = stationEntryKey(st)
+            val themeIconUri = pack?.let { DynamicThemeManager.resolveStationIconUri(it.stationIconUris, title) }
+            val confIconUri = resolveRadioConfIconUri(entryKey, title)
+            val nativeIconUri = rpf9ArchiveId?.let { Rpf9TtpfIconLoader.getCachedIconUri(it, title) }
+            val preferredStr = RadioConfIni.resolveIconUriPriority(
+                dynamicThemeEnabled = dynamicEnabled,
+                dynamicThemeIconUri = themeIconUri?.toString(),
+                radioConfIconUri = confIconUri?.toString(),
+                gen4NativeIconUri = nativeIconUri?.toString(),
+                isGen4Series = isRpf9Group
+            )
+            val preferredUri = preferredStr?.let { Uri.parse(it) }
+            if (preferredUri != curUri) {
                 val newMeta = st.mediaMetadata.buildUpon().setArtworkUri(preferredUri).build()
                 updatedList.add(st.buildUpon().setMediaMetadata(newMeta).build())
                 changed = true
@@ -2203,6 +2602,7 @@ init {
         }
 
         if (stationList.isNotEmpty()) {
+            folderAutoLogoUri = findFolderLogoUri(allFiles)
             val groupMeta = MediaMetadata.Builder()
                 .setTitle(groupName)
                 .setDisplayTitle(groupName)
@@ -2222,6 +2622,7 @@ init {
                 .build()
             mediaItem = MediaItem.Builder().setMediaId(mediaId).setMediaMetadata(groupMeta).build()
             isValid = true
+            syncAndApplyRadioConf(allFiles)
         }
     }
 
@@ -2448,6 +2849,7 @@ init {
         }
 
         if (stationList.isNotEmpty()) {
+            folderAutoLogoUri = findFolderLogoUri(allFiles)
             val groupMeta = MediaMetadata.Builder()
                 .setTitle(groupName)
                 .setDisplayTitle(groupName)
@@ -2467,6 +2869,7 @@ init {
                 .build()
             mediaItem = MediaItem.Builder().setMediaId(mediaId).setMediaMetadata(groupMeta).build()
             isValid = true
+            syncAndApplyRadioConf(allFiles)
         }
     }
 
@@ -2797,6 +3200,7 @@ init {
         }
 
         if (stationList.isNotEmpty()) {
+            folderAutoLogoUri = findFolderLogoUri(allFiles)
             val groupMeta = MediaMetadata.Builder()
                 .setTitle(groupName)
                 .setDisplayTitle(groupName)
@@ -2816,6 +3220,7 @@ init {
                 .build()
             mediaItem = MediaItem.Builder().setMediaId(mediaId).setMediaMetadata(groupMeta).build()
             isValid = true
+            syncAndApplyRadioConf(allFiles)
         }
     }
 
@@ -3114,7 +3519,8 @@ init {
         if (jsonString.isBlank()) return
         val jsonObj = JSONObject(jsonString)
         generation = try { jsonObj.getInt("generation") } catch (_: Exception) { -1 }
-        groupName = try { jsonObj.getString("name") } catch (_: Exception) { folderDoc.name ?: "" }
+        upstreamJsonName = try { jsonObj.getString("name").trim().takeIf { it.isNotEmpty() } } catch (_: Exception) { null }
+        groupName = upstreamJsonName ?: (folderDoc.name ?: "")
     }
 
     private fun getStationsList(folderDoc: DocumentFile): ArrayList<MediaItem> {
@@ -3379,7 +3785,14 @@ init {
             stations = cachedStations,
             folderFingerprint = cachedFolderFingerprint,
             seriesSubEra = seriesSubEra,
-            rpf9PackFiles = cachedRpf9Packs
+            rpf9PackFiles = cachedRpf9Packs,
+            seriesId = if (canonicalSeriesId.isBlank()) computeCanonicalSeriesId() else canonicalSeriesId,
+            baseDisplayName = baseDisplayName.ifBlank { groupName },
+            customDisplayName = customDisplayName,
+            seriesLogoUri = radioConfSeriesLogoUri?.toString(),
+            customIconUris = radioConfIconUris.mapValues { it.value.toString() },
+            radioConfUri = radioConfUri?.toString(),
+            radioConfIconFolder = radioConfIconFolder
         )
     }
 }

@@ -815,6 +815,7 @@ open class GTRadioMusicService : MediaLibraryService() {
                 .add(SessionCommand(ACTION_RELOAD_LIBRARY, Bundle.EMPTY))
                 .add(SessionCommand(SleepTimerLogic.ACTION_SET_SLEEP_TIMER, Bundle.EMPTY))
                 .add(SessionCommand(SleepTimerLogic.ACTION_CANCEL_SLEEP_TIMER, Bundle.EMPTY))
+                .add(SessionCommand(RadioConfIni.ACTION_UPDATE_SERIES_CONFIG, Bundle.EMPTY))
                 .add(SessionCommand("setActiveStationGroupId", Bundle.EMPTY))
                 .add(SessionCommand("setStreamMuted", Bundle.EMPTY))
                 .build()
@@ -919,6 +920,9 @@ open class GTRadioMusicService : MediaLibraryService() {
                 }
                 SleepTimerLogic.ACTION_CANCEL_SLEEP_TIMER -> {
                     cancelSleepTimer()
+                }
+                RadioConfIni.ACTION_UPDATE_SERIES_CONFIG -> {
+                    handleUpdateSeriesConfig(args)
                 }
             }
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -2904,24 +2908,128 @@ open class GTRadioMusicService : MediaLibraryService() {
         return items
     }
 
+    private fun handleUpdateSeriesConfig(args: Bundle) {
+        val groupId = args.getString(RadioConfIni.EXTRA_GROUP_ID)?.takeIf { it.isNotBlank() } ?: return
+        val updateDisplayName = args.getBoolean(RadioConfIni.EXTRA_UPDATE_DISPLAY_NAME, false)
+        val newCustomDisplayName = args.getString(RadioConfIni.EXTRA_CUSTOM_DISPLAY_NAME)
+        val updateSeriesLogo = args.getBoolean(RadioConfIni.EXTRA_UPDATE_SERIES_LOGO, false)
+        val newSeriesLogoUri = args.getString(RadioConfIni.EXTRA_SERIES_LOGO_URI)
+        val updateEntryIcon = args.getBoolean(RadioConfIni.EXTRA_UPDATE_ENTRY_ICON, false)
+        val entryKey = args.getString(RadioConfIni.EXTRA_ENTRY_KEY)
+        val newEntryIconUri = args.getString(RadioConfIni.EXTRA_ENTRY_ICON_URI)
+        val updatedConfUri = args.getString(RadioConfIni.EXTRA_RADIOCONF_URI)
+        val updatedIconFolder = args.getString(RadioConfIni.EXTRA_ICON_FOLDER)
+
+        serviceScope.launch(Dispatchers.IO) {
+            val targetGroup = synchronized(this@GTRadioMusicService) {
+                stationGroups.find { it.mediaItem.mediaId == groupId }
+            } ?: return@launch
+
+            targetGroup.applyLiveRadioConfUpdate(
+                ctx = applicationContext,
+                updateDisplayName = updateDisplayName,
+                newCustomDisplayName = newCustomDisplayName,
+                updateSeriesLogo = updateSeriesLogo,
+                newSeriesLogoUri = newSeriesLogoUri,
+                updateEntryIcon = updateEntryIcon,
+                entryKey = entryKey,
+                newEntryIconUri = newEntryIconUri,
+                updatedRadioConfUri = updatedConfUri,
+                updatedIconFolder = updatedIconFolder
+            )
+
+            val (snapshotGroups, rootUri, audioDirUri, topFolders) = synchronized(this@GTRadioMusicService) {
+                stationGroups.sortBy { it.groupName.lowercase(Locale.ROOT) }
+                fullStationList = ArrayList(stationGroups.flatMap { it.stationList })
+                QuadState(ArrayList(stationGroups), cachedUri.orEmpty(), cachedAudioDirUri, cachedTopLevelFolders)
+            }
+
+            // Refresh cached tracklist snapshot icons/name without forcing full archive re-index
+            TracklistCatalogCache.invalidateGroup(applicationContext, groupId)
+
+            if (rootUri.isNotBlank()) {
+                val themeDirUri = LibraryIndexCache.readCachedThemeDirUri(applicationContext, rootUri)
+                LibraryIndexCache.saveCache(
+                    context = applicationContext,
+                    rootUri = rootUri,
+                    groups = snapshotGroups,
+                    audioDirUri = audioDirUri,
+                    themeDirUri = themeDirUri,
+                    topLevelFolders = topFolders
+                )
+            }
+            GTRadioLogger.log("[RADIOCONF] Live-updated group '${targetGroup.groupName}' ($groupId) without rescan")
+            scheduleNotifyRootChildrenChanged(alsoNotifyParentId = groupId, delayMs = 20L)
+        }
+    }
+
+    private data class QuadState(
+        val groups: List<StationGroup>,
+        val rootUri: String,
+        val audioDirUri: String,
+        val topFolders: List<String>
+    )
+
+    private fun resolveSeriesItemIconUri(
+        group: StationGroup,
+        archiveId: String?,
+        vararg keys: String?
+    ): Uri? {
+        val dynamicEnabled = DynamicThemeManager.isDynamicThemeEnabled(applicationContext)
+        val primaryLabel = keys.firstOrNull { !it.isNullOrBlank() } ?: ""
+        val themeUri = if (dynamicEnabled && primaryLabel.isNotBlank()) {
+            DynamicThemeManager.resolveStationIconUriForSeries(applicationContext, group.groupName, primaryLabel)
+                ?: DynamicThemeManager.resolveStationIconUriForSeries(applicationContext, group.baseDisplayName, primaryLabel)
+        } else {
+            null
+        }
+        val confUri = group.resolveRadioConfIconUri(*keys)
+        val nativeUri = if (group.isRpf9Group && !archiveId.isNullOrBlank()) {
+            Rpf9TtpfIconLoader.getCachedIconUri(archiveId, *keys)
+        } else {
+            null
+        }
+        val resolved = RadioConfIni.resolveIconUriPriority(
+            dynamicThemeEnabled = dynamicEnabled,
+            dynamicThemeIconUri = themeUri?.toString(),
+            radioConfIconUri = confUri?.toString(),
+            gen4NativeIconUri = nativeUri?.toString(),
+            isGen4Series = group.isRpf9Group
+        )
+        return resolved?.let { Uri.parse(it) }
+    }
+
     private fun resolveRpf9OrThemeIconUri(
         seriesTitle: String,
         archiveId: String?,
         vararg keys: String?
     ): Uri? {
+        val matchedGroup = synchronized(this) {
+            stationGroups.find { it.groupName.equals(seriesTitle, ignoreCase = true) }
+        }
+        if (matchedGroup != null) {
+            return resolveSeriesItemIconUri(matchedGroup, archiveId, *keys)
+        }
+        val dynamicEnabled = DynamicThemeManager.isDynamicThemeEnabled(applicationContext)
         val primaryLabel = keys.firstOrNull { !it.isNullOrBlank() } ?: ""
-        if (DynamicThemeManager.isDynamicThemeEnabled(applicationContext) && primaryLabel.isNotBlank()) {
-            DynamicThemeManager.resolveStationIconUriForSeries(applicationContext, seriesTitle, primaryLabel)
-                ?.let { return it }
-        }
-        if (!archiveId.isNullOrBlank()) {
-            Rpf9TtpfIconLoader.getCachedIconUri(archiveId, *keys)?.let { return it }
-        }
-        return if (primaryLabel.isNotBlank()) {
+        val themeUri = if (dynamicEnabled && primaryLabel.isNotBlank()) {
             DynamicThemeManager.resolveStationIconUriForSeries(applicationContext, seriesTitle, primaryLabel)
         } else {
             null
         }
+        val nativeUri = if (!archiveId.isNullOrBlank()) {
+            Rpf9TtpfIconLoader.getCachedIconUri(archiveId, *keys)
+        } else {
+            null
+        }
+        val resolved = RadioConfIni.resolveIconUriPriority(
+            dynamicThemeEnabled = dynamicEnabled,
+            dynamicThemeIconUri = themeUri?.toString(),
+            radioConfIconUri = null,
+            gen4NativeIconUri = nativeUri?.toString(),
+            isGen4Series = !archiveId.isNullOrBlank()
+        )
+        return resolved?.let { Uri.parse(it) }
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -2971,7 +3079,7 @@ open class GTRadioMusicService : MediaLibraryService() {
                     if (st is TracklistCapableStation && st.supportsTracklist()) {
                         val tracks = st.getCleanTracks()
                         val stIconUri = stMedia.mediaMetadata.artworkUri
-                            ?: resolveRpf9OrThemeIconUri(group.groupName, rpf9Index?.archiveId, st.stationName)
+                            ?: resolveSeriesItemIconUri(group, rpf9Index?.archiveId, group.stationEntryKey(stMedia), st.stationName)
                         TracklistCatalogCache.CachedCatalogStation(
                             mediaId = stId,
                             stationName = st.stationName,
@@ -2989,8 +3097,13 @@ open class GTRadioMusicService : MediaLibraryService() {
         val cachedTalkShows = talkShows.map { (station, showPair) ->
             val (show, eps) = showPair
             val totalDurSec = eps.sumOf { station.getTalkEpisodeDurationSec(it.audioKey) ?: it.durationSec }
-            val talkShowIconUri = station.mediaItem.mediaMetadata.artworkUri
-                ?: resolveRpf9OrThemeIconUri(group.groupName, rpf9Index?.archiveId, show.stationLabel)
+            val talkShowIconUri = resolveSeriesItemIconUri(
+                group = group,
+                archiveId = rpf9Index?.archiveId,
+                show.showId,
+                show.showTitle,
+                show.stationLabel
+            ) ?: station.mediaItem.mediaMetadata.artworkUri
             TracklistCatalogCache.CachedCatalogTalkShow(
                 stationMediaId = station.mediaId,
                 showId = show.showId,
@@ -3025,11 +3138,11 @@ open class GTRadioMusicService : MediaLibraryService() {
             val showHost = enrichment?.host?.trim().orEmpty()
             val showDesc = enrichment?.description?.trim().orEmpty()
             val totalDurSec = show.episodes.sumOf { ((it.durationMs + 500L) / 1000L).toInt() }
-            val podIconUri = resolveRpf9OrThemeIconUri(
-                seriesTitle = group.groupName,
+            val podIconUri = resolveSeriesItemIconUri(
+                group = group,
                 archiveId = rpf9Index?.archiveId,
-                show.displayName,
-                show.channelId
+                show.channelId,
+                show.displayName
             )
             val cachedEps = show.episodes.mapIndexed { idx, clip ->
                 val resolved = Rpf9MetadataRepository.resolvePodcastEpisodeMeta(rpf9Index!!, show, idx)
@@ -3069,11 +3182,11 @@ open class GTRadioMusicService : MediaLibraryService() {
                 totalTracks == 1 -> "1 mix"
                 else -> "$totalTracks tracks"
             }
-            val mixIconUri = resolveRpf9OrThemeIconUri(
-                seriesTitle = group.groupName,
+            val mixIconUri = resolveSeriesItemIconUri(
+                group = group,
                 archiveId = rpf9Index?.archiveId,
-                mix.displayName,
-                mix.channelId
+                mix.channelId,
+                mix.displayName
             )
             val mixTracks = Rpf9CollectionTracklistStation.forClubMix(
                 stationGroupId = rawGroupId,
@@ -3140,16 +3253,22 @@ open class GTRadioMusicService : MediaLibraryService() {
         val items = ArrayList<MediaItem>(
             snap.stations.size + snap.talkShows.size + snap.podcastShows.size + snap.virtualCollections.size + 4
         )
+        val rpf9ArchiveId = if (group.isRpf9Group) group.rpf9SeriesIndex?.archiveId else null
         for (st in snap.stations) {
             val trackCount = st.tracks.size
+            val liveSt = group.stationList.find { it.mediaId == st.mediaId }
+            val entryKey = liveSt?.let { group.stationEntryKey(it) } ?: RadioConfIni.normalizeEntryKey(st.stationName)
             val extras = Bundle().apply {
                 putString(TracklistContract.EXTRA_ITEM_TYPE, TracklistContract.ITEM_TYPE_STATION)
                 putString(TracklistContract.EXTRA_STATION_ID, st.mediaId)
                 putString(TracklistContract.EXTRA_STATION_NAME, st.stationName)
                 putInt(TracklistContract.EXTRA_STATION_TRACK_COUNT, trackCount)
                 putInt(TracklistContract.EXTRA_TRACK_COUNT, trackCount)
+                if (entryKey.isNotBlank()) putString(RadioConfIni.EXTRA_ENTRY_KEY, entryKey)
             }
-            val iconUri = st.iconUri?.let { Uri.parse(it) }
+            val iconUri = liveSt?.mediaMetadata?.artworkUri
+                ?: resolveSeriesItemIconUri(group, rpf9ArchiveId, entryKey, st.stationName)
+                ?: st.iconUri?.let { Uri.parse(it) }
             val meta = MediaMetadata.Builder()
                 .setTitle(st.stationName)
                 .setSubtitle("$trackCount tracks")
@@ -3183,6 +3302,7 @@ open class GTRadioMusicService : MediaLibraryService() {
                     .build()
             )
             for (show in snap.talkShows) {
+                val entryKey = RadioConfIni.normalizeEntryKey(show.showId).ifEmpty { RadioConfIni.normalizeEntryKey(show.showTitle) }
                 val extras = Bundle().apply {
                     putString(TracklistContract.EXTRA_ITEM_TYPE, TracklistContract.ITEM_TYPE_TALK_SHOW)
                     putString(TracklistContract.EXTRA_STATION_ID, show.stationMediaId)
@@ -3193,11 +3313,13 @@ open class GTRadioMusicService : MediaLibraryService() {
                         putString(TracklistContract.EXTRA_SHOW_DESCRIPTION, show.description)
                     }
                     putString(TracklistContract.EXTRA_STATION_LABEL, show.stationLabel)
-                    putString("series_title", snap.groupName)
+                    putString("series_title", group.groupName)
                     putInt(TracklistContract.EXTRA_EPISODE_COUNT, show.episodes.size)
                     putInt(TracklistContract.EXTRA_TOTAL_DURATION_SEC, show.totalDurationSec)
+                    if (entryKey.isNotBlank()) putString(RadioConfIni.EXTRA_ENTRY_KEY, entryKey)
                 }
-                val iconUri = show.iconUri?.let { Uri.parse(it) }
+                val iconUri = resolveSeriesItemIconUri(group, rpf9ArchiveId, show.showId, show.showTitle, show.stationLabel)
+                    ?: show.iconUri?.let { Uri.parse(it) }
                 val meta = MediaMetadata.Builder()
                     .setTitle(show.showTitle)
                     .setSubtitle(show.host.ifBlank { show.stationLabel })
@@ -3234,6 +3356,7 @@ open class GTRadioMusicService : MediaLibraryService() {
             )
             for (show in snap.podcastShows) {
                 val epWord = if (show.episodes.size == 1) "Episode" else "Episodes"
+                val entryKey = RadioConfIni.normalizeEntryKey(show.channelId).ifEmpty { RadioConfIni.normalizeEntryKey(show.displayName) }
                 val extras = Bundle().apply {
                     putString(TracklistContract.EXTRA_ITEM_TYPE, TracklistContract.ITEM_TYPE_TALK_SHOW)
                     putBoolean(TracklistContract.EXTRA_IS_PODCAST_EPISODE, true)
@@ -3245,11 +3368,13 @@ open class GTRadioMusicService : MediaLibraryService() {
                         putString(TracklistContract.EXTRA_SHOW_DESCRIPTION, show.description)
                     }
                     putString(TracklistContract.EXTRA_STATION_LABEL, show.displayName)
-                    putString("series_title", snap.groupName)
+                    putString("series_title", group.groupName)
                     putInt(TracklistContract.EXTRA_EPISODE_COUNT, show.episodes.size)
                     putInt(TracklistContract.EXTRA_TOTAL_DURATION_SEC, show.totalDurationSec)
+                    if (entryKey.isNotBlank()) putString(RadioConfIni.EXTRA_ENTRY_KEY, entryKey)
                 }
-                val iconUri = show.iconUri?.let { Uri.parse(it) }
+                val iconUri = resolveSeriesItemIconUri(group, rpf9ArchiveId, show.channelId, show.displayName)
+                    ?: show.iconUri?.let { Uri.parse(it) }
                 val meta = MediaMetadata.Builder()
                     .setTitle(show.displayName)
                     .setSubtitle(show.host.ifBlank { "${show.episodes.size} $epWord" })
@@ -3287,14 +3412,17 @@ open class GTRadioMusicService : MediaLibraryService() {
             )
             for (mix in clubMixes) {
                 val totalTracks = mix.tracks.size
+                val mixKey = RadioConfIni.normalizeEntryKey(mix.virtualMediaId.substringAfter('|', mix.displayName))
                 val extras = Bundle().apply {
                     putString(TracklistContract.EXTRA_ITEM_TYPE, TracklistContract.ITEM_TYPE_STATION)
                     putString(TracklistContract.EXTRA_STATION_ID, mix.virtualMediaId)
                     putString(TracklistContract.EXTRA_STATION_NAME, mix.displayName)
                     putInt(TracklistContract.EXTRA_STATION_TRACK_COUNT, totalTracks)
                     putInt(TracklistContract.EXTRA_TRACK_COUNT, totalTracks)
+                    if (mixKey.isNotBlank()) putString(RadioConfIni.EXTRA_ENTRY_KEY, mixKey)
                 }
-                val iconUri = mix.iconUri?.let { Uri.parse(it) }
+                val iconUri = resolveSeriesItemIconUri(group, rpf9ArchiveId, mixKey, mix.displayName)
+                    ?: mix.iconUri?.let { Uri.parse(it) }
                 val meta = MediaMetadata.Builder()
                     .setTitle(mix.displayName)
                     .setSubtitle(mix.subtitle)
@@ -3592,11 +3720,11 @@ open class GTRadioMusicService : MediaLibraryService() {
                 val channelId = mediaId.removePrefix(TracklistContract.RPF9_MIX_STATION_PREFIX)
                     .substringAfter('|', "")
                 val mix = rpf9Index.getMixByChannelId(channelId) ?: return null
-                val iconUri = resolveRpf9OrThemeIconUri(
-                    seriesTitle = group.groupName,
+                val iconUri = resolveSeriesItemIconUri(
+                    group = group,
                     archiveId = rpf9Index.archiveId,
-                    mix.displayName,
-                    mix.channelId
+                    mix.channelId,
+                    mix.displayName
                 )
                 return Rpf9CollectionTracklistStation.forClubMix(
                     stationGroupId = group.mediaItem.mediaId,

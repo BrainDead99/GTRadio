@@ -280,4 +280,26 @@
             android:contentDescription="@null"
             android:src="@drawable/ic_revamped_back_24" />
     </FrameLayout>
+
+    <!-- Floating translucent circular Customize Icon button positioned safely below statusBars inset -->
+    <FrameLayout
+        android:id="@+id/showDetailEditBtn"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="14dp"
+        android:layout_marginEnd="20dp"
+        android:background="@drawable/bg_revamped_circle_btn"
+        android:clickable="true"
+        android:contentDescription="@string/hub_content_desc_edit"
+        android:elevation="6dp"
+        android:focusable="true">
+
+        <ImageView
+            android:layout_width="19dp"
+            android:layout_height="19dp"
+            android:layout_gravity="center"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_revamped_edit_20" />
+    </FrameLayout>
 </FrameLayout>

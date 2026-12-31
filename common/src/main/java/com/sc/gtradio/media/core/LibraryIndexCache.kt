@@ -30,7 +30,7 @@ object LibraryIndexCache {
     private const val CACHE_FILE_NAME = "library_index_cache.bin"
     private const val LEGACY_JSON_FILE_NAME = "library_index_cache.json"
     internal const val CACHE_MAGIC = 0x4C494243 // "LIBC"
-    const val CACHE_VERSION = 7
+    const val CACHE_VERSION = 8
 
     // ── Data classes ────────────────────────────────────────────────────
 
@@ -79,7 +79,14 @@ object LibraryIndexCache {
         val stations: List<CachedStationDescriptor>,
         val folderFingerprint: String = "",
         val seriesSubEra: String = "",
-        val rpf9PackFiles: List<CachedRpf9PackFile> = emptyList()
+        val rpf9PackFiles: List<CachedRpf9PackFile> = emptyList(),
+        val seriesId: String = "",
+        val baseDisplayName: String = "",
+        val customDisplayName: String? = null,
+        val seriesLogoUri: String? = null,
+        val customIconUris: Map<String, String> = emptyMap(),
+        val radioConfUri: String? = null,
+        val radioConfIconFolder: String = RadioConfIni.DEFAULT_ICON_FOLDER
     )
 
     data class CachedStationDescriptor(
@@ -336,13 +343,32 @@ object LibraryIndexCache {
         val allStations = ArrayList<MediaItem>()
 
         for (group in cache.groups) {
-            val cleanGroupName = StationGroup.cleanFolderDisplayName(group.groupName, group.groupName)
+            val cleanGroupName = group.customDisplayName?.takeIf { it.isNotBlank() }
+                ?: StationGroup.cleanFolderDisplayName(group.groupName, group.groupName)
+            val resolvedSeriesId = group.seriesId.ifBlank {
+                RadioConfIni.canonicalSeriesId(group.seriesSubEra, group.formatType, group.generation, group.gameCode)
+            }
             val groupExtras = Bundle().apply {
                 putString("media_id", group.groupId)
                 putString("series_format", group.formatType)
                 putInt("station_count", group.stations.size)
                 if (group.seriesSubEra.isNotBlank()) {
                     putString("series_sub_era", group.seriesSubEra)
+                }
+                putString(RadioConfIni.EXTRA_SERIES_ID, resolvedSeriesId)
+                if (group.folderUri.isNotBlank()) {
+                    putString(RadioConfIni.EXTRA_SERIES_FOLDER_URI, group.folderUri)
+                }
+                group.radioConfUri?.takeIf { it.isNotBlank() }?.let {
+                    putString(RadioConfIni.EXTRA_RADIOCONF_URI, it)
+                }
+                putString(RadioConfIni.EXTRA_ICON_FOLDER, group.radioConfIconFolder.ifBlank { RadioConfIni.DEFAULT_ICON_FOLDER })
+                putString(RadioConfIni.EXTRA_BASE_DISPLAY_NAME, group.baseDisplayName.ifBlank { cleanGroupName })
+                group.customDisplayName?.takeIf { it.isNotBlank() }?.let {
+                    putString(RadioConfIni.EXTRA_CUSTOM_DISPLAY_NAME, it)
+                }
+                group.seriesLogoUri?.takeIf { it.isNotBlank() }?.let {
+                    putString(RadioConfIni.EXTRA_SERIES_LOGO_URI, it)
                 }
             }
             val groupMeta = MediaMetadata.Builder()
@@ -540,6 +566,13 @@ object LibraryIndexCache {
         w.writeNullableString(g.logoUri)
         w.writeString(g.folderFingerprint)
         w.writeString(g.seriesSubEra)
+        w.writeString(g.seriesId)
+        w.writeString(g.baseDisplayName)
+        w.writeNullableString(g.customDisplayName)
+        w.writeNullableString(g.seriesLogoUri)
+        w.writeStringMap(g.customIconUris)
+        w.writeNullableString(g.radioConfUri)
+        w.writeString(g.radioConfIconFolder)
 
         w.writeStringMap(g.rawStreamUris)
         w.writeStringMap(g.sharedUris)
@@ -577,7 +610,6 @@ object LibraryIndexCache {
     private fun readGroup(r: BinReader): CachedGroupDescriptor {
         val groupId = r.readString()
         val rawGroupName = r.readString()
-        val groupName = StationGroup.cleanFolderDisplayName(rawGroupName, rawGroupName)
         val folderUri = r.readString()
         val formatType = r.readString()
         val generation = r.readInt()
@@ -586,6 +618,15 @@ object LibraryIndexCache {
         val logoUri = r.readNullableString()
         val folderFingerprint = r.readString()
         val seriesSubEra = r.readString()
+        val seriesId = r.readString()
+        val baseDisplayName = r.readString()
+        val customDisplayName = r.readNullableString()
+        val seriesLogoUri = r.readNullableString()
+        val customIconUris = r.readStringMap()
+        val radioConfUri = r.readNullableString()
+        val radioConfIconFolder = r.readString().ifBlank { RadioConfIni.DEFAULT_ICON_FOLDER }
+        val groupName = customDisplayName?.takeIf { it.isNotBlank() }
+            ?: StationGroup.cleanFolderDisplayName(rawGroupName, rawGroupName)
 
         val rawStreamUris = r.readStringMap()
         val sharedUris = r.readStringMap()
@@ -632,7 +673,14 @@ object LibraryIndexCache {
             stations = stations,
             folderFingerprint = folderFingerprint,
             seriesSubEra = seriesSubEra,
-            rpf9PackFiles = rpf9PackFiles
+            rpf9PackFiles = rpf9PackFiles,
+            seriesId = seriesId,
+            baseDisplayName = baseDisplayName,
+            customDisplayName = customDisplayName,
+            seriesLogoUri = seriesLogoUri,
+            customIconUris = customIconUris,
+            radioConfUri = radioConfUri,
+            radioConfIconFolder = radioConfIconFolder
         )
     }
 

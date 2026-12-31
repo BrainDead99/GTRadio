@@ -204,6 +204,19 @@
                         android:textSize="13.5sp" />
                 </LinearLayout>
 
+                <!-- Concise reassuring folder write-access disclaimer for radioconf.ini & icons/ -->
+                <TextView
+                    android:id="@+id/welcomeWritePermissionNote"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginHorizontal="6dp"
+                    android:layout_marginTop="10dp"
+                    android:gravity="center"
+                    android:lineSpacingExtra="3dp"
+                    android:text="@string/welcome_write_permission_notice"
+                    android:textColor="#5B5570"
+                    android:textSize="12sp" />
+
                 <View
                     android:layout_width="match_parent"
                     android:layout_height="0dp"

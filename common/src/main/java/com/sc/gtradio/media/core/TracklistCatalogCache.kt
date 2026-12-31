@@ -142,6 +142,18 @@ object TracklistCatalogCache {
         return writeToFile(cacheFile(context, snapshot.groupId), snapshot)
     }
 
+    fun invalidateGroup(context: Context, groupId: String) {
+        val prev = memoryByGroupId.remove(groupId)
+        if (prev != null) {
+            for (st in prev.stations) memoryTracksByStationId.remove(st.mediaId)
+            for (vc in prev.virtualCollections) memoryTracksByStationId.remove(vc.virtualMediaId)
+        }
+        runCatching {
+            val f = cacheFile(context, groupId)
+            if (f.exists()) f.delete()
+        }
+    }
+
     fun invalidateAll(context: Context) {
         memoryByGroupId.clear()
         memoryTracksByStationId.clear()

@@ -1575,6 +1575,19 @@ object DynamicThemeManager {
         )
     }
 
+    fun invalidateBitmapUri(uri: Uri?) {
+        if (uri == null) return
+        val prefix = "${uri}_"
+        synchronized(iconCache) {
+            val snap = iconCache.snapshot()
+            for (k in snap.keys) {
+                if (k.startsWith(prefix)) {
+                    iconCache.remove(k)
+                }
+            }
+        }
+    }
+
     fun getCachedBitmap(uri: Uri?, maxDim: Int = 512): Bitmap? {
         if (uri == null) return null
         val key = "${uri}_$maxDim"
@@ -1608,19 +1621,34 @@ object DynamicThemeManager {
             }
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            var sample = 1
-            while (bounds.outWidth / sample > maxDim * 2 || bounds.outHeight / sample > maxDim * 2) {
-                sample *= 2
+            // Decode Bounds Guard: reject corrupted or non-image files cleanly
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                return null
             }
-            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            var sample = 1
+            if (maxDim > 0) {
+                while (bounds.outWidth / sample > maxDim * 2 || bounds.outHeight / sample > maxDim * 2) {
+                    sample *= 2
+                }
+            }
+            var bmp: Bitmap? = null
+            var curSample = sample
+            while (bmp == null && curSample <= 16) {
+                try {
+                    val opts = BitmapFactory.Options().apply { inSampleSize = curSample }
+                    bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                    break
+                } catch (_: OutOfMemoryError) {
+                    curSample *= 2
+                }
+            }
             if (bmp != null) {
                 synchronized(iconCache) {
                     iconCache.put(key, bmp)
                 }
             }
             bmp
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }

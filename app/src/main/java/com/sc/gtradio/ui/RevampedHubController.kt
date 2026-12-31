@@ -41,6 +41,8 @@ import com.sc.gtradio.media.PlaybackMode
 import com.sc.gtradio.media.artwork.AlbumArtDownloader
 import com.sc.gtradio.media.core.LiveOnAirBadgeState
 import com.sc.gtradio.media.core.LiveOnAirTrackSlot
+import com.sc.gtradio.media.core.RadioConfIni
+import com.sc.gtradio.media.core.RadioConfKeySpec
 import com.sc.gtradio.media.core.RadioSegmentType
 import com.sc.gtradio.media.core.RadioTelemetryBridge
 import com.sc.gtradio.media.core.RevampedHubLogic
@@ -109,34 +111,45 @@ class RevampedHubController(
     private val lastSyncedLiveContent = HashMap<String, Pair<Long, LiveOnAirBadgeState>>()
     private val activeMarqueeViews = ArrayList<TextView>(8)
 
-    // Extension hooks wired by GroupList (Detail pages & Expanded Fullscreen Player)
+    // Extension hooks wired by GroupList (Detail pages, Expanded Fullscreen Player & Customization Editor)
     var onOpenMusicStationDetail: ((RevampedTracklistStationItem, View?) -> Unit)? = null
     var onOpenShowDetail: ((RevampedShowItem, View?) -> Unit)? = null
     var onExpandMiniPlayer: (() -> Unit)? = null
     var onMiniPlayerDragStart: (() -> Unit)? = null
     var onMiniPlayerDragProgress: ((Float) -> Unit)? = null
     var onMiniPlayerDragEnd: ((Float) -> Unit)? = null
+    var onCustomizeSeries: ((SeriesCustomizationTarget) -> Unit)? = null
+    var onCustomizeItem: ((ItemCustomizationTarget) -> Unit)? = null
 
-    private val libraryCardsAdapter = RevampedLibraryCardsAdapter { series, anchor ->
-        openDrillDown(series.groupId, RevampedDrillDownMode.RADIO, anchor)
-    }
+    private val libraryCardsAdapter = RevampedLibraryCardsAdapter(
+        imageScope = scope,
+        onSeriesClicked = { series, anchor ->
+            openDrillDown(series.groupId, RevampedDrillDownMode.RADIO, anchor)
+        },
+        onSeriesLongClicked = { series ->
+            buildSeriesCustomizationTarget(series.groupId)?.let { onCustomizeSeries?.invoke(it) }
+        }
+    )
 
     private val radioFeedAdapter = RevampedFeedAdapter(
         imageScope = scope,
         onSeriesDrillDown = { gid, mode, anchor -> openDrillDown(gid, mode, anchor) },
-        onCardClicked = { card, anchor -> handleGridCardClick(card, anchor) }
+        onCardClicked = { card, anchor -> handleGridCardClick(card, anchor) },
+        onCardLongClicked = { card -> handleGridCardLongClick(card) }
     )
 
     private val tracklistFeedAdapter = RevampedFeedAdapter(
         imageScope = scope,
         onSeriesDrillDown = { gid, mode, anchor -> openDrillDown(gid, mode, anchor) },
-        onCardClicked = { card, anchor -> handleGridCardClick(card, anchor) }
+        onCardClicked = { card, anchor -> handleGridCardClick(card, anchor) },
+        onCardLongClicked = { card -> handleGridCardLongClick(card) }
     )
 
     private val drillDownAdapter = RevampedFeedAdapter(
         imageScope = scope,
         onSeriesDrillDown = { gid, mode, anchor -> openDrillDown(gid, mode, anchor) },
-        onCardClicked = { card, anchor -> handleGridCardClick(card, anchor) }
+        onCardClicked = { card, anchor -> handleGridCardClick(card, anchor) },
+        onCardLongClicked = { card -> handleGridCardLongClick(card) }
     )
 
     val detailHostContainer: FrameLayout get() = binding.revampedDetailHost
@@ -203,6 +216,12 @@ class RevampedHubController(
         RevampedArtworkLoader.attachSpringPress(binding.drillDownBackBtn, 0.92f)
         binding.drillDownBackBtn.setOnClickListener {
             closeDrillDown()
+        }
+        RevampedArtworkLoader.attachSpringPress(binding.drillDownEditBtn, 0.92f)
+        binding.drillDownEditBtn.setOnClickListener {
+            openDrillDownGroupId?.let { gid ->
+                buildSeriesCustomizationTarget(gid)?.let { onCustomizeSeries?.invoke(it) }
+            }
         }
 
         binding.hubSegmentedTabs.setTabs(
@@ -408,6 +427,16 @@ class RevampedHubController(
             val indexing = extras?.getBoolean("is_indexing", false) == true
             val subEra = extras?.getString("series_sub_era").orEmpty()
             val format = extras?.getString("series_format").orEmpty()
+            val seriesId = extras?.getString(RadioConfIni.EXTRA_SERIES_ID)
+                ?.takeIf { it.isNotBlank() }
+                ?: RadioConfIni.canonicalSeriesId(seriesSubEra = subEra, formatType = format)
+            val folderUri = extras?.getString(RadioConfIni.EXTRA_SERIES_FOLDER_URI).orEmpty()
+            val baseName = extras?.getString(RadioConfIni.EXTRA_BASE_DISPLAY_NAME).orEmpty().ifBlank { title }
+            val customName = extras?.getString(RadioConfIni.EXTRA_CUSTOM_DISPLAY_NAME)?.takeIf { it.isNotBlank() }
+            val radioConfUri = extras?.getString(RadioConfIni.EXTRA_RADIOCONF_URI)?.takeIf { it.isNotBlank() }
+            val iconFolder = extras?.getString(RadioConfIni.EXTRA_ICON_FOLDER)
+                ?.takeIf { it.isNotBlank() }
+                ?: RadioConfIni.DEFAULT_ICON_FOLDER
             val reportedCount = extras?.getInt("station_count", -1) ?: -1
             val logoUri = item.mediaMetadata.artworkUri
             val existing = seriesMap[gid]
@@ -423,9 +452,15 @@ class RevampedHubController(
             seriesMap[gid] = existing?.copy(
                 seriesName = title,
                 isIndexing = indexing,
-                logoUri = logoUri ?: existing.logoUri,
+                logoUri = logoUri,
                 seriesSubEra = subEra.ifBlank { existing.seriesSubEra },
                 seriesFormat = format.ifBlank { existing.seriesFormat },
+                seriesId = seriesId.ifBlank { existing.seriesId },
+                folderUri = folderUri.ifBlank { existing.folderUri },
+                baseDisplayName = baseName.ifBlank { existing.baseDisplayName },
+                customDisplayName = customName,
+                radioConfUri = radioConfUri ?: existing.radioConfUri,
+                iconFolder = iconFolder,
                 knownStationCount = preservedCount
             ) ?: RevampedSeriesCatalog(
                 groupId = gid,
@@ -434,19 +469,26 @@ class RevampedHubController(
                 logoUri = logoUri,
                 seriesSubEra = subEra,
                 seriesFormat = format,
+                seriesId = seriesId,
+                folderUri = folderUri,
+                baseDisplayName = baseName,
+                customDisplayName = customName,
+                radioConfUri = radioConfUri,
+                iconFolder = iconFolder,
                 knownStationCount = preservedCount
             )
 
-            // Only fetch live stations when not already hydrated (or when indexing just finished)
+            // Only fetch live stations when not already hydrated (or when indexing/title changed)
             val needsLiveFetch = gid !in fetchedLiveGroups ||
                 existing == null ||
                 existing.liveStations.isEmpty() ||
-                existing.isIndexing != indexing
+                existing.isIndexing != indexing ||
+                existing.seriesName != title
             if (needsLiveFetch) {
                 fetchLiveStationsForSeries(gid, title)
             }
             if (!indexing) {
-                fetchTracklistForSeries(gid, title, force = existing?.isIndexing == true)
+                fetchTracklistForSeries(gid, title, force = existing?.isIndexing == true || existing?.seriesName != title)
             }
         }
 
@@ -463,6 +505,9 @@ class RevampedHubController(
                     val stExtras = st.mediaMetadata.extras
                     val subEra = stExtras?.getString("series_sub_era").orEmpty()
                     val format = stExtras?.getString("series_format").orEmpty()
+                    val confKey = stExtras?.getString(RadioConfIni.EXTRA_ENTRY_KEY)
+                        ?.takeIf { it.isNotBlank() }
+                        ?: RadioConfIni.normalizeEntryKey(name)
                     val info = StationInfoRepository.lookup(
                         context = context.applicationContext,
                         stationName = name,
@@ -485,7 +530,8 @@ class RevampedHubController(
                         djHost = djHost,
                         genre = formattedGenre,
                         seriesSubEra = subEra,
-                        seriesFormat = format
+                        seriesFormat = format,
+                        radioConfKey = confKey
                     )
                 }
                 withContext(Dispatchers.Main.immediate) {
@@ -501,6 +547,11 @@ class RevampedHubController(
                         liveStationsLoaded = true,
                         liveStations = preservedStations
                     )
+                    // Keep Home sampled Tune In Now cards synchronized with updated icons/titles
+                    if (sampledTuneIn.isNotEmpty()) {
+                        val byId = preservedStations.associateBy { it.mediaId }
+                        sampledTuneIn = sampledTuneIn.map { old -> byId[old.mediaId] ?: old }
+                    }
                     scheduleRenderVisibleSurfaces()
                 }
             }
@@ -550,6 +601,9 @@ class RevampedHubController(
                             val network = extras?.getString(TracklistContract.EXTRA_STATION_LABEL).orEmpty()
                             val desc = extras?.getString(TracklistContract.EXTRA_SHOW_DESCRIPTION)
                                 ?: meta.description?.toString().orEmpty()
+                            val confKey = extras?.getString(RadioConfIni.EXTRA_ENTRY_KEY)
+                                ?.takeIf { it.isNotBlank() }
+                                ?: RadioConfIni.normalizeEntryKey(id.substringAfterLast("::", meta.title?.toString().orEmpty()))
                             val show = RevampedShowItem(
                                 showBrowseId = id,
                                 groupId = groupId,
@@ -563,7 +617,8 @@ class RevampedHubController(
                                 isPodcast = isPod,
                                 iconUri = meta.artworkUri,
                                 seriesSubEra = seriesSubEra,
-                                seriesFormat = seriesFormat
+                                seriesFormat = seriesFormat,
+                                radioConfKey = confKey
                             )
                             if (isPod) podList.add(show) else talkList.add(show)
                         }
@@ -590,6 +645,9 @@ class RevampedHubController(
                                     ?: RevampedHubLogic.formatMusicStationTrackSubtitle("Ambient", trackCount)
                                 else -> RevampedHubLogic.formatMusicStationTrackSubtitle(genre, trackCount)
                             }
+                            val confKey = extras?.getString(RadioConfIni.EXTRA_ENTRY_KEY)
+                                ?.takeIf { it.isNotBlank() }
+                                ?: RadioConfIni.normalizeEntryKey(stName)
                             val entry = RevampedTracklistStationItem(
                                 stationBrowseId = id,
                                 rawStationId = rawStationId,
@@ -602,7 +660,8 @@ class RevampedHubController(
                                 iconUri = meta.artworkUri,
                                 sectionKind = currentSection,
                                 seriesSubEra = seriesSubEra,
-                                seriesFormat = seriesFormat
+                                seriesFormat = seriesFormat,
+                                radioConfKey = confKey
                             )
                             when (currentSection) {
                                 "MIX" -> mixList.add(entry)
@@ -623,6 +682,10 @@ class RevampedHubController(
                         podcastShows = podList,
                         tracklistLoaded = true
                     )
+                    if (sampledFeaturedShows.isNotEmpty()) {
+                        val showsById = (podList + talkList).associateBy { it.showBrowseId }
+                        sampledFeaturedShows = sampledFeaturedShows.map { old -> showsById[old.showBrowseId] ?: old }
+                    }
                     scheduleRenderVisibleSurfaces()
                 }
             }
@@ -1159,6 +1222,10 @@ class RevampedHubController(
             )
             RevampedArtworkLoader.attachSpringPress(card, 0.96f)
             card.setOnClickListener { tuneLiveStation(item) }
+            card.setOnLongClickListener {
+                buildItemTargetForLiveStation(item)?.let { onCustomizeItem?.invoke(it) }
+                true
+            }
         }
 
         bindSide(
@@ -1292,6 +1359,10 @@ class RevampedHubController(
             )
             RevampedArtworkLoader.attachSpringPress(card, 0.96f)
             card.setOnClickListener { v -> openShow(show, v) }
+            card.setOnLongClickListener {
+                buildItemTargetForShow(show)?.let { onCustomizeItem?.invoke(it) }
+                true
+            }
         }
 
         bindSide(
@@ -1737,6 +1808,168 @@ class RevampedHubController(
             is RevampedTracklistStationItem -> openMusicStation(payload, anchorView)
             is RevampedShowItem -> openShow(payload, anchorView)
         }
+    }
+
+    private fun handleGridCardLongClick(card: RevampedGridCard) {
+        when (val payload = card.payload) {
+            is RevampedLiveStationItem -> buildItemTargetForLiveStation(payload)?.let { onCustomizeItem?.invoke(it) }
+            is RevampedTracklistStationItem -> buildItemTargetForTracklistStation(payload)?.let { onCustomizeItem?.invoke(it) }
+            is RevampedShowItem -> buildItemTargetForShow(payload)?.let { onCustomizeItem?.invoke(it) }
+        }
+    }
+
+    private fun buildFallbackKeySpecs(series: RevampedSeriesCatalog): List<RadioConfKeySpec> {
+        val out = ArrayList<RadioConfKeySpec>(series.liveStations.size + series.allShows.size + 4)
+        val seen = HashSet<String>()
+        for (st in series.liveStations) {
+            val k = st.radioConfKey.ifBlank { RadioConfIni.normalizeEntryKey(st.stationName) }
+            if (k.isNotEmpty() && seen.add(k)) out.add(RadioConfKeySpec(k, st.stationName))
+        }
+        for (show in series.allShows) {
+            val k = show.radioConfKey.ifBlank { RadioConfIni.normalizeEntryKey(show.title) }
+            if (k.isNotEmpty() && seen.add(k)) out.add(RadioConfKeySpec(k, show.title))
+        }
+        for (mix in series.clubMixes) {
+            val k = mix.radioConfKey.ifBlank { RadioConfIni.normalizeEntryKey(mix.stationName) }
+            if (k.isNotEmpty() && seen.add(k)) out.add(RadioConfKeySpec(k, mix.stationName))
+        }
+        return out
+    }
+
+    fun buildSeriesCustomizationTarget(groupId: String): SeriesCustomizationTarget? {
+        val series = seriesMap[groupId] ?: return null
+        if (series.folderUri.isBlank()) return null
+        return SeriesCustomizationTarget(
+            groupId = series.groupId,
+            seriesId = series.seriesId.ifBlank {
+                RadioConfIni.canonicalSeriesId(seriesSubEra = series.seriesSubEra, formatType = series.seriesFormat)
+            },
+            folderUri = series.folderUri,
+            currentDisplayName = series.seriesName,
+            baseDisplayName = series.baseDisplayName.ifBlank { series.seriesName },
+            customDisplayName = series.customDisplayName,
+            currentLogoUri = series.logoUri,
+            iconFolder = series.iconFolder.ifBlank { RadioConfIni.DEFAULT_ICON_FOLDER },
+            radioConfUri = series.radioConfUri,
+            seriesSubEra = series.seriesSubEra,
+            seriesFormat = series.seriesFormat,
+            fallbackKeySpecs = buildFallbackKeySpecs(series)
+        )
+    }
+
+    fun buildItemTargetForLiveStation(station: RevampedLiveStationItem): ItemCustomizationTarget? {
+        val series = seriesMap[station.groupId] ?: return null
+        if (series.folderUri.isBlank()) return null
+        val key = station.radioConfKey.ifBlank { RadioConfIni.normalizeEntryKey(station.stationName) }
+        return ItemCustomizationTarget(
+            groupId = series.groupId,
+            seriesId = series.seriesId.ifBlank {
+                RadioConfIni.canonicalSeriesId(seriesSubEra = series.seriesSubEra, formatType = series.seriesFormat)
+            },
+            folderUri = series.folderUri,
+            seriesName = series.seriesName,
+            entryKey = key,
+            itemTitle = station.stationName,
+            itemKindLabel = if (station.isTalkStation) "Talk Radio" else "Radio Station",
+            currentIconUri = station.iconUri,
+            fallbackIconRes = if (station.isTalkStation) R.drawable.ic_revamped_mic_20 else R.drawable.ic_revamped_radio_20,
+            iconFolder = series.iconFolder.ifBlank { RadioConfIni.DEFAULT_ICON_FOLDER },
+            radioConfUri = series.radioConfUri,
+            seriesSubEra = station.seriesSubEra.ifBlank { series.seriesSubEra },
+            seriesFormat = station.seriesFormat.ifBlank { series.seriesFormat },
+            mediaId = station.mediaId,
+            fallbackKeySpecs = buildFallbackKeySpecs(series)
+        )
+    }
+
+    fun buildItemTargetForTracklistStation(station: RevampedTracklistStationItem): ItemCustomizationTarget? {
+        val series = seriesMap[station.groupId] ?: return null
+        if (series.folderUri.isBlank()) return null
+        val liveMatch = series.liveStations.find { it.mediaId == station.rawStationId }
+        val key = station.radioConfKey
+            .ifBlank { liveMatch?.radioConfKey.orEmpty() }
+            .ifBlank { RadioConfIni.normalizeEntryKey(station.stationName) }
+        val kindLabel = when (station.sectionKind) {
+            "MIX" -> "Club Mix"
+            "AMBIENT" -> "Ambient Set"
+            else -> "Radio Station"
+        }
+        return ItemCustomizationTarget(
+            groupId = series.groupId,
+            seriesId = series.seriesId.ifBlank {
+                RadioConfIni.canonicalSeriesId(seriesSubEra = series.seriesSubEra, formatType = series.seriesFormat)
+            },
+            folderUri = series.folderUri,
+            seriesName = series.seriesName,
+            entryKey = key,
+            itemTitle = station.stationName,
+            itemKindLabel = kindLabel,
+            currentIconUri = station.iconUri ?: liveMatch?.iconUri,
+            fallbackIconRes = R.drawable.ic_revamped_music_note_20,
+            iconFolder = series.iconFolder.ifBlank { RadioConfIni.DEFAULT_ICON_FOLDER },
+            radioConfUri = series.radioConfUri,
+            seriesSubEra = station.seriesSubEra.ifBlank { series.seriesSubEra },
+            seriesFormat = station.seriesFormat.ifBlank { series.seriesFormat },
+            mediaId = station.rawStationId,
+            fallbackKeySpecs = buildFallbackKeySpecs(series)
+        )
+    }
+
+    fun buildItemTargetForShow(show: RevampedShowItem): ItemCustomizationTarget? {
+        val series = seriesMap[show.groupId] ?: return null
+        if (series.folderUri.isBlank()) return null
+        val key = show.radioConfKey.ifBlank { RadioConfIni.normalizeEntryKey(show.title) }
+        return ItemCustomizationTarget(
+            groupId = series.groupId,
+            seriesId = series.seriesId.ifBlank {
+                RadioConfIni.canonicalSeriesId(seriesSubEra = series.seriesSubEra, formatType = series.seriesFormat)
+            },
+            folderUri = series.folderUri,
+            seriesName = series.seriesName,
+            entryKey = key,
+            itemTitle = show.title,
+            itemKindLabel = if (show.isPodcast) "Podcast" else "Talk Radio",
+            currentIconUri = show.iconUri,
+            fallbackIconRes = if (show.isPodcast) R.drawable.ic_revamped_mic_20 else R.drawable.ic_revamped_radio_20,
+            iconFolder = series.iconFolder.ifBlank { RadioConfIni.DEFAULT_ICON_FOLDER },
+            radioConfUri = series.radioConfUri,
+            seriesSubEra = show.seriesSubEra.ifBlank { series.seriesSubEra },
+            seriesFormat = show.seriesFormat.ifBlank { series.seriesFormat },
+            mediaId = show.showBrowseId,
+            fallbackKeySpecs = buildFallbackKeySpecs(series)
+        )
+    }
+
+    /**
+     * Immediately refreshes a single customized series in memory & re-fetches its children from
+     * the live service (zero SAF rescan!).
+     */
+    fun refreshSeriesAfterCustomization(
+        groupId: String,
+        newDisplayName: String? = null,
+        updateDisplayName: Boolean = false,
+        newLogoUri: Uri? = null,
+        updateLogo: Boolean = false
+    ) {
+        val cur = seriesMap[groupId] ?: return
+        val effectiveName = if (updateDisplayName && !newDisplayName.isNullOrBlank()) newDisplayName else cur.seriesName
+        seriesMap[groupId] = cur.copy(
+            seriesName = effectiveName,
+            customDisplayName = if (updateDisplayName) {
+                newDisplayName?.takeIf { it.isNotBlank() && it != cur.baseDisplayName }
+            } else {
+                cur.customDisplayName
+            },
+            logoUri = if (updateLogo) newLogoUri else cur.logoUri
+        )
+        fetchedLiveGroups.remove(groupId)
+        fetchedTracklistGroups.remove(groupId)
+        scope.launch {
+            delay(80L)
+            fetchLiveStationsForSeries(groupId, effectiveName)
+            fetchTracklistForSeries(groupId, effectiveName, force = true)
+        }
+        scheduleRenderVisibleSurfaces()
     }
 
     private fun tuneLiveStation(station: RevampedLiveStationItem) {

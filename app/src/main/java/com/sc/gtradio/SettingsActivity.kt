@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.DocumentsContract
 import android.text.SpannableString
 import android.text.style.ForegroundColorSpan
 import android.view.View
@@ -41,6 +42,7 @@ import com.sc.gtradio.common.DynamicThemeManager
 import com.sc.gtradio.common.GTRadioLogger
 import com.sc.gtradio.databinding.ViewRevampedSettingsBinding
 import com.sc.gtradio.media.core.LibraryIndexCache
+import com.sc.gtradio.media.core.RadioConfIni
 import com.sc.gtradio.media.core.RadioTelemetryBridge
 import com.sc.gtradio.media.core.TracklistCatalogCache
 import com.sc.gtradio.media.rpf3.Rpf3KeyManager
@@ -64,6 +66,8 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
     private var appliedDayMode: Boolean = false
     private var activeSkinTokens: SkinStyleTokens? = null
     private var revampedSettingsController: RevampedSettingsController? = null
+    private var pendingCustomImageCallback: ((Uri) -> Unit)? = null
+    private var pendingWriteGrantCallback: (() -> Unit)? = null
 
     private val revampedDocTreeContract = object : ActivityResultContracts.OpenDocumentTree() {
         override fun createIntent(context: Context, input: Uri?): Intent {
@@ -71,8 +75,27 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
             intent.addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            if (input != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, input)
+            }
             return intent
         }
+    }
+
+    private val revampedCustomImageLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        val cb = pendingCustomImageCallback
+        pendingCustomImageCallback = null
+        if (uri != null) {
+            cb?.invoke(uri)
+        }
+    }
+
+    private val revampedGrantWriteLauncher = registerForActivityResult(revampedDocTreeContract) { result: Uri? ->
+        val cb = pendingWriteGrantCallback
+        pendingWriteGrantCallback = null
+        if (result == null) return@registerForActivityResult
+        takeTreePermission(result, write = true)
+        cb?.invoke()
     }
 
     private val revampedAudioFolderLauncher = registerForActivityResult(revampedDocTreeContract) { result: Uri? ->
@@ -222,7 +245,15 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
                 onPickAudioFolder = { revampedAudioFolderLauncher.launch(null) },
                 onPickKeyFolder = { revampedKeyFolderLauncher.launch(null) },
                 onPickThemeFolder = { revampedThemeFolderLauncher.launch(null) },
-                onSkinChanged = { recreate() }
+                onSkinChanged = { recreate() },
+                onRequestImagePick = { onPicked ->
+                    pendingCustomImageCallback = onPicked
+                    revampedCustomImageLauncher.launch(RadioConfIni.ALLOWED_PICKER_MIME_TYPES)
+                },
+                onRequestGrantWriteAccess = { initialTreeUri, onGranted ->
+                    pendingWriteGrantCallback = onGranted
+                    revampedGrantWriteLauncher.launch(initialTreeUri)
+                }
             )
             return
         }

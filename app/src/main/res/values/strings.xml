@@ -116,7 +116,11 @@
     <string name="welcome_title">Welcome to GTRadio</string>
     <string name="welcome_subtitle">Choose your root audio folder to discover stations, tracklists, and themes.</string>
     <string name="welcome_legal_notice">No audio files are included. Please provide your own legally owned game audio files.</string>
+    <string name="welcome_write_permission_notice">Folder write access is used strictly to generate radioconf.ini and save custom icons inside each series\' icons/ folder for the in-app editor. GTRadio never modifies or deletes your audio files — and if left read-only, you can still edit radioconf.ini manually.</string>
     <string name="welcome_select_folder_cta">Select Audio Folder</string>
+    <string name="hub_content_desc_edit">Customize</string>
+    <string name="custom_editor_grant_write_cta">Grant Folder Edit Access</string>
+    <string name="custom_editor_high_res_hint">High-res image loaded at full quality (512\u00D7512 recommended for fastest scrolling)</string>
     <string name="welcome_formats_hint">Supports raw archives, streams &amp; custom folders</string>
     <string name="scanner_title">Scanning Audio Library</string>
     <string name="scanner_stage_stations">Stations &amp; Broadcasts</string>

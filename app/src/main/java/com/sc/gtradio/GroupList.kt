@@ -7,7 +7,9 @@ import android.content.SharedPreferences
 import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.DocumentsContract
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
@@ -42,10 +44,12 @@ import com.sc.gtradio.media.MusicServiceConnection
 import com.sc.gtradio.media.NOTHING_PLAYING
 import com.sc.gtradio.media.SubscriptionCallback
 import com.sc.gtradio.media.core.LibraryScanStage
+import com.sc.gtradio.media.core.RadioConfIni
 import com.sc.gtradio.media.core.RadioTelemetryBridge
 import com.sc.gtradio.media.core.TracklistContract
 import com.sc.gtradio.skins.BuiltInSkin
 import com.sc.gtradio.skins.SkinStyleTokens
+import com.sc.gtradio.ui.RevampedCustomizationSheet
 import com.sc.gtradio.ui.RevampedDetailPagesController
 import com.sc.gtradio.ui.RevampedExpandedPlayerController
 import com.sc.gtradio.ui.RevampedHubController
@@ -73,6 +77,9 @@ class GroupList : Fragment() {
     private var revampedHubController: RevampedHubController? = null
     private var revampedDetailController: RevampedDetailPagesController? = null
     private var revampedExpandedPlayerController: RevampedExpandedPlayerController? = null
+    private var revampedCustomizationSheet: RevampedCustomizationSheet? = null
+    private var pendingImagePickCallback: ((Uri) -> Unit)? = null
+    private var pendingWriteGrantCallback: (() -> Unit)? = null
     private var revampedHubRevealed = false
 
     private val revampedBackCallback = object : OnBackPressedCallback(false) {
@@ -205,8 +212,37 @@ class GroupList : Fragment() {
             intent.addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            if (input != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, input)
+            }
             return intent
         }
+    }
+
+    private val customIconPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        val cb = pendingImagePickCallback
+        pendingImagePickCallback = null
+        if (uri != null) {
+            cb?.invoke(uri)
+        }
+    }
+
+    private val grantWriteAccessLauncher = registerForActivityResult(contract) { result: Uri? ->
+        val cb = pendingWriteGrantCallback
+        pendingWriteGrantCallback = null
+        if (result == null) return@registerForActivityResult
+        try {
+            activity?.contentResolver?.takePersistableUriPermission(
+                result,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        } catch (_: Exception) {
+            runCatching {
+                activity?.contentResolver?.takePersistableUriPermission(result, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        cachedValidPermissionUri = null
+        cb?.invoke()
     }
 
     private val permissionResultLauncher = registerForActivityResult(contract) { result: Uri? ->
@@ -495,6 +531,59 @@ class GroupList : Fragment() {
                 }
                 controller.onMiniPlayerDragEnd = { velocityY ->
                     expandedController.finishInteractiveDrag(velocityY)
+                }
+
+                val customizationSheet = RevampedCustomizationSheet(
+                    context = requireContext(),
+                    scope = viewLifecycleOwner.lifecycleScope,
+                    musicServiceConnection = conn,
+                    onRequestImagePick = { onPicked ->
+                        pendingImagePickCallback = onPicked
+                        customIconPickerLauncher.launch(RadioConfIni.ALLOWED_PICKER_MIME_TYPES)
+                    },
+                    onRequestGrantWriteAccess = { initialTreeUri, onGranted ->
+                        pendingWriteGrantCallback = onGranted
+                        val fallbackRoot = PreferenceManager.getDefaultSharedPreferences(requireContext().applicationContext)
+                            .getString(getString(R.string.radio_folders_uri_key), null)
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                        grantWriteAccessLauncher.launch(fallbackRoot ?: initialTreeUri)
+                    }
+                )
+                revampedCustomizationSheet = customizationSheet
+
+                controller.onCustomizeSeries = { target ->
+                    customizationSheet.showSeriesEditor(target) { newName, newLogo ->
+                        lastSubmittedChildrenSig = null
+                        controller.refreshSeriesAfterCustomization(
+                            groupId = target.groupId,
+                            newDisplayName = newName,
+                            updateDisplayName = true,
+                            newLogoUri = newLogo,
+                            updateLogo = true
+                        )
+                    }
+                }
+                controller.onCustomizeItem = { target ->
+                    customizationSheet.showItemIconEditor(target) { _ ->
+                        controller.refreshSeriesAfterCustomization(groupId = target.groupId)
+                    }
+                }
+                detailController.onCustomizeStation = { station ->
+                    controller.buildItemTargetForTracklistStation(station)?.let { target ->
+                        customizationSheet.showItemIconEditor(target) { newUri ->
+                            detailController.refreshActiveStationIcon(newUri)
+                            controller.refreshSeriesAfterCustomization(groupId = target.groupId)
+                        }
+                    }
+                }
+                detailController.onCustomizeShow = { show ->
+                    controller.buildItemTargetForShow(show)?.let { target ->
+                        customizationSheet.showItemIconEditor(target) { newUri ->
+                            detailController.refreshActiveShowIcon(newUri)
+                            controller.refreshSeriesAfterCustomization(groupId = target.groupId)
+                        }
+                    }
                 }
 
                 revampedHubController = controller

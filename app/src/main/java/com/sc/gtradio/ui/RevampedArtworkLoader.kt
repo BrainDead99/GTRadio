@@ -48,9 +48,9 @@ object RevampedArtworkLoader {
     )
 
     private val maxCacheBytes = minOf(
-        14 * 1024 * 1024,
-        (Runtime.getRuntime().maxMemory() / 12L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-    ).coerceAtLeast(4 * 1024 * 1024)
+        28 * 1024 * 1024,
+        (Runtime.getRuntime().maxMemory() / 10L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    ).coerceAtLeast(6 * 1024 * 1024)
 
     private val cache = object : LruCache<String, CachedArtEntry>(maxCacheBytes) {
         override fun sizeOf(key: String, value: CachedArtEntry): Int =
@@ -74,6 +74,31 @@ object RevampedArtworkLoader {
         val artKey = "song|${AlbumArtDownloader.cacheKey(artist, songTitle)}"
         synchronized(cache) {
             cache.remove(artKey)
+        }
+    }
+
+    /**
+     * Immediately evicts cached bitmaps matching [uri] or [seriesName] / [label] after an in-app
+     * `radioconf.ini` icon edit or reset so the UI reflects changes without a full rescan.
+     */
+    fun invalidateCustomArtwork(uri: Uri? = null, seriesName: String? = null, label: String? = null) {
+        if (uri != null) {
+            DynamicThemeManager.invalidateBitmapUri(uri)
+        }
+        val uriStr = uri?.toString().orEmpty()
+        val seriesToken = seriesName?.takeIf { it.isNotBlank() }?.let { "|$it|" }
+        val labelToken = label?.takeIf { it.isNotBlank() }?.let { "|$it|" }
+        synchronized(cache) {
+            val keys = cache.snapshot().keys.toList()
+            for (k in keys) {
+                val matchUri = uriStr.isNotEmpty() && k.contains(uriStr)
+                val matchSeriesAndLabel = seriesToken != null && labelToken != null &&
+                    k.contains(seriesToken) && k.contains(labelToken)
+                val matchSeriesOnly = seriesToken != null && labelToken == null && k.contains(seriesToken)
+                if (matchUri || matchSeriesAndLabel || matchSeriesOnly) {
+                    cache.remove(k)
+                }
+            }
         }
     }
 
@@ -224,6 +249,7 @@ object RevampedArtworkLoader {
         seriesFormat: String? = null,
         mediaId: String? = null,
         cornerRadiusDp: Float = 12f,
+        fullResolution: Boolean = true,
         onAnalysisReady: ((ArtworkEdgeAnalysis) -> Unit)? = null
     ) {
         val ctx = imageView.context.applicationContext
@@ -235,9 +261,12 @@ object RevampedArtworkLoader {
             mediaId = mediaId,
             seriesName = seriesName
         )
+        val dynamicEnabled = DynamicThemeManager.isDynamicThemeEnabled(ctx)
+        // Custom user radioconf.ini icons render at full original sharpness (0 = no auto-downscale)
+        val decodeMaxDim = if (fullResolution && explicitUri != null) 0 else maxDimPx
 
-        val tagKey = "icon|$seriesName|$isGen4|$label|${explicitUri?.toString().orEmpty()}|w=$isWideHeader"
-        val cacheKey = "icon|$seriesName|$isGen4|$label|${explicitUri?.toString().orEmpty()}|$maxDimPx"
+        val tagKey = "icon|$seriesName|$isGen4|$dynamicEnabled|$label|${explicitUri?.toString().orEmpty()}|w=$isWideHeader"
+        val cacheKey = "icon|$seriesName|$isGen4|$dynamicEnabled|$label|${explicitUri?.toString().orEmpty()}|$decodeMaxDim"
         imageView.tag = tagKey
         if (!isWideHeader && cornerRadiusDp > 0f) {
             applyRoundedCornerClip(imageView, cornerRadiusDp)
@@ -276,9 +305,18 @@ object RevampedArtworkLoader {
             return
         }
 
-        // Fast memory check before spawning IO work — strictly scope Rpf9TtpfIconLoader to gen4_rpf9 only
-        val quickUri = explicitUri
-            ?: DynamicThemeManager.resolveCachedStationIconUriForSeries(ctx, seriesName, label)
+        // Strict 4-tier icon priority:
+        // 1. Active matched External Dynamic Theme (ONLY when Dynamic Theme is enabled)
+        // 2. Per-series radioconf.ini / explicit URI
+        // 3. Gen4 native ttdb_ui.ttpf cache (strictly gen4_rpf9 only)
+        // 4. Built-in default icon
+        val quickDynamicUri = if (dynamicEnabled) {
+            DynamicThemeManager.resolveCachedStationIconUriForSeries(ctx, seriesName, label)
+        } else {
+            null
+        }
+        val quickUri = quickDynamicUri
+            ?: explicitUri
             ?: if (isGen4) {
                 Rpf9TtpfIconLoader.getScopedCachedIconUri(
                     seriesSubEra = seriesSubEra,
@@ -290,8 +328,9 @@ object RevampedArtworkLoader {
             } else {
                 null
             }
+        val quickDecodeDim = if (quickUri != null && quickUri == explicitUri && fullResolution) 0 else maxDimPx
         if (quickUri != null) {
-            DynamicThemeManager.getCachedBitmap(quickUri, maxDimPx)?.let { memBmp ->
+            DynamicThemeManager.getCachedBitmap(quickUri, quickDecodeDim)?.let { memBmp ->
                 val analysis = analyzeBitmap(memBmp)
                 val entry = CachedArtEntry(memBmp, analysis)
                 putCached(cacheKey, memBmp, analysis)
@@ -303,8 +342,13 @@ object RevampedArtworkLoader {
         applyFallback()
 
         scope.launch(Dispatchers.IO) {
-            val resolvedUri = quickUri
-                ?: DynamicThemeManager.resolveStationIconUriForSeries(ctx, seriesName, label)
+            val resolvedDynamicUri = quickDynamicUri ?: if (dynamicEnabled) {
+                DynamicThemeManager.resolveStationIconUriForSeries(ctx, seriesName, label)
+            } else {
+                null
+            }
+            val resolvedUri = resolvedDynamicUri
+                ?: explicitUri
                 ?: if (isGen4) {
                     Rpf9TtpfIconLoader.getScopedCachedIconUri(
                         seriesSubEra = seriesSubEra,
@@ -316,7 +360,8 @@ object RevampedArtworkLoader {
                 } else {
                     null
                 }
-            val loaded = resolvedUri?.let { DynamicThemeManager.loadBitmap(ctx, it, maxDimPx) }
+            val finalDecodeDim = if (resolvedUri != null && resolvedUri == explicitUri && fullResolution) 0 else maxDimPx
+            val loaded = resolvedUri?.let { DynamicThemeManager.loadBitmap(ctx, it, finalDecodeDim) }
             if (loaded != null && !loaded.isRecycled) {
                 val analysis = analyzeBitmap(loaded)
                 val entry = CachedArtEntry(loaded, analysis)

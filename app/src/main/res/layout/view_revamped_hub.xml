@@ -365,6 +365,25 @@
                         android:textSize="13.5sp"
                         tools:text="Live Radio • 12 Stations" />
                 </LinearLayout>
+
+                <FrameLayout
+                    android:id="@+id/drillDownEditBtn"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:layout_marginStart="8dp"
+                    android:background="@drawable/bg_revamped_circle_btn"
+                    android:clickable="true"
+                    android:contentDescription="@string/hub_content_desc_edit"
+                    android:elevation="3dp"
+                    android:focusable="true">
+
+                    <ImageView
+                        android:layout_width="19dp"
+                        android:layout_height="19dp"
+                        android:layout_gravity="center"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_revamped_edit_20" />
+                </FrameLayout>
             </LinearLayout>
 
             <androidx.recyclerview.widget.RecyclerView

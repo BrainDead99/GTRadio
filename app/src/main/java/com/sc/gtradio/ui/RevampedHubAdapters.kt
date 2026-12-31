@@ -27,7 +27,9 @@ import kotlinx.coroutines.CoroutineScope
  * Horizontal carousel adapter for the Home tab's "Your Libraries" series cards.
  */
 class RevampedLibraryCardsAdapter(
-    private val onSeriesClicked: (RevampedSeriesCatalog, View) -> Unit
+    private val imageScope: CoroutineScope,
+    private val onSeriesClicked: (RevampedSeriesCatalog, View) -> Unit,
+    private val onSeriesLongClicked: (RevampedSeriesCatalog) -> Unit = {}
 ) : ListAdapter<RevampedSeriesCatalog, RevampedLibraryCardsAdapter.LibraryVH>(DIFF) {
 
     init {
@@ -42,7 +44,7 @@ class RevampedLibraryCardsAdapter(
             parent,
             false
         )
-        return LibraryVH(binding, onSeriesClicked)
+        return LibraryVH(binding, imageScope, onSeriesClicked, onSeriesLongClicked)
     }
 
     override fun onBindViewHolder(holder: LibraryVH, position: Int) {
@@ -51,15 +53,22 @@ class RevampedLibraryCardsAdapter(
 
     class LibraryVH(
         private val binding: ItemRevampedLibraryCardBinding,
-        private val onSeriesClicked: (RevampedSeriesCatalog, View) -> Unit
+        private val imageScope: CoroutineScope,
+        private val onSeriesClicked: (RevampedSeriesCatalog, View) -> Unit,
+        private val onSeriesLongClicked: (RevampedSeriesCatalog) -> Unit
     ) : RecyclerView.ViewHolder(binding.root) {
 
         private var boundItem: RevampedSeriesCatalog? = null
 
         init {
+            RevampedArtworkLoader.applyRoundedCornerClip(binding.libraryCardLogo, 10f)
             RevampedArtworkLoader.attachSpringPress(binding.libraryCardRoot, 0.96f)
             binding.libraryCardRoot.setOnClickListener { view ->
                 boundItem?.let { onSeriesClicked(it, view) }
+            }
+            binding.libraryCardRoot.setOnLongClickListener {
+                boundItem?.let { onSeriesLongClicked(it) }
+                true
             }
         }
 
@@ -78,6 +87,25 @@ class RevampedLibraryCardsAdapter(
             binding.libraryCardDecor.setImageResource(
                 if (position % 2 == 0) R.drawable.ic_revamped_decor_waves else R.drawable.ic_revamped_decor_broadcast
             )
+            if (item.logoUri != null) {
+                binding.libraryCardLogo.visibility = View.VISIBLE
+                RevampedArtworkLoader.bindStationOrShowIcon(
+                    imageView = binding.libraryCardLogo,
+                    scope = imageScope,
+                    explicitUri = item.logoUri,
+                    seriesName = item.seriesName,
+                    label = item.seriesName,
+                    fallbackRes = R.drawable.ic_revamped_radio_20,
+                    maxDimPx = 0,
+                    seriesSubEra = item.seriesSubEra,
+                    seriesFormat = item.seriesFormat,
+                    cornerRadiusDp = 10f,
+                    fullResolution = true
+                )
+            } else {
+                binding.libraryCardLogo.visibility = View.GONE
+                binding.libraryCardLogo.setImageDrawable(null)
+            }
             binding.libraryCardTitle.text = item.seriesName
             val count = item.displayStationCount
             if (item.isIndexing) {
@@ -109,7 +137,8 @@ class RevampedLibraryCardsAdapter(
             override fun areContentsTheSame(a: RevampedSeriesCatalog, b: RevampedSeriesCatalog): Boolean =
                 a.seriesName == b.seriesName &&
                     a.isIndexing == b.isIndexing &&
-                    a.displayStationCount == b.displayStationCount
+                    a.displayStationCount == b.displayStationCount &&
+                    a.logoUri == b.logoUri
         }
     }
 }
@@ -121,7 +150,8 @@ class RevampedLibraryCardsAdapter(
 class RevampedFeedAdapter(
     private val imageScope: CoroutineScope,
     private val onSeriesDrillDown: (groupId: String, mode: RevampedDrillDownMode, anchor: View) -> Unit,
-    private val onCardClicked: (RevampedGridCard, View) -> Unit
+    private val onCardClicked: (RevampedGridCard, View) -> Unit,
+    private val onCardLongClicked: (RevampedGridCard) -> Unit = {}
 ) : ListAdapter<RevampedFeedRow, RecyclerView.ViewHolder>(DIFF) {
 
     init {
@@ -156,7 +186,7 @@ class RevampedFeedAdapter(
                 val binding = ItemRevampedGridCardPairBinding.inflate(inflater, parent, false)
                 val padH = (20f * density).toInt()
                 binding.root.setPadding(padH, 0, padH, 0)
-                CardPairVH(binding, imageScope, onCardClicked)
+                CardPairVH(binding, imageScope, onCardClicked, onCardLongClicked)
             }
             TYPE_MORE_PILL -> MorePillVH(
                 ItemRevampedFeedMorePillBinding.inflate(inflater, parent, false),
@@ -283,7 +313,8 @@ class RevampedFeedAdapter(
     class CardPairVH(
         private val binding: ItemRevampedGridCardPairBinding,
         private val imageScope: CoroutineScope,
-        private val onCardClicked: (RevampedGridCard, View) -> Unit
+        private val onCardClicked: (RevampedGridCard, View) -> Unit,
+        private val onCardLongClicked: (RevampedGridCard) -> Unit
     ) : RecyclerView.ViewHolder(binding.root) {
 
         private var leftCard: RevampedGridCard? = null
@@ -296,6 +327,14 @@ class RevampedFeedAdapter(
             RevampedArtworkLoader.attachSpringPress(binding.cardRight, 0.96f)
             binding.cardLeft.setOnClickListener { v -> leftCard?.let { onCardClicked(it, v) } }
             binding.cardRight.setOnClickListener { v -> rightCard?.let { onCardClicked(it, v) } }
+            binding.cardLeft.setOnLongClickListener {
+                leftCard?.let { onCardLongClicked(it) }
+                true
+            }
+            binding.cardRight.setOnLongClickListener {
+                rightCard?.let { onCardLongClicked(it) }
+                true
+            }
         }
 
         fun bind(row: RevampedFeedRow.CardPair) {
