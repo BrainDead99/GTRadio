@@ -165,4 +165,50 @@
         <item name="android:textColorSecondary">@color/hu_day_text_secondary</item>
     </style>
 
+    <!-- Dedicated Material 3 Light theme for GTRadio Revamped (immune to values-night Material2 base) -->
+    <style name="Theme.GTRadio.Revamped.Light" parent="Theme.Material3.Light.NoActionBar">
+        <item name="colorPrimary">#8B5CF6</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorPrimaryContainer">#EDE9FE</item>
+        <item name="colorOnPrimaryContainer">#4C1D95</item>
+        <item name="colorSecondary">#D946EF</item>
+        <item name="colorOnSecondary">#FFFFFF</item>
+        <item name="colorSurface">#FFFFFF</item>
+        <item name="colorOnSurface">#0F0D1A</item>
+        <item name="colorSurfaceVariant">#F3EEFF</item>
+        <item name="colorOnSurfaceVariant">#6B7280</item>
+        <item name="colorSurfaceContainerLowest">#FFFFFF</item>
+        <item name="colorSurfaceContainerLow">#FBF9FF</item>
+        <item name="colorSurfaceContainer">#F8F5FF</item>
+        <item name="colorSurfaceContainerHigh">#F3EEFF</item>
+        <item name="colorSurfaceContainerHighest">#E8E1F5</item>
+        <item name="colorOutline">#D4C8EC</item>
+        <item name="colorOutlineVariant">#E9D5FF</item>
+        <item name="android:colorBackground">#F8F5FF</item>
+        <item name="android:windowBackground">#F8F5FF</item>
+        <item name="android:textColorPrimary">#0F0D1A</item>
+        <item name="android:textColorSecondary">#6B7280</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="bottomSheetDialogTheme">@style/Theme.GTRadio.Revamped.BottomSheetDialog</item>
+    </style>
+
+    <!-- Complete Material 3 Light BottomSheetDialog theme for all Revamped sheets -->
+    <style name="Theme.GTRadio.Revamped.BottomSheetDialog" parent="Theme.Material3.Light.BottomSheetDialog">
+        <item name="colorPrimary">#8B5CF6</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorSurface">#FFFFFF</item>
+        <item name="colorOnSurface">#0F0D1A</item>
+        <item name="colorSurfaceVariant">#F3EEFF</item>
+        <item name="colorOnSurfaceVariant">#6B7280</item>
+        <item name="colorSurfaceContainerLowest">#FFFFFF</item>
+        <item name="colorSurfaceContainerLow">#FFFFFF</item>
+        <item name="colorSurfaceContainer">#F8F5FF</item>
+        <item name="colorSurfaceContainerHigh">#F3EEFF</item>
+        <item name="colorSurfaceContainerHighest">#E8E1F5</item>
+        <item name="colorOutline">#D4C8EC</item>
+        <item name="android:colorBackground">#FFFFFF</item>
+    </style>
+
 </resources>

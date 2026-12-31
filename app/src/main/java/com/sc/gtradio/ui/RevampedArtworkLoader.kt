@@ -63,6 +63,24 @@ object RevampedArtworkLoader {
         cache.get(key)?.takeIf { !it.bitmap.isRecycled }
     }
 
+    /**
+     * Fast synchronous RAM lookup for any already-decoded station/show/series bitmap matching
+     * [uri] (e.g. from Home Tune In cards or Mini-Player) so the Expanded Player can pre-bind
+     * crisp artwork before its open transition begins with zero fallback-icon flash.
+     */
+    fun findCachedByUri(uri: Uri?): CachedArtEntry? {
+        val uriStr = uri?.toString()?.takeIf { it.isNotBlank() } ?: return null
+        val token = "|$uriStr|"
+        synchronized(cache) {
+            for ((k, v) in cache.snapshot()) {
+                if ((k.contains(token) || k.endsWith("|$uriStr")) && !v.bitmap.isRecycled) {
+                    return v
+                }
+            }
+        }
+        return null
+    }
+
     fun putCached(key: String, bitmap: Bitmap, analysis: ArtworkEdgeAnalysis = analyzeBitmap(bitmap)) {
         if (bitmap.isRecycled) return
         synchronized(cache) {

@@ -983,9 +983,15 @@ class StationGroup private constructor(
             val resolvedDoc = doc ?: DocumentFile.fromFile(context.filesDir)
             val group = StationGroup(resolvedDoc, context, skipScan = true)
             group.generation = desc.generation
-            group.seriesSubEra = desc.seriesSubEra
-            group.canonicalSeriesId = desc.seriesId.ifBlank {
-                RadioConfIni.canonicalSeriesId(desc.seriesSubEra, desc.formatType, desc.generation, desc.gameCode)
+            if (desc.formatType == "GEN1_RAW" && desc.gameCode in 1..4) {
+                val resolvedGen1Id = RadioConfIni.gen1SeriesIdFromGameCode(desc.gameCode)
+                group.seriesSubEra = resolvedGen1Id
+                group.canonicalSeriesId = resolvedGen1Id
+            } else {
+                group.seriesSubEra = desc.seriesSubEra
+                group.canonicalSeriesId = desc.seriesId.ifBlank {
+                    RadioConfIni.canonicalSeriesId(desc.seriesSubEra, desc.formatType, desc.generation, desc.gameCode)
+                }
             }
             group.customDisplayName = desc.customDisplayName?.takeIf { it.isNotBlank() }
             group.baseDisplayName = desc.baseDisplayName.ifBlank {
@@ -2492,10 +2498,21 @@ init {
                     radioConfIconUris.clear()
                     radioConfIconUris.putAll(resolvedIcons)
 
-                    // Line-preserving rescan merge: append ONLY newly discovered keys when writeable
-                    val merged = RadioConfIni.mergeMissingKeys(iniText, seriesId, keySpecs)
-                    if (merged != null && RadioConfIni.hasSafWritePermission(context, folderDoc.uri.toString())) {
-                        RadioConfIni.writeIniToFolderSafe(context, folderDoc, merged, folderFiles)
+                    // Line-preserving self-heal (Gen1 sub-era migration) & rescan merge when writeable
+                    val baseIniForMerge = if (parsed.healedFromSeriesId != null) {
+                        RadioConfIni.updateSeriesIdInPlace(iniText, seriesId)
+                    } else {
+                        iniText
+                    }
+                    val merged = RadioConfIni.mergeMissingKeys(baseIniForMerge, seriesId, keySpecs)
+                    val textToWrite = merged ?: if (parsed.healedFromSeriesId != null) baseIniForMerge else null
+                    if (textToWrite != null && RadioConfIni.hasSafWritePermission(context, folderDoc.uri.toString())) {
+                        RadioConfIni.writeIniToFolderSafe(context, folderDoc, textToWrite, folderFiles)
+                        if (parsed.healedFromSeriesId != null) {
+                            GTRadioLogger.log(
+                                "[RADIOCONF] Self-healed Gen1 series_id '${parsed.healedFromSeriesId}' -> '$seriesId' for '$baseDisplayName' preserving user settings."
+                            )
+                        }
                     }
                 }
                 is RadioConfParseResult.SeriesIdMismatch, RadioConfParseResult.Invalid -> {
@@ -2827,7 +2844,7 @@ init {
         isGen1RawGroup = true
         gen1GameCode = gameCode
         generation = 1
-        seriesSubEra = "gen1_$gameCode"
+        seriesSubEra = RadioConfIni.gen1SeriesIdFromGameCode(gameCode)
         groupName = resolveFolderDisplayName("Gen1 Radio")
         mediaId = UUID.randomUUID().toString()
 

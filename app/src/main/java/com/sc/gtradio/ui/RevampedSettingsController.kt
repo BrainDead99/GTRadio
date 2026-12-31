@@ -78,6 +78,8 @@ class RevampedSettingsController(
     private var lastCompletedArtVersion = -1
     private var latestSleepState: SleepTimerState = SleepTimerState()
     private var activeSleepSheetUpdater: ((SleepTimerState) -> Unit)? = null
+    private var isBindingSwitches = false
+    private var hasPopulatedCustomLibraries = false
     private val customizationSheet = RevampedCustomizationSheet(
         context = activity,
         scope = activity.lifecycleScope,
@@ -106,12 +108,23 @@ class RevampedSettingsController(
         observeLiveFlows()
     }
 
-    fun onResume() {
+    fun onResume(skipInitialRefresh: Boolean = false) {
         binding.settingsAuroraBackground.resumeAnimation()
-        refreshCustomLibrariesSection()
+        if (!skipInitialRefresh) {
+            refreshAllSummaries()
+            refreshStorageBreakdown()
+            if (!hasPopulatedCustomLibraries) {
+                refreshCustomLibrariesSection()
+            }
+        }
     }
 
     fun onPause() {
+        binding.settingsAuroraBackground.pauseAnimation()
+    }
+
+    fun onDestroy() {
+        activeSleepSheetUpdater = null
         binding.settingsAuroraBackground.pauseAnimation()
     }
 
@@ -206,41 +219,48 @@ class RevampedSettingsController(
 
         binding.settingsClearCacheBtn.setOnClickListener { confirmClearCaches() }
 
-        // Switches
+        // Switches (guarded so programmatic state sync in refreshAllSummaries never triggers writes)
         binding.settingsDynamicThemeSwitch.setOnCheckedChangeListener { _, isChecked ->
+            if (isBindingSwitches) return@setOnCheckedChangeListener
             prefs.edit().putBoolean(appCtx.getString(R.string.enable_dynamic_theme_key), isChecked).apply()
         }
         binding.settingsLoudnessSwitch.setOnCheckedChangeListener { _, isChecked ->
+            if (isBindingSwitches) return@setOnCheckedChangeListener
             prefs.edit().putBoolean("loudness_normalization_enabled", isChecked).apply()
         }
         binding.settingsCarEqSwitch.setOnCheckedChangeListener { _, isChecked ->
+            if (isBindingSwitches) return@setOnCheckedChangeListener
             prefs.edit().putBoolean("car_stereo_eq_enabled", isChecked).apply()
         }
         binding.settingsAtmosphericSwitch.setOnCheckedChangeListener { _, isChecked ->
+            if (isBindingSwitches) return@setOnCheckedChangeListener
             prefs.edit().putBoolean(appCtx.getString(R.string.atmospheric_time_weather_cycle_key), isChecked).apply()
         }
         binding.settingsAdsSwitch.setOnCheckedChangeListener { _, isChecked ->
+            if (isBindingSwitches) return@setOnCheckedChangeListener
             prefs.edit().putBoolean(appCtx.getString(R.string.ads_enabled_preference_key), isChecked).apply()
         }
         binding.settingsWeatherSwitch.setOnCheckedChangeListener { _, isChecked ->
+            if (isBindingSwitches) return@setOnCheckedChangeListener
             prefs.edit().putBoolean(appCtx.getString(R.string.weather_chatter_enabled_preference_key), isChecked).apply()
         }
         binding.settingsNewsSwitch.setOnCheckedChangeListener { _, isChecked ->
+            if (isBindingSwitches) return@setOnCheckedChangeListener
             prefs.edit().putBoolean(appCtx.getString(R.string.news_reports_preference_key), isChecked).apply()
         }
         binding.settingsShowMetadataSwitch.setOnCheckedChangeListener { _, isChecked ->
+            if (isBindingSwitches) return@setOnCheckedChangeListener
             prefs.edit().putBoolean(appCtx.getString(R.string.show_song_metadata_key), isChecked).apply()
         }
         binding.settingsDownloadArtSwitch.setOnCheckedChangeListener { _, isChecked ->
+            if (isBindingSwitches) return@setOnCheckedChangeListener
             prefs.edit().putBoolean(appCtx.getString(R.string.download_album_art_key), isChecked).apply()
         }
         binding.settingsVerboseLoggingSwitch.setOnCheckedChangeListener { _, isChecked ->
+            if (isBindingSwitches) return@setOnCheckedChangeListener
             prefs.edit().putBoolean(appCtx.getString(R.string.verbose_logging_key), isChecked).apply()
             GTRadioLogger.setVerboseEnabled(isChecked)
             GTRadioLogger.syncMainThreadWatchdog()
-            if (isChecked) {
-                GTRadioLogger.checkHistoricalExitReasons(appCtx)
-            }
         }
 
         // Bottom-sheet pickers with live dynamic summaries
@@ -274,6 +294,7 @@ class RevampedSettingsController(
         binding.settingsWriteAccessBanner.visibility = if (rootAudioUri.isNotBlank() && !hasWrite) View.VISIBLE else View.GONE
 
         musicServiceConnection.fetchChildrenOnce("root", onResult = { groups ->
+            hasPopulatedCustomLibraries = groups.isNotEmpty()
             populateCustomSeriesRows(groups)
         }, onError = {
             if (binding.settingsSeriesCustomizeList.childCount == 0) {
@@ -555,23 +576,28 @@ class RevampedSettingsController(
 
         updateKeyStatusSummary()
 
-        binding.settingsDynamicThemeSwitch.isChecked = DynamicThemeManager.isDynamicThemeEnabled(appCtx)
-        binding.settingsLoudnessSwitch.isChecked = prefs.getBoolean("loudness_normalization_enabled", true)
-        binding.settingsCarEqSwitch.isChecked = prefs.getBoolean("car_stereo_eq_enabled", false)
-        binding.settingsAtmosphericSwitch.isChecked =
-            prefs.getBoolean(appCtx.getString(R.string.atmospheric_time_weather_cycle_key), true)
-        binding.settingsAdsSwitch.isChecked =
-            prefs.getBoolean(appCtx.getString(R.string.ads_enabled_preference_key), true)
-        binding.settingsWeatherSwitch.isChecked =
-            prefs.getBoolean(appCtx.getString(R.string.weather_chatter_enabled_preference_key), true)
-        binding.settingsNewsSwitch.isChecked =
-            prefs.getBoolean(appCtx.getString(R.string.news_reports_preference_key), true)
-        binding.settingsShowMetadataSwitch.isChecked =
-            prefs.getBoolean(appCtx.getString(R.string.show_song_metadata_key), true)
-        binding.settingsDownloadArtSwitch.isChecked =
-            prefs.getBoolean(appCtx.getString(R.string.download_album_art_key), true)
-        binding.settingsVerboseLoggingSwitch.isChecked =
-            prefs.getBoolean(appCtx.getString(R.string.verbose_logging_key), true)
+        isBindingSwitches = true
+        try {
+            binding.settingsDynamicThemeSwitch.isChecked = DynamicThemeManager.isDynamicThemeEnabled(appCtx)
+            binding.settingsLoudnessSwitch.isChecked = prefs.getBoolean("loudness_normalization_enabled", true)
+            binding.settingsCarEqSwitch.isChecked = prefs.getBoolean("car_stereo_eq_enabled", false)
+            binding.settingsAtmosphericSwitch.isChecked =
+                prefs.getBoolean(appCtx.getString(R.string.atmospheric_time_weather_cycle_key), true)
+            binding.settingsAdsSwitch.isChecked =
+                prefs.getBoolean(appCtx.getString(R.string.ads_enabled_preference_key), true)
+            binding.settingsWeatherSwitch.isChecked =
+                prefs.getBoolean(appCtx.getString(R.string.weather_chatter_enabled_preference_key), true)
+            binding.settingsNewsSwitch.isChecked =
+                prefs.getBoolean(appCtx.getString(R.string.news_reports_preference_key), true)
+            binding.settingsShowMetadataSwitch.isChecked =
+                prefs.getBoolean(appCtx.getString(R.string.show_song_metadata_key), true)
+            binding.settingsDownloadArtSwitch.isChecked =
+                prefs.getBoolean(appCtx.getString(R.string.download_album_art_key), true)
+            binding.settingsVerboseLoggingSwitch.isChecked =
+                prefs.getBoolean(appCtx.getString(R.string.verbose_logging_key), true)
+        } finally {
+            isBindingSwitches = false
+        }
 
         updateEngineAndPolishSummaries()
         updateSleepHero(latestSleepState)
@@ -890,7 +916,7 @@ class RevampedSettingsController(
         selectedValue: String,
         onSelected: (String) -> Unit
     ) {
-        val dialog = BottomSheetDialog(activity, com.google.android.material.R.style.ThemeOverlay_Material3_BottomSheetDialog)
+        val dialog = RevampedBrandPalette.createRevampedBottomSheetDialog(activity)
         val ctx = dialog.context
         fun dp(v: Float): Int = (v * density).roundToInt()
 
@@ -969,7 +995,7 @@ class RevampedSettingsController(
     }
 
     private fun showSleepTimerSheet() {
-        val dialog = BottomSheetDialog(activity, com.google.android.material.R.style.ThemeOverlay_Material3_BottomSheetDialog)
+        val dialog = RevampedBrandPalette.createRevampedBottomSheetDialog(activity)
         val ctx = dialog.context
         fun dp(v: Float): Int = (v * density).roundToInt()
 
@@ -1104,11 +1130,11 @@ class RevampedSettingsController(
     }
 
     private fun showDiagnosticReportSheet() {
-        val dialog = BottomSheetDialog(activity, com.google.android.material.R.style.ThemeOverlay_Material3_BottomSheetDialog)
+        val dialog = RevampedBrandPalette.createRevampedBottomSheetDialog(activity)
         val ctx = dialog.context
         fun dp(v: Float): Int = (v * density).roundToInt()
 
-        var reportText = GTRadioLogger.buildDiagnosticReport(appCtx)
+        var reportText = "Loading diagnostic report..."
 
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -1136,6 +1162,15 @@ class RevampedSettingsController(
             typeface = Typeface.MONOSPACE
             setTextIsSelectable(true)
             setPadding(dp(12f), dp(12f), dp(12f), dp(12f))
+        }
+        activity.lifecycleScope.launch(Dispatchers.IO) {
+            val built = GTRadioLogger.buildDiagnosticReport(appCtx)
+            withContext(Dispatchers.Main.immediate) {
+                reportText = built
+                if (dialog.isShowing) {
+                    logView.text = built
+                }
+            }
         }
         val scroll = ScrollView(ctx).apply {
             setBackgroundResource(R.drawable.bg_revamped_card_idle)

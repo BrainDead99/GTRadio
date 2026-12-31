@@ -55,6 +55,7 @@ import com.sc.gtradio.media.artwork.AlbumArtBulkScanner
 import com.sc.gtradio.media.artwork.AlbumArtDownloader
 import com.sc.gtradio.skins.BuiltInSkin
 import com.sc.gtradio.skins.SkinStyleTokens
+import com.sc.gtradio.ui.RevampedBrandPalette
 import com.sc.gtradio.ui.RevampedSettingsController
 import com.sc.gtradio.utils.InjectorUtils
 import kotlinx.coroutines.Dispatchers
@@ -67,6 +68,7 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
     private var appliedDayMode: Boolean = false
     private var activeSkinTokens: SkinStyleTokens? = null
     private var revampedSettingsController: RevampedSettingsController? = null
+    private var isFirstResumeAfterCreate: Boolean = true
     private var pendingCustomImageCallback: ((Uri) -> Unit)? = null
     private var pendingWriteGrantCallback: (() -> Unit)? = null
 
@@ -215,7 +217,7 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
         val skinTokens = SkinStyleTokens.forSkin(appliedSkin, appliedDayMode)
         activeSkinTokens = skinTokens
         if (appliedSkin == BuiltInSkin.REVAMPED) {
-            setTheme(R.style.Theme_GTRadio_NoActionBar)
+            setTheme(R.style.Theme_GTRadio_Revamped_Light)
         } else if (skinTokens != null) {
             setTheme(skinTokens.settingsThemeOverlayRes)
         }
@@ -231,12 +233,15 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
                 window.isStatusBarContrastEnforced = false
                 window.isNavigationBarContrastEnforced = false
             }
-            window.setBackgroundDrawable(ColorDrawable(Color.WHITE))
+            window.setBackgroundDrawable(ColorDrawable(RevampedBrandPalette.WHISPER_LAVENDER))
             val insetsController = WindowCompat.getInsetsController(window, window.decorView)
             insetsController.isAppearanceLightStatusBars = true
             insetsController.isAppearanceLightNavigationBars = true
 
-            val revampedBinding = ViewRevampedSettingsBinding.inflate(layoutInflater)
+            val m3LightInflater = android.view.LayoutInflater.from(
+                RevampedBrandPalette.wrapMaterial3LightContext(this)
+            )
+            val revampedBinding = ViewRevampedSettingsBinding.inflate(m3LightInflater)
             setContentView(revampedBinding.root)
             val musicConnection = InjectorUtils.provideMusicServiceConnection(this)
             revampedSettingsController = RevampedSettingsController(
@@ -346,7 +351,8 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
             supportFragmentManager.popBackStack()
             return true
         }
-        return super.onSupportNavigateUp()
+        finish()
+        return true
     }
 
     override fun onResume() {
@@ -357,14 +363,20 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
             recreate()
             return
         }
-        revampedSettingsController?.onResume()
-        revampedSettingsController?.refreshAllSummaries()
-        revampedSettingsController?.refreshStorageBreakdown()
+        val skipInitial = isFirstResumeAfterCreate
+        isFirstResumeAfterCreate = false
+        revampedSettingsController?.onResume(skipInitialRefresh = skipInitial)
     }
 
     override fun onPause() {
         revampedSettingsController?.onPause()
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        revampedSettingsController?.onDestroy()
+        revampedSettingsController = null
+        super.onDestroy()
     }
 
     class SettingsFragment : PreferenceFragmentCompat() {

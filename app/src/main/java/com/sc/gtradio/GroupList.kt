@@ -483,7 +483,7 @@ class GroupList : Fragment() {
         binding.stationList.adapter = listAdapter
 
         if (isRevampedHubSkin()) {
-            binding.root.setBackgroundColor(android.graphics.Color.WHITE)
+            binding.root.setBackgroundColor(android.graphics.Color.parseColor("#F8F5FF"))
             binding.stationList.visibility = View.GONE
             binding.groupLoadingProgress.visibility = View.GONE
             binding.skinBootOverlay.visibility = View.GONE

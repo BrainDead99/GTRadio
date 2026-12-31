@@ -95,7 +95,14 @@ class RadioConfIniUnitTest {
     @Test
     fun canonicalSeriesId_mapsAllErasAndAliasesCleanly() {
         assertEquals("gen1_1", RadioConfIni.canonicalSeriesId(seriesSubEra = "gen1_1"))
+        assertEquals("gen1_1", RadioConfIni.canonicalSeriesId(formatType = "GEN1_RAW", gen1GameCode = 2))
+        assertEquals("gen1_2", RadioConfIni.canonicalSeriesId(formatType = "GEN1_RAW", gen1GameCode = 1))
+        assertEquals("gen1_3", RadioConfIni.canonicalSeriesId(formatType = "GEN1_RAW", gen1GameCode = 3))
         assertEquals("gen1_4", RadioConfIni.canonicalSeriesId(formatType = "GEN1_RAW", gen1GameCode = 4))
+        assertEquals("gen1_1", RadioConfIni.gen1SeriesIdFromGameCode(2))
+        assertEquals("gen1_2", RadioConfIni.gen1SeriesIdFromGameCode(1))
+        assertEquals("gen1_3", RadioConfIni.gen1SeriesIdFromGameCode(3))
+        assertEquals("gen1_4", RadioConfIni.gen1SeriesIdFromGameCode(4))
         assertEquals("gen2", RadioConfIni.canonicalSeriesId(formatType = "GEN2_RAW"))
         assertEquals("gen3_rpf3", RadioConfIni.canonicalSeriesId(seriesSubEra = "gen3_rpf3"))
         assertEquals("gen3_eflc", RadioConfIni.canonicalSeriesId(seriesSubEra = "gen3_rpf3_exp"))
@@ -103,6 +110,66 @@ class RadioConfIniUnitTest {
         assertEquals("gen3_rpf7", RadioConfIni.canonicalSeriesId(formatType = "RPF7"))
         assertEquals("gen4_rpf9", RadioConfIni.canonicalSeriesId(formatType = "RPF9"))
         assertTrue(RadioConfIni.doesSeriesIdMatch("gen3_eflc", "gen3_rpf3_exp"))
+    }
+
+    @Test
+    fun gen1SelfHealMigration_preservesUserValuesAndBlocksCrossEraMismatches() {
+        val legacyGen1Ini = """
+            ; Custom user header comment
+            [series]
+            ; Keep this note
+            series_id = gen1_1
+            display_name = Custom Retro Series    ; keep inline note
+            series_logo = retro_cover.png
+            icon_folder = icons
+
+            [icons]
+            station_one = custom_one.png    ; Station One
+            station_two =    ; Station Two
+        """.trimIndent() + "\n"
+
+        // Eligible Gen1 self-heal: gen1_1 -> gen1_2 preserves ALL user values
+        assertTrue(RadioConfIni.isGen1SelfHealEligible("gen1_2", "gen1_1"))
+        assertTrue(RadioConfIni.isGen1SelfHealEligible("gen1_3", "gen1_1"))
+        assertTrue(RadioConfIni.isGen1SelfHealEligible("gen1_4", "gen1_1"))
+        assertFalse(RadioConfIni.isGen1SelfHealEligible("gen2", "gen1_1"))
+        assertFalse(RadioConfIni.isGen1SelfHealEligible("gen1_3", "gen1_2"))
+        assertFalse(RadioConfIni.isGen1SelfHealEligible("gen1_2", "gen4_rpf9"))
+
+        val parsed = RadioConfIni.parseAndValidate(legacyGen1Ini, expectedSeriesId = "gen1_2", logMismatch = false)
+        assertTrue(parsed is RadioConfParseResult.Valid)
+        val valid = parsed as RadioConfParseResult.Valid
+        assertEquals("gen1_1", valid.healedFromSeriesId)
+        assertEquals("gen1_2", valid.data.seriesId)
+        assertEquals("Custom Retro Series", valid.data.displayName)
+        assertEquals("retro_cover.png", valid.data.seriesLogo)
+        assertEquals(mapOf("station_one" to "custom_one.png"), valid.data.icons)
+
+        // In-place update heals series_id while preserving comments and every user value
+        val healedText = RadioConfIni.updateSeriesIdInPlace(legacyGen1Ini, "gen1_2")
+        assertTrue(healedText.contains("; Custom user header comment"))
+        assertTrue(healedText.contains("; Keep this note"))
+        assertTrue(healedText.contains("series_id = gen1_2"))
+        assertTrue(healedText.contains("display_name = Custom Retro Series    ; keep inline note"))
+        assertTrue(healedText.contains("series_logo = retro_cover.png"))
+        assertTrue(healedText.contains("station_one = custom_one.png    ; Station One"))
+        assertTrue(healedText.contains("station_two =    ; Station Two"))
+
+        // Re-parsing healed file produces clean Valid with healedFromSeriesId == null
+        val reparsed = RadioConfIni.parseAndValidate(healedText, expectedSeriesId = "gen1_2", logMismatch = false)
+        assertTrue(reparsed is RadioConfParseResult.Valid)
+        assertNull((reparsed as RadioConfParseResult.Valid).healedFromSeriesId)
+
+        // In-app edit on a pre-healed gen1_1 file in a gen1_2 folder auto-heals series_id in place
+        val afterEdit = RadioConfIni.updateIconMapping(legacyGen1Ini, "gen1_2", "station_two", "two.jpg", "Station Two")
+        assertTrue(afterEdit.contains("series_id = gen1_2"))
+        assertTrue(afterEdit.contains("station_one = custom_one.png    ; Station One"))
+        assertTrue(afterEdit.contains("station_two = two.jpg    ; Station Two"))
+
+        // Cross-era mismatches STILL strictly fail
+        assertTrue(RadioConfIni.parseAndValidate(legacyGen1Ini, expectedSeriesId = "gen2", logMismatch = false) is RadioConfParseResult.SeriesIdMismatch)
+        assertTrue(RadioConfIni.parseAndValidate(legacyGen1Ini, expectedSeriesId = "gen3_rpf7", logMismatch = false) is RadioConfParseResult.SeriesIdMismatch)
+        assertTrue(RadioConfIni.parseAndValidate(healedText, expectedSeriesId = "gen1_3", logMismatch = false) is RadioConfParseResult.SeriesIdMismatch)
     }
 
     @Test

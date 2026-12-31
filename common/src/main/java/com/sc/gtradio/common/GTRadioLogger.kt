@@ -138,7 +138,9 @@ object GTRadioLogger {
         isVerboseCached = enabled
         syncMainThreadWatchdog()
         if (enabled) {
-            appContext?.let { checkHistoricalExitReasons(it) }
+            appContext?.let { ctx ->
+                sessionLogExecutor.execute { checkHistoricalExitReasons(ctx) }
+            }
         }
     }
 

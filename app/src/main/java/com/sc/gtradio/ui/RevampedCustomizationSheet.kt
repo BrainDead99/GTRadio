@@ -80,8 +80,8 @@ class RevampedCustomizationSheet(
         target: SeriesCustomizationTarget,
         onSaved: (newDisplayName: String?, newLogoUri: Uri?) -> Unit = { _, _ -> }
     ) {
-        val dialog = BottomSheetDialog(context)
-        val b = SheetRevampedCustomizationBinding.inflate(LayoutInflater.from(context))
+        val dialog = RevampedBrandPalette.createRevampedBottomSheetDialog(context)
+        val b = SheetRevampedCustomizationBinding.inflate(LayoutInflater.from(dialog.context))
         dialog.setContentView(b.root)
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)
@@ -321,8 +321,8 @@ class RevampedCustomizationSheet(
         target: ItemCustomizationTarget,
         onSaved: (newIconUri: Uri?) -> Unit = {}
     ) {
-        val dialog = BottomSheetDialog(context)
-        val b = SheetRevampedCustomizationBinding.inflate(LayoutInflater.from(context))
+        val dialog = RevampedBrandPalette.createRevampedBottomSheetDialog(context)
+        val b = SheetRevampedCustomizationBinding.inflate(LayoutInflater.from(dialog.context))
         dialog.setContentView(b.root)
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)
@@ -529,8 +529,9 @@ class RevampedCustomizationSheet(
         onAnyChanged: () -> Unit = {}
     ) {
         val density = context.resources.displayMetrics.density
-        val dialog = BottomSheetDialog(context)
-        val root = LinearLayout(context).apply {
+        val dialog = RevampedBrandPalette.createRevampedBottomSheetDialog(context)
+        val sheetCtx = dialog.context
+        val root = LinearLayout(sheetCtx).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundResource(R.drawable.bg_revamped_sheet_surface)
             val padH = (20f * density).roundToInt()

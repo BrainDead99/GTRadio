@@ -1,5 +1,6 @@
 package com.sc.gtradio.ui
 
+import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
@@ -10,11 +11,17 @@ import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.drawable.GradientDrawable
+import android.view.View
+import androidx.appcompat.view.ContextThemeWrapper
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.materialswitch.MaterialSwitch
+import com.sc.gtradio.R
 import com.sc.gtradio.media.core.AuroraEdge
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
@@ -81,15 +88,51 @@ internal object RevampedBrandPalette {
     }
 
     /**
+     * Wraps [context] in the dedicated Material 3 Light Pearl-Aurora theme so Revamped views,
+     * [MaterialSwitch] widgets, and bottom sheets always resolve Material 3 Light attributes even
+     * when the device is in Dark Mode or hosted inside a non-Material3 activity theme.
+     */
+    fun wrapMaterial3LightContext(context: Context): Context =
+        ContextThemeWrapper(context, R.style.Theme_GTRadio_Revamped_Light)
+
+    /**
+     * Creates a Material 3 Light [BottomSheetDialog] guaranteed to resolve all Material 3 surface,
+     * shape, and elevation attributes on Android 16 regardless of the host activity theme.
+     */
+    fun createRevampedBottomSheetDialog(context: Context): BottomSheetDialog =
+        BottomSheetDialog(
+            wrapMaterial3LightContext(context),
+            R.style.Theme_GTRadio_Revamped_BottomSheetDialog
+        )
+
+    /**
      * Explicitly styles a [MaterialSwitch] for the Pearl-Aurora theme (Aurora violet active track,
      * crisp white thumb, soft frosted lavender inactive track with subtle outline) and guards
-     * against Android 16 SwitchCompat.makeLayout() null CharSequence crashes.
+     * against Android 16 SwitchCompat.makeLayout() null CharSequence crashes and missing drawables.
      */
     fun styleRevampedSwitch(sw: MaterialSwitch) {
+        val density = sw.resources.displayMetrics.density
+        sw.visibility = View.VISIBLE
         sw.text = ""
         sw.textOn = ""
         sw.textOff = ""
         sw.showText = false
+        if (sw.trackDrawable == null) {
+            sw.trackDrawable = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 16f * density
+                setSize((52f * density).roundToInt(), (32f * density).roundToInt())
+                setColor(Color.WHITE)
+            }
+        }
+        if (sw.thumbDrawable == null) {
+            sw.thumbDrawable = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                val size = (24f * density).roundToInt()
+                setSize(size, size)
+                setColor(Color.WHITE)
+            }
+        }
         sw.trackTintList = switchTrackTint
         sw.thumbTintList = switchThumbTint
         sw.trackDecorationTintList = switchTrackDecorationTint

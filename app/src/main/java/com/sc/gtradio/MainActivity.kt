@@ -38,6 +38,7 @@ import com.google.android.material.appbar.AppBarLayout
 import com.sc.gtradio.databinding.ActivityMainBinding
 import com.sc.gtradio.skins.BuiltInSkin
 import com.sc.gtradio.skins.SkinStyleTokens
+import com.sc.gtradio.ui.RevampedBrandPalette
 import com.sc.gtradio.utils.InjectorUtils
 import java.io.File
 
@@ -66,6 +67,11 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
         splashScreen.setKeepOnScreenCondition { false }
+        appliedSkin = BuiltInSkin.fromPrefs(this)
+        appliedDayMode = SkinStyleTokens.isDayMode(this)
+        if (appliedSkin == BuiltInSkin.REVAMPED) {
+            setTheme(R.style.Theme_GTRadio_Revamped_Light)
+        }
         super.onCreate(savedInstanceState)
 
         if (ContextCompat.checkSelfPermission(
@@ -245,8 +251,8 @@ class MainActivity : AppCompatActivity() {
             window.isStatusBarContrastEnforced = false
             window.isNavigationBarContrastEnforced = false
         }
-        window.setBackgroundDrawable(ColorDrawable(Color.WHITE))
-        binding.root.setBackgroundColor(Color.WHITE)
+        window.setBackgroundDrawable(ColorDrawable(RevampedBrandPalette.WHISPER_LAVENDER))
+        binding.root.setBackgroundColor(RevampedBrandPalette.WHISPER_LAVENDER)
         insetsController.isAppearanceLightStatusBars = true
         insetsController.isAppearanceLightNavigationBars = true
         binding.root.requestLayout()

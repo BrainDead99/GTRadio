@@ -27,7 +27,10 @@ data class RadioConfData(
 )
 
 sealed class RadioConfParseResult {
-    data class Valid(val data: RadioConfData) : RadioConfParseResult()
+    data class Valid(
+        val data: RadioConfData,
+        val healedFromSeriesId: String? = null
+    ) : RadioConfParseResult()
     data class SeriesIdMismatch(val expectedSeriesId: String, val actualSeriesId: String) : RadioConfParseResult()
     object Invalid : RadioConfParseResult()
 }
@@ -73,6 +76,18 @@ object RadioConfIni {
     private val UNSAFE_FILENAME_CHARS_REGEX = Regex("[^A-Za-z0-9._\\- ]+")
 
     /**
+     * Maps internal Gen1 detector `gameCode` (`2` = `.wav`, `1` = `.adf`, `3` = `.at3` sub-era 3,
+     * `4` = `.at3` sub-era 4) to the canonical Gen1 sub-era `series_id`.
+     */
+    fun gen1SeriesIdFromGameCode(gameCode: Int): String = when (gameCode) {
+        2 -> "gen1_1"
+        1 -> "gen1_2"
+        3 -> "gen1_3"
+        4 -> "gen1_4"
+        else -> "gen1_1"
+    }
+
+    /**
      * Maps a series' binary-fingerprinted sub-era/format/generation to its canonical `series_id`.
      */
     fun canonicalSeriesId(
@@ -91,20 +106,43 @@ object RadioConfIni {
         }
         val fmt = formatType?.trim()?.uppercase(Locale.ROOT).orEmpty()
         return when {
-            fmt == "GEN1_RAW" -> when (gen1GameCode) {
-                in 1..4 -> "gen1_$gen1GameCode"
-                else -> "gen1_1"
-            }
+            fmt == "GEN1_RAW" -> gen1SeriesIdFromGameCode(gen1GameCode)
             fmt == "GEN2_RAW" -> "gen2"
             fmt == "RPF3" -> "gen3_rpf3"
             fmt == "RPF7" -> "gen3_rpf7"
             fmt == "RPF9" -> "gen4_rpf9"
-            generation == 1 -> "gen1_1"
+            generation == 1 -> gen1SeriesIdFromGameCode(gen1GameCode)
             generation == 2 -> "gen2"
             generation == 3 -> "gen3_rpf3"
             generation == 4 -> "gen4_rpf9"
             else -> "gen_custom"
         }
+    }
+
+    /**
+     * Returns `true` when an existing `radioconf.ini` stamped with `gen1_1` resides inside a
+     * fingerprinted `gen1_2`, `gen1_3`, or `gen1_4` folder and is eligible for safe one-time
+     * in-place `series_id` self-healing without losing user customizations.
+     */
+    fun isGen1SelfHealEligible(expectedSeriesId: String, storedSeriesId: String?): Boolean {
+        val exp = canonicalSeriesId(seriesSubEra = expectedSeriesId).trim().lowercase(Locale.ROOT)
+        val stored = storedSeriesId?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        return stored == "gen1_1" && (exp == "gen1_2" || exp == "gen1_3" || exp == "gen1_4")
+    }
+
+    /**
+     * Line-preserving in-place update of `[series] -> series_id` used for safe Gen1 sub-era
+     * self-healing while preserving all comments, `display_name`, `series_logo`, and `[icons]`.
+     */
+    fun updateSeriesIdInPlace(existingText: String, newSeriesId: String): String {
+        val canonical = canonicalSeriesId(seriesSubEra = newSeriesId)
+        return upsertKeyInSection(
+            text = existingText,
+            targetSection = "series",
+            rawKey = "series_id",
+            newValue = canonical,
+            inlineCommentIfNew = ""
+        )
     }
 
     /**
@@ -325,6 +363,19 @@ object RadioConfIni {
         }
 
         if (storedSeriesId.isBlank() || !doesSeriesIdMatch(expectedSeriesId, storedSeriesId)) {
+            if (isGen1SelfHealEligible(expectedSeriesId, storedSeriesId)) {
+                val canonicalExpected = canonicalSeriesId(seriesSubEra = expectedSeriesId)
+                return RadioConfParseResult.Valid(
+                    data = RadioConfData(
+                        seriesId = canonicalExpected,
+                        displayName = displayName,
+                        seriesLogo = seriesLogo,
+                        iconFolder = iconFolder,
+                        icons = icons
+                    ),
+                    healedFromSeriesId = storedSeriesId.trim()
+                )
+            }
             if (logMismatch) {
                 GTRadioLogger.w(
                     "[RADIOCONF] Ignoring radioconf.ini: series_id='$storedSeriesId' does not match fingerprinted '$expectedSeriesId'"
@@ -337,7 +388,7 @@ object RadioConfIni {
         }
 
         return RadioConfParseResult.Valid(
-            RadioConfData(
+            data = RadioConfData(
                 seriesId = canonicalSeriesId(seriesSubEra = storedSeriesId),
                 displayName = displayName,
                 seriesLogo = seriesLogo,
@@ -510,7 +561,11 @@ object RadioConfIni {
         if (!existingText.isNullOrBlank()) {
             val parsed = parseAndValidate(existingText, expectedSeriesId, logMismatch = false)
             if (parsed is RadioConfParseResult.Valid) {
-                return existingText
+                return if (parsed.healedFromSeriesId != null) {
+                    updateSeriesIdInPlace(existingText, expectedSeriesId)
+                } else {
+                    existingText
+                }
             }
         }
         return generateTemplate(expectedSeriesId, fallbackEntries)

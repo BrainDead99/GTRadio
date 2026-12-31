@@ -35,6 +35,7 @@ import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.sc.gtradio.R
+import com.sc.gtradio.common.DynamicThemeManager
 import com.sc.gtradio.databinding.ItemRevampedSongRowBinding
 import com.sc.gtradio.databinding.SheetRevampedDspOptionsBinding
 import com.sc.gtradio.databinding.SheetRevampedQueueBinding
@@ -117,6 +118,7 @@ class RevampedExpandedPlayerController(
     private var currentNowPlaying: MediaMetadata = NOTHING_PLAYING
     private var currentSessionExtras: Bundle? = null
     private var lastArtPopKey: String? = null
+    private var hasBoundRealArtwork: Boolean = false
     private var seekTickerJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var latestSleepTimerState: SleepTimerState = SleepTimerState()
@@ -130,6 +132,7 @@ class RevampedExpandedPlayerController(
         binding.expandedPlayPauseBtn.background = playPauseBgDrawable
         binding.expandedTrackTitle.isSelected = true
         binding.expandedTrackSubtitle.isSelected = true
+        binding.expandedArtCard.clipToOutline = true
         RevampedArtworkLoader.applyRoundedCornerClip(binding.expandedHeroArt, 24f)
 
         setupInsets()
@@ -244,11 +247,12 @@ class RevampedExpandedPlayerController(
         val p = rawProgress.coerceIn(0f, 1f)
         expansionProgress = p
         val travel = effectiveTravelHeightPx()
-        binding.expandedPlayerRoot.translationY = (1f - p) * travel * 0.92f
-        val scale = 0.96f + 0.04f * p
+        binding.expandedPlayerRoot.translationY = (1f - p) * travel * 0.94f
+        val scale = 0.975f + 0.025f * p
         binding.expandedPlayerRoot.scaleX = scale
         binding.expandedPlayerRoot.scaleY = scale
-        binding.expandedPlayerRoot.alpha = (p * 2.4f).coerceIn(0f, 1f)
+        // Keep the Pearl-Aurora backdrop opaque during programmatic open/close so underlying Hub text never bleeds through
+        binding.expandedPlayerRoot.alpha = 1f
         onExpansionProgressChanged(p)
     }
 
@@ -258,19 +262,23 @@ class RevampedExpandedPlayerController(
     fun beginInteractiveExpand() {
         expansionSpring?.cancel()
         if (hostContainer.visibility != View.VISIBLE) {
-            hostContainer.visibility = View.VISIBLE
             renderFullState()
+            applyExpansionVisuals(expansionProgress)
+            hostContainer.visibility = View.VISIBLE
+        } else {
+            applyExpansionVisuals(expansionProgress)
         }
-        applyExpansionVisuals(expansionProgress)
     }
 
     fun updateInteractiveDragProgress(progress: Float) {
         expansionSpring?.cancel()
         if (hostContainer.visibility != View.VISIBLE) {
-            hostContainer.visibility = View.VISIBLE
             renderFullState()
+            applyExpansionVisuals(progress)
+            hostContainer.visibility = View.VISIBLE
+        } else {
+            applyExpansionVisuals(progress)
         }
-        applyExpansionVisuals(progress)
     }
 
     fun finishInteractiveDrag(velocityY: Float) {
@@ -288,10 +296,12 @@ class RevampedExpandedPlayerController(
         if (opening) {
             val wasOpen = isOpen
             isOpen = true
+            // Pre-bind artwork & initial offscreen position BEFORE revealing hostContainer to eliminate mid-morph flashes
+            renderFullState()
+            applyExpansionVisuals(expansionProgress)
             if (hostContainer.visibility != View.VISIBLE) {
                 hostContainer.visibility = View.VISIBLE
             }
-            renderFullState()
             syncSilkWaveAndTicker()
             if (!wasOpen) {
                 animateArtworkPop()
@@ -688,6 +698,7 @@ class RevampedExpandedPlayerController(
         val isPlaceholder = currentNowPlaying.extras?.getBoolean("is_placeholder_art", false) == true
 
         fun applySquareCover(bmp: Bitmap) {
+            hasBoundRealArtwork = true
             binding.expandedArtCard.setCardBackgroundColor(Color.parseColor("#180A33"))
             ImageViewCompat.setImageTintList(binding.expandedHeroArt, null)
             binding.expandedHeroArt.setPadding(0, 0, 0, 0)
@@ -696,6 +707,7 @@ class RevampedExpandedPlayerController(
         }
 
         fun applyLogoBitmap(bmp: Bitmap) {
+            hasBoundRealArtwork = true
             val pad = (22f * density).roundToInt()
             binding.expandedArtCard.setCardBackgroundColor(Color.parseColor("#240A4E"))
             ImageViewCompat.setImageTintList(binding.expandedHeroArt, null)
@@ -704,7 +716,30 @@ class RevampedExpandedPlayerController(
             binding.expandedHeroArt.setImageBitmap(bmp)
         }
 
+        fun applySmartBitmap(bmp: Bitmap, cachedAnalysis: com.sc.gtradio.media.core.ArtworkEdgeAnalysis? = null) {
+            val analysis = cachedAnalysis ?: RevampedArtworkLoader.analyzeBitmap(bmp)
+            if (analysis.isOpaqueSquare) {
+                hasBoundRealArtwork = true
+                binding.expandedArtCard.setCardBackgroundColor(analysis.edgeColor)
+                ImageViewCompat.setImageTintList(binding.expandedHeroArt, null)
+                binding.expandedHeroArt.setPadding(0, 0, 0, 0)
+                binding.expandedHeroArt.scaleType = ImageView.ScaleType.CENTER_CROP
+                binding.expandedHeroArt.setImageBitmap(bmp)
+            } else if (analysis.isOpaqueEdge) {
+                hasBoundRealArtwork = true
+                binding.expandedArtCard.setCardBackgroundColor(analysis.edgeColor)
+                ImageViewCompat.setImageTintList(binding.expandedHeroArt, null)
+                val pad = (10f * density).roundToInt()
+                binding.expandedHeroArt.setPadding(0, pad, 0, pad)
+                binding.expandedHeroArt.scaleType = ImageView.ScaleType.FIT_CENTER
+                binding.expandedHeroArt.setImageBitmap(bmp)
+            } else {
+                applyLogoBitmap(bmp)
+            }
+        }
+
         fun applyFallbackGlyph() {
+            hasBoundRealArtwork = false
             val pad = (52f * density).roundToInt()
             binding.expandedArtCard.setCardBackgroundColor(Color.parseColor("#240A4E"))
             binding.expandedHeroArt.setPadding(pad, pad, pad, pad)
@@ -718,6 +753,12 @@ class RevampedExpandedPlayerController(
             )
         }
 
+        val artUri = currentNowPlaying.artworkUri
+        val cachedUriEntry = RevampedArtworkLoader.findCachedByUri(artUri)
+        val cachedThemeBmp = if (cachedUriEntry == null && artUri != null) {
+            DynamicThemeManager.getCachedBitmap(artUri, 0)
+        } else null
+
         // Prefer full crisp 600x600 disk/memory cover for songs
         if (isSong && !isTalk && albumArtEnabled && artist.isNotBlank() && title.isNotBlank()) {
             val memArt = AlbumArtDownloader.getMemoryCachedAlbumArt(artist, title)
@@ -728,10 +769,11 @@ class RevampedExpandedPlayerController(
             val reqTag = "hero|$popKey"
             binding.expandedHeroArt.tag = reqTag
             val metaBmp = currentNowPlaying.iconBitmap
-            if (metaBmp != null && !isPlaceholder) {
-                applySquareCover(metaBmp)
-            } else {
-                applyFallbackGlyph()
+            when {
+                metaBmp != null && !isPlaceholder -> applySmartBitmap(metaBmp)
+                cachedUriEntry != null -> applySmartBitmap(cachedUriEntry.bitmap, cachedUriEntry.analysis)
+                cachedThemeBmp != null -> applySmartBitmap(cachedThemeBmp)
+                !hasBoundRealArtwork -> applyFallbackGlyph()
             }
             scope.launch(Dispatchers.IO) {
                 val diskBmp = AlbumArtDownloader.getCachedAlbumArt(context.applicationContext, artist, title)
@@ -741,32 +783,51 @@ class RevampedExpandedPlayerController(
                             applySquareCover(diskBmp)
                         }
                     }
+                } else if (artUri != null && cachedUriEntry == null && cachedThemeBmp == null) {
+                    val uriBmp = DynamicThemeManager.loadBitmap(context.applicationContext, artUri, 0)
+                    if (uriBmp != null && !uriBmp.isRecycled) {
+                        val analysis = RevampedArtworkLoader.analyzeBitmap(uriBmp)
+                        withContext(Dispatchers.Main.immediate) {
+                            if (binding.expandedHeroArt.tag == reqTag) {
+                                applySmartBitmap(uriBmp, analysis)
+                            }
+                        }
+                    }
                 }
             }
             return
         }
 
         val metaBmp = currentNowPlaying.iconBitmap
-        if (metaBmp != null && !isPlaceholder) {
-            val analysis = RevampedArtworkLoader.analyzeBitmap(metaBmp)
-            if (analysis.isOpaqueSquare) {
-                binding.expandedArtCard.setCardBackgroundColor(analysis.edgeColor)
-                ImageViewCompat.setImageTintList(binding.expandedHeroArt, null)
-                binding.expandedHeroArt.setPadding(0, 0, 0, 0)
-                binding.expandedHeroArt.scaleType = ImageView.ScaleType.CENTER_CROP
-                binding.expandedHeroArt.setImageBitmap(metaBmp)
-            } else if (analysis.isOpaqueEdge) {
-                binding.expandedArtCard.setCardBackgroundColor(analysis.edgeColor)
-                ImageViewCompat.setImageTintList(binding.expandedHeroArt, null)
-                val pad = (10f * density).roundToInt()
-                binding.expandedHeroArt.setPadding(0, pad, 0, pad)
-                binding.expandedHeroArt.scaleType = ImageView.ScaleType.FIT_CENTER
-                binding.expandedHeroArt.setImageBitmap(metaBmp)
-            } else {
-                applyLogoBitmap(metaBmp)
+        when {
+            metaBmp != null && !isPlaceholder -> applySmartBitmap(metaBmp)
+            cachedUriEntry != null -> applySmartBitmap(cachedUriEntry.bitmap, cachedUriEntry.analysis)
+            cachedThemeBmp != null -> applySmartBitmap(cachedThemeBmp)
+            artUri != null -> {
+                val reqTag = "hero_uri|$popKey"
+                binding.expandedHeroArt.tag = reqTag
+                if (!hasBoundRealArtwork) {
+                    applyFallbackGlyph()
+                }
+                scope.launch(Dispatchers.IO) {
+                    val uriBmp = DynamicThemeManager.loadBitmap(context.applicationContext, artUri, 0)
+                    if (uriBmp != null && !uriBmp.isRecycled) {
+                        val analysis = RevampedArtworkLoader.analyzeBitmap(uriBmp)
+                        withContext(Dispatchers.Main.immediate) {
+                            if (binding.expandedHeroArt.tag == reqTag) {
+                                applySmartBitmap(uriBmp, analysis)
+                            }
+                        }
+                    } else {
+                        withContext(Dispatchers.Main.immediate) {
+                            if (binding.expandedHeroArt.tag == reqTag && !hasBoundRealArtwork) {
+                                applyFallbackGlyph()
+                            }
+                        }
+                    }
+                }
             }
-        } else {
-            applyFallbackGlyph()
+            else -> applyFallbackGlyph()
         }
     }
 
@@ -879,7 +940,7 @@ class RevampedExpandedPlayerController(
     }
 
     private fun showDspOptionsSheet() {
-        val dialog = BottomSheetDialog(context, com.google.android.material.R.style.ThemeOverlay_Material3_BottomSheetDialog)
+        val dialog = RevampedBrandPalette.createRevampedBottomSheetDialog(context)
         val sheetBinding = SheetRevampedDspOptionsBinding.inflate(LayoutInflater.from(dialog.context))
         dialog.setContentView(sheetBinding.root)
         activeDspSheetBinding = sheetBinding
@@ -964,8 +1025,8 @@ class RevampedExpandedPlayerController(
             }
         } ?: return
 
-        val dialog = BottomSheetDialog(context)
-        val sheetBinding = SheetRevampedQueueBinding.inflate(LayoutInflater.from(context))
+        val dialog = RevampedBrandPalette.createRevampedBottomSheetDialog(context)
+        val sheetBinding = SheetRevampedQueueBinding.inflate(LayoutInflater.from(dialog.context))
         dialog.setContentView(sheetBinding.root)
 
         sheetBinding.queueSheetTitle.text = if (isTalk || isPod) "Episodes Queue" else "Up Next"
