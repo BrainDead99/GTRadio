@@ -36,6 +36,7 @@ import com.sc.gtradio.media.artwork.AlbumArtBulkScanner
 import com.sc.gtradio.media.artwork.AlbumArtDownloader
 import com.sc.gtradio.media.core.LibraryIndexCache
 import com.sc.gtradio.media.core.RadioTelemetryBridge
+import com.sc.gtradio.media.core.RevampedHubLogic
 import com.sc.gtradio.media.core.SleepTimerMode
 import com.sc.gtradio.media.core.SleepTimerState
 import com.sc.gtradio.media.core.TracklistCatalogCache
@@ -78,7 +79,7 @@ class RevampedSettingsController(
     )
 
     init {
-        binding.settingsAuroraBackground.setAuroraMode(AuroraMode.AMBIENT_OCCASIONAL)
+        binding.settingsAuroraBackground.setAuroraMode(AuroraMode.AMBIENT_CONTINUOUS)
         binding.settingsAuroraBackground.setStaticMode(false)
 
         setupInsets()
@@ -88,6 +89,14 @@ class RevampedSettingsController(
         refreshAllSummaries()
         refreshStorageBreakdown()
         observeLiveFlows()
+    }
+
+    fun onResume() {
+        binding.settingsAuroraBackground.resumeAnimation()
+    }
+
+    fun onPause() {
+        binding.settingsAuroraBackground.pauseAnimation()
     }
 
     private fun setupInsets() {
@@ -138,10 +147,7 @@ class RevampedSettingsController(
             binding.settingsVerboseLoggingSwitch
         )
         for (sw in switches) {
-            sw.text = ""
-            sw.textOn = ""
-            sw.textOff = ""
-            sw.showText = false
+            RevampedBrandPalette.styleRevampedSwitch(sw)
         }
     }
 
@@ -314,14 +320,11 @@ class RevampedSettingsController(
 
     fun refreshStorageBreakdown() {
         activity.lifecycleScope.launch(Dispatchers.IO) {
-            val (_, artBytes) = AlbumArtDownloader.getAlbumArtCacheStats(appCtx)
-            val iconDir = File(appCtx.cacheDir, "rpf9_icons")
-            val iconBytes = folderSizeBytes(iconDir)
-            val cacheTotal = folderSizeBytes(appCtx.cacheDir)
-            val decodedBytes = (cacheTotal - iconBytes - artBytes).coerceAtLeast(0L) +
-                fileBytes(File(appCtx.filesDir, "album_hints_cache.bin")) +
-                fileBytes(File(appCtx.filesDir, "library_index_cache.bin"))
-            val grandTotal = artBytes + iconBytes + decodedBytes
+            val stats = RevampedHubLogic.computeOfflineStorageStats(appCtx.filesDir, appCtx.cacheDir)
+            val artBytes = stats.albumArtBytes
+            val iconBytes = stats.gen4IconsBytes
+            val decodedBytes = stats.decodedAndIndexBytes
+            val grandTotal = stats.totalBytes
 
             withContext(Dispatchers.Main.immediate) {
                 val totalMb = formatMb(grandTotal)

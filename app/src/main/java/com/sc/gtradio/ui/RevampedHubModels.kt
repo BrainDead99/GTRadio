@@ -28,7 +28,9 @@ data class RevampedLiveStationItem(
     val iconUri: Uri?,
     val isTalkStation: Boolean = false,
     val djHost: String = "",
-    val genre: String = ""
+    val genre: String = "",
+    val seriesSubEra: String = "",
+    val seriesFormat: String = ""
 )
 
 data class RevampedTracklistStationItem(
@@ -41,7 +43,9 @@ data class RevampedTracklistStationItem(
     val trackCount: Int,
     val subtitle: String,
     val iconUri: Uri?,
-    val sectionKind: String = "STATION" // STATION, MIX, AMBIENT
+    val sectionKind: String = "STATION", // STATION, MIX, AMBIENT
+    val seriesSubEra: String = "",
+    val seriesFormat: String = ""
 )
 
 data class RevampedShowItem(
@@ -55,7 +59,9 @@ data class RevampedShowItem(
     val episodeCount: Int,
     val totalDurationSec: Int,
     val isPodcast: Boolean,
-    val iconUri: Uri?
+    val iconUri: Uri?,
+    val seriesSubEra: String = "",
+    val seriesFormat: String = ""
 )
 
 data class RevampedSeriesCatalog(
@@ -63,6 +69,10 @@ data class RevampedSeriesCatalog(
     val seriesName: String,
     val isIndexing: Boolean,
     val logoUri: Uri?,
+    val seriesSubEra: String = "",
+    val seriesFormat: String = "",
+    val knownStationCount: Int = -1,
+    val liveStationsLoaded: Boolean = false,
     val liveStations: List<RevampedLiveStationItem> = emptyList(),
     val musicStations: List<RevampedTracklistStationItem> = emptyList(),
     val clubMixes: List<RevampedTracklistStationItem> = emptyList(),
@@ -73,6 +83,14 @@ data class RevampedSeriesCatalog(
 ) {
     val allShows: List<RevampedShowItem>
         get() = podcastShows + talkShows
+
+    val displayStationCount: Int
+        get() = when {
+            liveStations.isNotEmpty() -> liveStations.size
+            knownStationCount >= 0 -> knownStationCount
+            liveStationsLoaded -> 0
+            else -> -1
+        }
 }
 
 /**
@@ -89,7 +107,10 @@ data class RevampedGridCard(
     val showLiveDot: Boolean,
     val isActive: Boolean,
     val isPlaying: Boolean,
-    val payload: Any
+    val payload: Any,
+    val seriesSubEra: String = "",
+    val seriesFormat: String = "",
+    val mediaId: String = ""
 )
 
 sealed class RevampedFeedRow(val stableId: Long) {

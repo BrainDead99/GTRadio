@@ -1,5 +1,6 @@
 package com.sc.gtradio.ui
 
+import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -9,7 +10,9 @@ import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
+import com.google.android.material.materialswitch.MaterialSwitch
 import com.sc.gtradio.media.core.AuroraEdge
+import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
@@ -25,17 +28,79 @@ internal object RevampedBrandPalette {
     val PEARL_TOP = Color.parseColor("#FFFFFF")
     val WHISPER_LAVENDER = Color.parseColor("#F8F5FF")
     val VIOLET = Color.parseColor("#7C3AED")
+    val AURORA_VIOLET = Color.parseColor("#8B5CF6")
     val MAGENTA = Color.parseColor("#D946EF")
     val PINK = Color.parseColor("#EC4899")
     val SKY_CYAN = Color.parseColor("#38BDF8")
     val CORAL_ROSE = Color.parseColor("#FB7185")
     val OBSIDIAN = Color.parseColor("#0F0D1A")
+
+    private val switchTrackTint: ColorStateList by lazy {
+        ColorStateList(
+            arrayOf(
+                intArrayOf(android.R.attr.state_checked, -android.R.attr.state_enabled),
+                intArrayOf(android.R.attr.state_checked),
+                intArrayOf(-android.R.attr.state_enabled),
+                intArrayOf()
+            ),
+            intArrayOf(
+                Color.parseColor("#C4B5FD"),
+                Color.parseColor("#8B5CF6"),
+                Color.parseColor("#F3EEFF"),
+                Color.parseColor("#E8E1F5")
+            )
+        )
+    }
+
+    private val switchThumbTint: ColorStateList by lazy {
+        ColorStateList(
+            arrayOf(
+                intArrayOf(-android.R.attr.state_enabled),
+                intArrayOf()
+            ),
+            intArrayOf(
+                Color.parseColor("#FAFAFF"),
+                Color.parseColor("#FFFFFF")
+            )
+        )
+    }
+
+    private val switchTrackDecorationTint: ColorStateList by lazy {
+        ColorStateList(
+            arrayOf(
+                intArrayOf(android.R.attr.state_checked),
+                intArrayOf(-android.R.attr.state_enabled),
+                intArrayOf()
+            ),
+            intArrayOf(
+                Color.TRANSPARENT,
+                Color.parseColor("#E2D9F3"),
+                Color.parseColor("#D4C8EC")
+            )
+        )
+    }
+
+    /**
+     * Explicitly styles a [MaterialSwitch] for the Pearl-Aurora theme (Aurora violet active track,
+     * crisp white thumb, soft frosted lavender inactive track with subtle outline) and guards
+     * against Android 16 SwitchCompat.makeLayout() null CharSequence crashes.
+     */
+    fun styleRevampedSwitch(sw: MaterialSwitch) {
+        sw.text = ""
+        sw.textOn = ""
+        sw.textOff = ""
+        sw.showText = false
+        sw.trackTintList = switchTrackTint
+        sw.thumbTintList = switchThumbTint
+        sw.trackDecorationTintList = switchTrackDecorationTint
+    }
 }
 
 internal enum class AuroraMode {
     TOP_AND_BOTTOM,
     TOP_ONLY,
-    AMBIENT_OCCASIONAL
+    AMBIENT_OCCASIONAL,
+    AMBIENT_CONTINUOUS
 }
 
 /**
@@ -62,8 +127,12 @@ internal class AuroraBackdropPainter(private val mode: AuroraMode) {
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val blobSpecs: List<BlobSpec> = buildList {
-        val isAmbient = (mode == AuroraMode.AMBIENT_OCCASIONAL)
-        val alphaScale = if (isAmbient) 0.56f else 1.0f
+        val isAmbient = (mode == AuroraMode.AMBIENT_OCCASIONAL || mode == AuroraMode.AMBIENT_CONTINUOUS)
+        val alphaScale = when (mode) {
+            AuroraMode.AMBIENT_CONTINUOUS -> 0.44f
+            AuroraMode.AMBIENT_OCCASIONAL -> 0.56f
+            else -> 1.0f
+        }
         fun scaled(a: Int, r: Int, g: Int, b: Int): Int =
             Color.argb((a * alphaScale).toInt().coerceIn(0, 255), r, g, b)
 
@@ -115,7 +184,10 @@ internal class AuroraBackdropPainter(private val mode: AuroraMode) {
                 midColor = scaled(85, 129, 140, 248)
             )
         )
-        if (mode == AuroraMode.TOP_AND_BOTTOM || mode == AuroraMode.AMBIENT_OCCASIONAL) {
+        if (mode == AuroraMode.TOP_AND_BOTTOM ||
+            mode == AuroraMode.AMBIENT_OCCASIONAL ||
+            mode == AuroraMode.AMBIENT_CONTINUOUS
+        ) {
             // Bottom-left violet-magenta wave
             add(
                 BlobSpec(
@@ -232,7 +304,10 @@ internal class AuroraBackdropPainter(private val mode: AuroraMode) {
             Shader.TileMode.CLAMP
         )
 
-        if (mode == AuroraMode.TOP_AND_BOTTOM || mode == AuroraMode.AMBIENT_OCCASIONAL) {
+        if (mode == AuroraMode.TOP_AND_BOTTOM ||
+            mode == AuroraMode.AMBIENT_OCCASIONAL ||
+            mode == AuroraMode.AMBIENT_CONTINUOUS
+        ) {
             wavePaintBottom.shader = LinearGradient(
                 0f,
                 viewHeight * 0.74f,
@@ -252,6 +327,67 @@ internal class AuroraBackdropPainter(private val mode: AuroraMode) {
     fun drawCalmCanvas(canvas: Canvas) {
         if (viewWidth <= 0f || viewHeight <= 0f) return
         canvas.drawRect(0f, 0f, viewWidth, viewHeight, bgPaint)
+    }
+
+    fun drawContinuousAmbient(
+        canvas: Canvas,
+        timeSeconds: Float,
+        intensityMultiplier: Float
+    ) {
+        if (viewWidth <= 0f || viewHeight <= 0f) return
+        canvas.drawRect(0f, 0f, viewWidth, viewHeight, bgPaint)
+
+        // Slow organic ~18s top / ~20s bottom out-of-phase pastel breathing so the aurora stays softly alive
+        val topBreath = 0.84f + 0.16f * sin(timeSeconds * (2f * PI.toFloat() / 18.0f))
+        val bottomBreath = 0.82f + 0.18f * sin(timeSeconds * (2f * PI.toFloat() / 20.0f) + 2.15f)
+        val slowT = timeSeconds * 0.42f
+        val mult = intensityMultiplier.coerceIn(0.65f, 1.55f)
+
+        for (i in blobSpecs.indices) {
+            val spec = blobSpecs[i]
+            val shader = blobShaders[i] ?: continue
+            val cx = viewWidth * (spec.anchorXFrac + spec.driftXFrac * 1.15f * sin(slowT * spec.freqX + spec.phaseOffset))
+            val cy = viewHeight * (spec.anchorYFrac + spec.driftYFrac * 1.15f * cos(slowT * spec.freqY + spec.phaseOffset))
+            shaderMatrix.setTranslate(cx, cy)
+            shader.setLocalMatrix(shaderMatrix)
+            val edgeBreath = if (spec.edge == AuroraEdge.TOP) topBreath else bottomBreath
+            val paint = blobPaints[i]
+            paint.alpha = (edgeBreath * mult * 255f).toInt().coerceIn(0, 255)
+            canvas.drawRect(0f, 0f, viewWidth, viewHeight, paint)
+        }
+
+        // Delicate breathing silk wash along top and bottom borders
+        val topWaveY = viewHeight * 0.145f
+        val botWaveY = viewHeight * 0.865f
+        val waveAmp = viewHeight * 0.032f
+        val drift1 = sin(slowT * 0.65f) * viewHeight * 0.012f
+        val drift2 = cos(slowT * 0.55f) * viewHeight * 0.012f
+
+        wavePathTop.reset()
+        wavePathTop.moveTo(0f, 0f)
+        wavePathTop.lineTo(0f, topWaveY + drift1)
+        wavePathTop.cubicTo(
+            viewWidth * 0.30f, topWaveY + waveAmp + drift2,
+            viewWidth * 0.64f, topWaveY - waveAmp * 1.05f - drift1,
+            viewWidth, topWaveY + waveAmp * 0.3f + drift2
+        )
+        wavePathTop.lineTo(viewWidth, 0f)
+        wavePathTop.close()
+        wavePaintTop.alpha = (topBreath * mult * 145f).toInt().coerceIn(0, 220)
+        canvas.drawPath(wavePathTop, wavePaintTop)
+
+        wavePathBottom.reset()
+        wavePathBottom.moveTo(0f, viewHeight)
+        wavePathBottom.lineTo(0f, botWaveY - drift2)
+        wavePathBottom.cubicTo(
+            viewWidth * 0.34f, botWaveY - waveAmp * 0.95f + drift1,
+            viewWidth * 0.68f, botWaveY + waveAmp * 1.05f - drift2,
+            viewWidth, botWaveY - waveAmp * 0.25f + drift1
+        )
+        wavePathBottom.lineTo(viewWidth, viewHeight)
+        wavePathBottom.close()
+        wavePaintBottom.alpha = (bottomBreath * mult * 140f).toInt().coerceIn(0, 215)
+        canvas.drawPath(wavePathBottom, wavePaintBottom)
     }
 
     fun drawOccasionalPulse(canvas: Canvas, activeEdge: AuroraEdge, pulseAlpha: Float, timeSeconds: Float) {

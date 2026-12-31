@@ -1,0 +1,246 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginBottom="12dp"
+    android:baselineAligned="false"
+    android:orientation="horizontal">
+
+    <!-- Left Tall Featured Show / Podcast Card -->
+    <com.google.android.material.card.MaterialCardView
+        android:id="@+id/featuredLeftCard"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginEnd="6dp"
+        android:layout_weight="1"
+        android:clickable="true"
+        android:focusable="true"
+        app:cardBackgroundColor="#FAFFFFFF"
+        app:cardCornerRadius="20dp"
+        app:cardElevation="3dp"
+        app:cardPreventCornerOverlap="false"
+        app:strokeColor="#E9D5FF"
+        app:strokeWidth="1dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <FrameLayout
+                android:id="@+id/featuredLeftArtContainer"
+                android:layout_width="match_parent"
+                android:layout_height="122dp"
+                android:background="@drawable/bg_revamped_icon_tile">
+
+                <ImageView
+                    android:id="@+id/featuredLeftArt"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:scaleType="fitCenter" />
+
+                <LinearLayout
+                    android:id="@+id/featuredLeftBadgePill"
+                    android:layout_width="wrap_content"
+                    android:layout_height="24dp"
+                    android:layout_gravity="bottom|end"
+                    android:layout_marginEnd="8dp"
+                    android:layout_marginBottom="8dp"
+                    android:background="@drawable/bg_revamped_on_air_pill"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="8dp">
+
+                    <ImageView
+                        android:id="@+id/featuredLeftBadgeIcon"
+                        android:layout_width="12dp"
+                        android:layout_height="12dp"
+                        android:layout_marginEnd="4dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_revamped_mic_20"
+                        app:tint="#EC4899" />
+
+                    <com.sc.gtradio.ui.RevampedMiniEqView
+                        android:id="@+id/featuredLeftMiniEq"
+                        android:layout_width="12dp"
+                        android:layout_height="11dp"
+                        android:layout_marginEnd="4dp"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/featuredLeftBadgeText"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Podcast"
+                        android:textColor="#FFFFFF"
+                        android:textSize="10.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+            </FrameLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingHorizontal="12dp"
+                android:paddingTop="10dp"
+                android:paddingBottom="12dp">
+
+                <TextView
+                    android:id="@+id/featuredLeftTitle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textColor="#0F0D1A"
+                    android:textSize="14.5sp"
+                    android:textStyle="bold"
+                    tools:text="Featured Show" />
+
+                <TextView
+                    android:id="@+id/featuredLeftHost"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textColor="#7C3AED"
+                    android:textSize="12.5sp"
+                    android:textStyle="bold"
+                    tools:text="Host • Panel Lead" />
+
+                <TextView
+                    android:id="@+id/featuredLeftMeta"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textColor="#6B7280"
+                    android:textSize="12sp"
+                    tools:text="5 Eps • 40m" />
+            </LinearLayout>
+        </LinearLayout>
+    </com.google.android.material.card.MaterialCardView>
+
+    <!-- Right Tall Featured Show / Podcast Card -->
+    <com.google.android.material.card.MaterialCardView
+        android:id="@+id/featuredRightCard"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="6dp"
+        android:layout_weight="1"
+        android:clickable="true"
+        android:focusable="true"
+        app:cardBackgroundColor="#FAFFFFFF"
+        app:cardCornerRadius="20dp"
+        app:cardElevation="3dp"
+        app:cardPreventCornerOverlap="false"
+        app:strokeColor="#E9D5FF"
+        app:strokeWidth="1dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <FrameLayout
+                android:id="@+id/featuredRightArtContainer"
+                android:layout_width="match_parent"
+                android:layout_height="122dp"
+                android:background="@drawable/bg_revamped_icon_tile">
+
+                <ImageView
+                    android:id="@+id/featuredRightArt"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:scaleType="fitCenter" />
+
+                <LinearLayout
+                    android:id="@+id/featuredRightBadgePill"
+                    android:layout_width="wrap_content"
+                    android:layout_height="24dp"
+                    android:layout_gravity="bottom|end"
+                    android:layout_marginEnd="8dp"
+                    android:layout_marginBottom="8dp"
+                    android:background="@drawable/bg_revamped_on_air_pill"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="8dp">
+
+                    <ImageView
+                        android:id="@+id/featuredRightBadgeIcon"
+                        android:layout_width="12dp"
+                        android:layout_height="12dp"
+                        android:layout_marginEnd="4dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_revamped_radio_20"
+                        app:tint="#EC4899" />
+
+                    <com.sc.gtradio.ui.RevampedMiniEqView
+                        android:id="@+id/featuredRightMiniEq"
+                        android:layout_width="12dp"
+                        android:layout_height="11dp"
+                        android:layout_marginEnd="4dp"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/featuredRightBadgeText"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Talk Radio"
+                        android:textColor="#FFFFFF"
+                        android:textSize="10.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+            </FrameLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingHorizontal="12dp"
+                android:paddingTop="10dp"
+                android:paddingBottom="12dp">
+
+                <TextView
+                    android:id="@+id/featuredRightTitle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textColor="#0F0D1A"
+                    android:textSize="14.5sp"
+                    android:textStyle="bold"
+                    tools:text="Talk Show Two" />
+
+                <TextView
+                    android:id="@+id/featuredRightHost"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textColor="#7C3AED"
+                    android:textSize="12.5sp"
+                    android:textStyle="bold"
+                    tools:text="Host • Talk Net" />
+
+                <TextView
+                    android:id="@+id/featuredRightMeta"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textColor="#6B7280"
+                    android:textSize="12sp"
+                    tools:text="Talk Radio • 3 Eps" />
+            </LinearLayout>
+        </LinearLayout>
+    </com.google.android.material.card.MaterialCardView>
+</LinearLayout>

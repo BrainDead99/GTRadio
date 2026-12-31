@@ -325,8 +325,14 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
             recreate()
             return
         }
+        revampedSettingsController?.onResume()
         revampedSettingsController?.refreshAllSummaries()
         revampedSettingsController?.refreshStorageBreakdown()
+    }
+
+    override fun onPause() {
+        revampedSettingsController?.onPause()
+        super.onPause()
     }
 
     class SettingsFragment : PreferenceFragmentCompat() {

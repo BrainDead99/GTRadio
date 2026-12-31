@@ -7,17 +7,16 @@ import com.sc.gtradio.common.GTRadioLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.BufferedReader
-import java.io.DataInputStream
-import java.io.DataOutputStream
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStreamReader
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.text.Normalizer
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class AlbumHint(
@@ -72,6 +71,11 @@ object AlbumHintRepository {
     private var loaded = false
 
     private val asyncLoadScheduled = AtomicBoolean(false)
+    private val backgroundLoaderExecutor by lazy {
+        Executors.newSingleThreadExecutor { r ->
+            Thread(r, "AlbumHintRepo-IO").apply { isDaemon = true }
+        }
+    }
 
     @Volatile
     private var hintMap: Map<String, AlbumHint> = emptyMap()
@@ -632,49 +636,41 @@ object AlbumHintRepository {
     }
 
     /**
-     * Zero-synchronization in-memory binary reader over a single whole-file [ByteArray].
-     * Avoids hundreds of thousands of synchronized `DataInputStream.readUTF()` / `readInt()` calls,
-     * cutting warm hydration from 4–7 seconds down to < 30 ms.
+     * Zero-synchronization in-memory binary reader backed by a single whole-file [ByteArray] +
+     * little-endian [ByteBuffer]. Reads the entire v2 cache in one bulk pass instead of per-field
+     * stream calls, cutting warm hydration well under 50 ms.
      */
     private class FastBinaryReader(private val data: ByteArray) {
-        private var pos = 0
-        private var asciiScratch = CharArray(256)
+        private val bb: ByteBuffer = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
 
         fun readInt(): Int {
-            if (pos + 4 > data.size) throw java.io.EOFException("Unexpected EOF reading int")
-            val b0 = data[pos++].toInt() and 0xFF
-            val b1 = data[pos++].toInt() and 0xFF
-            val b2 = data[pos++].toInt() and 0xFF
-            val b3 = data[pos++].toInt() and 0xFF
-            return b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24)
+            if (bb.remaining() < 4) throw java.io.EOFException("Unexpected EOF reading int")
+            return bb.int
         }
 
         fun readString(): String {
             val byteLen = readInt()
             if (byteLen == 0) return ""
-            if (byteLen < 0 || pos + byteLen > data.size) {
+            if (byteLen < 0 || byteLen > bb.remaining()) {
                 throw java.io.EOFException("Invalid string length: $byteLen")
             }
-            val start = pos
-            pos += byteLen
+            val start = bb.position()
+            bb.position(start + byteLen)
             var pureAscii = true
-            for (i in start until start + byteLen) {
+            val end = start + byteLen
+            var i = start
+            while (i < end) {
                 if (data[i].toInt() < 0) {
                     pureAscii = false
                     break
                 }
+                i++
             }
-            if (pureAscii) {
-                if (asciiScratch.size < byteLen) {
-                    asciiScratch = CharArray(maxOf(byteLen, asciiScratch.size * 2))
-                }
-                val chars = asciiScratch
-                for (i in 0 until byteLen) {
-                    chars[i] = (data[start + i].toInt() and 0x7F).toChar()
-                }
-                return String(chars, 0, byteLen)
+            return if (pureAscii) {
+                String(data, start, byteLen, Charsets.ISO_8859_1)
+            } else {
+                String(data, start, byteLen, Charsets.UTF_8)
             }
-            return String(data, start, byteLen, Charsets.UTF_8)
         }
     }
 
@@ -766,16 +762,8 @@ object AlbumHintRepository {
         val fileLen = file.length()
         if (fileLen < 24L || fileLen > 32L * 1024L * 1024L) return null
         return try {
-            val allBytes = ByteArray(fileLen.toInt())
-            BufferedInputStream(FileInputStream(file), 65_536).use { bis ->
-                var offset = 0
-                while (offset < allBytes.size) {
-                    val n = bis.read(allBytes, offset, allBytes.size - offset)
-                    if (n <= 0) break
-                    offset += n
-                }
-                if (offset != allBytes.size) return null
-            }
+            val allBytes = file.readBytes()
+            if (allBytes.size < 24) return null
             val r = FastBinaryReader(allBytes)
             if (r.readInt() != BINARY_CACHE_MAGIC) return null
             if (r.readInt() != BINARY_CACHE_VERSION) return null
@@ -886,9 +874,29 @@ object AlbumHintRepository {
         loaded = true
     }
 
+    private fun scheduleBackgroundLoad(context: Context) {
+        if (loaded && hintMap.isNotEmpty()) return
+        if (!asyncLoadScheduled.compareAndSet(false, true)) return
+        val appCtx = context.applicationContext ?: context
+        backgroundLoaderExecutor.execute {
+            try {
+                ensureLoaded(appCtx)
+            } finally {
+                if (!loaded) {
+                    asyncLoadScheduled.set(false)
+                }
+            }
+        }
+    }
+
     @Synchronized
     fun ensureLoaded(context: Context) {
         if (loaded && hintMap.isNotEmpty()) return
+        if (isMainThread()) {
+            // Guarantee binary cache & TSV loading NEVER blocks the Main Looper
+            scheduleBackgroundLoad(context)
+            return
+        }
         val startNs = System.nanoTime()
         val appCtx = context.applicationContext ?: context
         val cacheFile = File(appCtx.filesDir, BINARY_CACHE_FILE_NAME)
@@ -991,8 +999,11 @@ object AlbumHintRepository {
     fun findHint(context: Context, artist: String, songTitle: String): AlbumHint? {
         if (artist.isBlank() || songTitle.isBlank()) return null
         if (!loaded) {
-            // Never perform synchronous asset IO on the Main Looper; background startup loads in <150ms.
-            if (isMainThread()) return null
+            // Never perform synchronous asset/binary IO on the Main Looper; kick off async load and return null.
+            if (isMainThread()) {
+                scheduleBackgroundLoad(context)
+                return null
+            }
             ensureLoaded(context)
         }
         return findHintInternal(artist, songTitle)

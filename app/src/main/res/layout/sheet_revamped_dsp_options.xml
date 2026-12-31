@@ -78,7 +78,10 @@
                 android:text=""
                 android:textOff=""
                 android:textOn=""
-                app:showText="false" />
+                app:showText="false"
+                app:thumbTint="@color/selector_revamped_switch_thumb"
+                app:trackDecorationTint="@color/selector_revamped_switch_track_decoration"
+                app:trackTint="@color/selector_revamped_switch_track" />
         </LinearLayout>
 
         <LinearLayout
@@ -121,7 +124,10 @@
                 android:text=""
                 android:textOff=""
                 android:textOn=""
-                app:showText="false" />
+                app:showText="false"
+                app:thumbTint="@color/selector_revamped_switch_thumb"
+                app:trackDecorationTint="@color/selector_revamped_switch_track_decoration"
+                app:trackTint="@color/selector_revamped_switch_track" />
         </LinearLayout>
 
         <!-- Shown dynamically when playing an RPF3 (Gen3.1) station -->

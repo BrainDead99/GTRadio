@@ -709,6 +709,108 @@ object Rpf9TtpfIconLoader {
     }
 
     /**
+     * Authoritative guard determining whether a series/station belongs to `gen4_rpf9`.
+     * Prevents Gen4 `rpf9_icons_*` cached artwork from ever leaking onto Gen1/Gen2/Gen3 stations
+     * that share identical station names.
+     */
+    fun isGen4Rpf9Series(
+        seriesSubEra: String? = null,
+        seriesFormat: String? = null,
+        mediaId: String? = null,
+        seriesName: String? = null
+    ): Boolean {
+        val sub = seriesSubEra?.trim().orEmpty()
+        if (sub.isNotEmpty()) {
+            return sub.equals("gen4_rpf9", ignoreCase = true)
+        }
+        val fmt = seriesFormat?.trim().orEmpty()
+        if (fmt.isNotEmpty()) {
+            return fmt.equals("rpf9", ignoreCase = true) || fmt.equals("gen4_rpf9", ignoreCase = true)
+        }
+        val mid = mediaId?.trim().orEmpty()
+        if (mid.isNotEmpty()) {
+            val lowerMid = mid.lowercase(Locale.ROOT)
+            if (lowerMid.startsWith("rpf9_") ||
+                lowerMid.startsWith("rpf9_mix|") ||
+                lowerMid.startsWith("rpf9_ambient|") ||
+                lowerMid.startsWith("tracklist_podcast::") ||
+                lowerMid.startsWith("tracklist_pod_ep::") ||
+                lowerMid.contains("::rpf9_")
+            ) {
+                return true
+            }
+            if (lowerMid.contains("#sa_raw#") ||
+                lowerMid.startsWith("gen1_") ||
+                lowerMid.startsWith("rpf3_") ||
+                lowerMid.startsWith("rpf7_")
+            ) {
+                return false
+            }
+        }
+        val sName = seriesName?.trim().orEmpty()
+        if (sName.isNotEmpty()) {
+            val tokens = NON_ALNUM_SPLIT_REGEX.split(sName.lowercase(Locale.ROOT)).filter { it.isNotEmpty() }
+            if (tokens.any { it == "rpf9" || it == "gen4" }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Pure JVM-testable scoped icon lookup. Strictly returns `null` for non-`gen4_rpf9` series
+     * even when a station shares an identical name with a cached Gen4 station.
+     */
+    fun resolveScopedCachedIconFile(
+        seriesSubEra: String? = null,
+        seriesFormat: String? = null,
+        mediaId: String? = null,
+        seriesName: String? = null,
+        archiveId: String? = null,
+        vararg keys: String?
+    ): File? {
+        if (!isGen4Rpf9Series(seriesSubEra, seriesFormat, mediaId, seriesName)) {
+            return null
+        }
+        if (!archiveId.isNullOrBlank()) {
+            val map = archiveIconMaps[archiveId] ?: return null
+            return resolveFromLookupMap(map, *keys)
+        }
+        if (archiveIconMaps.isEmpty()) return null
+        for (map in archiveIconMaps.values) {
+            val file = resolveFromLookupMap(map, *keys)
+            if (file != null) return file
+        }
+        return null
+    }
+
+    /**
+     * Scoped O(1) in-memory URI lookup (zero disk IO) locked strictly to `gen4_rpf9` series.
+     */
+    fun getScopedCachedIconUri(
+        seriesSubEra: String? = null,
+        seriesFormat: String? = null,
+        mediaId: String? = null,
+        seriesName: String? = null,
+        archiveId: String? = null,
+        vararg keys: String?
+    ): Uri? {
+        val file = resolveScopedCachedIconFile(
+            seriesSubEra = seriesSubEra,
+            seriesFormat = seriesFormat,
+            mediaId = mediaId,
+            seriesName = seriesName,
+            archiveId = archiveId,
+            keys = keys
+        ) ?: return null
+        return Uri.fromFile(file)
+    }
+
+    internal fun putArchiveMapForTest(archiveId: String, map: Map<String, File>) {
+        archiveIconMaps[archiveId] = map
+    }
+
+    /**
      * O(1) in-memory lookup (zero disk IO). Returns `Uri.fromFile(...)` for a cached icon matching
      * any of the supplied [keys] (e.g., `channelId`, `displayName`, `stationLabel`), or `null`.
      */
@@ -721,7 +823,7 @@ object Rpf9TtpfIconLoader {
 
     /**
      * O(1) in-memory lookup across any currently loaded RPF9 archive caches (zero disk IO).
-     * Used by UI surfaces that hold a display label without an explicit archive ID.
+     * Callers MUST verify `isGen4Rpf9Series(...)` or use [getScopedCachedIconUri] instead.
      */
     fun getCachedIconUriAnyArchive(vararg keys: String?): Uri? {
         if (archiveIconMaps.isEmpty()) return null
@@ -783,11 +885,20 @@ object Rpf9TtpfIconLoader {
 
     /**
      * Returns `(fileCount, totalBytes)` across all `filesDir/rpf9_icons_*` directories for
-     * Diagnostic Report storage accounting.
+     * Diagnostic Report and Settings storage accounting.
      */
     fun getCacheStats(context: Context): Pair<Int, Long> {
         val root = context.applicationContext.filesDir ?: return Pair(0, 0L)
-        val dirs = root.listFiles { f -> f.isDirectory && f.name.startsWith(CACHE_DIR_PREFIX) }
+        return computeCacheStatsInRootDir(root)
+    }
+
+    /**
+     * Pure JVM-testable helper summing cached icon files across all `rpf9_icons_*` directories
+     * under [rootDir].
+     */
+    fun computeCacheStatsInRootDir(rootDir: File): Pair<Int, Long> {
+        if (!rootDir.isDirectory) return Pair(0, 0L)
+        val dirs = rootDir.listFiles { f -> f.isDirectory && f.name.startsWith(CACHE_DIR_PREFIX) }
             ?: return Pair(0, 0L)
         var count = 0
         var bytes = 0L

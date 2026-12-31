@@ -430,19 +430,15 @@ open class GTRadioMusicService : MediaLibraryService() {
             delay(250L)
             if (!isActive || expectedToken != stationSwitchToken || playbackMode != PlaybackMode.RADIO) return@launch
 
-            val neighbors = withContext(Dispatchers.Main.immediate) {
-                if (expectedToken != stationSwitchToken || playbackMode != PlaybackMode.RADIO) {
-                    emptyList()
-                } else {
-                    neighborIndices.mapNotNull { idx ->
-                        val item = group.stationList.getOrNull(idx) ?: return@mapNotNull null
-                        val st = getRadioStation(group, item.mediaId) ?: return@mapNotNull null
-                        if (st.supportsNeighborPrewarm) {
-                            prewarmedNeighbors.add(st)
-                            st
-                        } else {
-                            null
-                        }
+            val neighbors = neighborIndices.mapNotNull { idx ->
+                val item = group.stationList.getOrNull(idx) ?: return@mapNotNull null
+                val st = getRadioStation(group, item.mediaId) ?: return@mapNotNull null
+                if (st.supportsNeighborPrewarm) st else null
+            }
+            if (neighbors.isNotEmpty()) {
+                withContext(Dispatchers.Main.immediate) {
+                    if (expectedToken == stationSwitchToken && playbackMode == PlaybackMode.RADIO) {
+                        prewarmedNeighbors.addAll(neighbors)
                     }
                 }
             }
@@ -584,9 +580,8 @@ open class GTRadioMusicService : MediaLibraryService() {
 
             GTRadioLogger.log("GTRadioMusicService: Applied Gen2 broadcast engine mode=${mode.name} (liveRetune=$wasPlayingGen2Radio)")
             if (wasPlayingGen2Radio && targetMediaId != null && targetGroup != null) {
-                val freshStation = getRadioStation(targetGroup, targetMediaId)
-                if (freshStation != null) {
-                    val idx = targetGroup.getStationIndex(targetMediaId)
+                val idx = targetGroup.getStationIndex(targetMediaId)
+                withStationReadyOnMain(targetGroup, targetMediaId) { freshStation ->
                     startStationWithTuningNoise(targetGroup, freshStation, idx, trigger = "gen2_engine_mode_change")
                 }
             }
@@ -624,9 +619,8 @@ open class GTRadioMusicService : MediaLibraryService() {
 
             GTRadioLogger.log("GTRadioMusicService: Applied Gen3.1 broadcast engine mode=${mode.name} (liveRetune=$wasPlayingRpf3Radio)")
             if (wasPlayingRpf3Radio && targetMediaId != null && targetGroup != null) {
-                val freshStation = getRadioStation(targetGroup, targetMediaId)
-                if (freshStation != null) {
-                    val idx = targetGroup.getStationIndex(targetMediaId)
+                val idx = targetGroup.getStationIndex(targetMediaId)
+                withStationReadyOnMain(targetGroup, targetMediaId) { freshStation ->
                     startStationWithTuningNoise(targetGroup, freshStation, idx, trigger = "rpf3_engine_mode_change")
                 }
             }
@@ -664,9 +658,8 @@ open class GTRadioMusicService : MediaLibraryService() {
 
             GTRadioLogger.log("GTRadioMusicService: Applied Gen3.2 / Gen3.3 broadcast engine mode=${mode.name} (liveRetune=$wasPlayingRpf7Radio)")
             if (wasPlayingRpf7Radio && targetMediaId != null && targetGroup != null) {
-                val freshStation = getRadioStation(targetGroup, targetMediaId)
-                if (freshStation != null) {
-                    val idx = targetGroup.getStationIndex(targetMediaId)
+                val idx = targetGroup.getStationIndex(targetMediaId)
+                withStationReadyOnMain(targetGroup, targetMediaId) { freshStation ->
                     startStationWithTuningNoise(targetGroup, freshStation, idx, trigger = "rpf7_engine_mode_change")
                 }
             }
@@ -745,6 +738,9 @@ open class GTRadioMusicService : MediaLibraryService() {
         // Launch independent warm-boot loaders concurrently on Dispatchers.IO without blocking LibraryIndexCache
         serviceScope.launch(Dispatchers.IO) {
             TalkShowRepository.ensureLoaded(applicationContext)
+        }
+        serviceScope.launch(Dispatchers.IO) {
+            Gen2MetadataRepository.ensureLoaded(applicationContext)
         }
         serviceScope.launch(Dispatchers.IO) {
             BroadcastAtmosphereClock.ensureEraRegionsLoaded(applicationContext)
@@ -3514,11 +3510,11 @@ open class GTRadioMusicService : MediaLibraryService() {
         mediaId: String,
         onReady: (RadioStation) -> Unit
     ) {
-        if ((!group.isRpf9Group || stationCache.containsKey(mediaId)) &&
-            DynamicThemeManager.isThemeScanWarm()
-        ) {
-            val st = getRadioStation(group, mediaId) ?: return
-            onReady(st)
+        // Only short-circuit synchronously on Main when the station is already instantiated in cache;
+        // uncached Gen1/Gen2/RPF3/RPF7/RPF9 station creation and metadata init MUST run on Dispatchers.IO.
+        val cachedStation = stationCache[mediaId]
+        if (cachedStation != null && DynamicThemeManager.isThemeScanWarm()) {
+            onReady(cachedStation)
             return
         }
         val expectedToken = ++stationSwitchToken

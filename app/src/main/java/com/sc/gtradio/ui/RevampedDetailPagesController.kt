@@ -50,7 +50,8 @@ class RevampedDetailPagesController(
     private val detailHost: FrameLayout,
     private val scope: CoroutineScope,
     private val musicServiceConnection: MusicServiceConnection,
-    private val onVisibilityChanged: (Boolean) -> Unit
+    private val onVisibilityChanged: (Boolean) -> Unit,
+    private val underlyingViewProvider: () -> View? = { null }
 ) {
     private val density = context.resources.displayMetrics.density
 
@@ -78,6 +79,8 @@ class RevampedDetailPagesController(
     private var isMiniPlayerShown = false
     private var lastArtworkRefreshSig: String? = null
     private var songArtVersionCounter = 0
+    private var pendingStaggerSongs = false
+    private var pendingStaggerEpisodes = false
 
     private enum class DetailKind { NONE, STATION, SHOW }
 
@@ -123,15 +126,26 @@ class RevampedDetailPagesController(
         stationBinding.root.visibility = View.GONE
         showBinding.root.visibility = View.GONE
 
-        stationBinding.stationDetailAurora.setAuroraMode(AuroraMode.AMBIENT_OCCASIONAL)
+        stationBinding.stationDetailAurora.setAuroraMode(AuroraMode.AMBIENT_CONTINUOUS)
         stationBinding.stationDetailAurora.setStaticMode(false)
-        showBinding.showDetailAurora.setAuroraMode(AuroraMode.AMBIENT_OCCASIONAL)
+        showBinding.showDetailAurora.setAuroraMode(AuroraMode.AMBIENT_CONTINUOUS)
         showBinding.showDetailAurora.setStaticMode(false)
-        showBinding.showHeroArt.clipToOutline = true
+        RevampedArtworkLoader.applyRoundedCornerClip(stationBinding.stationDetailLogo, 16f)
+        RevampedArtworkLoader.applyRoundedCornerClip(showBinding.showHeroArt, 24f)
 
         setupInsets()
         setupStationDetail()
         setupShowDetail()
+    }
+
+    fun onResume() {
+        stationBinding.stationDetailAurora.resumeAnimation()
+        showBinding.showDetailAurora.resumeAnimation()
+    }
+
+    fun onPause() {
+        stationBinding.stationDetailAurora.pauseAnimation()
+        showBinding.showDetailAurora.pauseAnimation()
     }
 
     private fun setupInsets() {
@@ -155,7 +169,7 @@ class RevampedDetailPagesController(
                 showBinding.showDetailBackBtn.layoutParams = backLp
             }
             val heroLp = showBinding.showHeroBanner.layoutParams
-            val targetHeroH = (260f * density).roundToInt() + sys.top
+            val targetHeroH = (272f * density).roundToInt() + sys.top
             if (heroLp.height != targetHeroH) {
                 heroLp.height = targetHeroH
                 showBinding.showHeroBanner.layoutParams = heroLp
@@ -233,11 +247,12 @@ class RevampedDetailPagesController(
         }
     }
 
-    fun openStationDetail(station: RevampedTracklistStationItem) {
+    fun openStationDetail(station: RevampedTracklistStationItem, anchorView: View? = null) {
         activeDetailKind = DetailKind.STATION
         activeStation = station
         activeShow = null
         loadedSongs = emptyList()
+        pendingStaggerSongs = true
 
         stationBinding.stationDetailTitle.text = station.stationName
         stationBinding.stationDetailSubtitle.text = station.subtitle
@@ -248,7 +263,11 @@ class RevampedDetailPagesController(
             seriesName = station.seriesName,
             label = station.stationName,
             fallbackRes = R.drawable.ic_revamped_music_note_20,
-            maxDimPx = 320
+            maxDimPx = 320,
+            seriesSubEra = station.seriesSubEra,
+            seriesFormat = station.seriesFormat,
+            mediaId = station.rawStationId,
+            cornerRadiusDp = 16f
         )
 
         songsAdapter.submitList(emptyList())
@@ -256,7 +275,7 @@ class RevampedDetailPagesController(
 
         showBinding.root.visibility = View.GONE
         stationBinding.root.visibility = View.VISIBLE
-        animateHostIn()
+        animateHostIn(anchorView)
 
         musicServiceConnection.fetchChildrenOnce(station.stationBrowseId, onResult = { songs ->
             if (activeDetailKind != DetailKind.STATION || activeStation?.stationBrowseId != station.stationBrowseId) {
@@ -270,11 +289,12 @@ class RevampedDetailPagesController(
         })
     }
 
-    fun openShowDetail(show: RevampedShowItem) {
+    fun openShowDetail(show: RevampedShowItem, anchorView: View? = null) {
         activeDetailKind = DetailKind.SHOW
         activeShow = show
         activeStation = null
         loadedEpisodes = emptyList()
+        pendingStaggerEpisodes = true
 
         showBinding.showHeroTitle.text = show.title
         showBinding.showHeroBadgePill.text = RevampedPlayerLogic.formatShowBadgePill(
@@ -289,6 +309,7 @@ class RevampedDetailPagesController(
         )
         showBinding.showHeroBanner.setBackgroundResource(R.drawable.bg_revamped_show_hero_backdrop)
         showBinding.showHeroArtCard.setCardBackgroundColor(Color.parseColor("#240A4E"))
+        showBinding.showHeroBackdropArt.setImageDrawable(null)
         RevampedArtworkLoader.bindStationOrShowIcon(
             imageView = showBinding.showHeroArt,
             scope = scope,
@@ -297,11 +318,19 @@ class RevampedDetailPagesController(
             label = show.title,
             fallbackRes = if (show.isPodcast) R.drawable.ic_revamped_mic_20 else R.drawable.ic_revamped_radio_20,
             maxDimPx = 384,
+            seriesSubEra = show.seriesSubEra,
+            seriesFormat = show.seriesFormat,
+            mediaId = show.showBrowseId,
+            cornerRadiusDp = 24f,
             onAnalysisReady = { analysis ->
-                if (analysis.isOpaqueEdge) {
+                // Mirror hero artwork into the full-bleed soft top banner backdrop so it dissolves smoothly downward
+                val drawable = showBinding.showHeroArt.drawable
+                if (drawable != null && analysis.isOpaqueEdge) {
+                    showBinding.showHeroBackdropArt.setImageDrawable(drawable)
                     showBinding.showHeroBanner.setBackgroundColor(analysis.edgeColor)
                     showBinding.showHeroArtCard.setCardBackgroundColor(analysis.edgeColor)
                 } else {
+                    showBinding.showHeroBackdropArt.setImageDrawable(null)
                     showBinding.showHeroBanner.setBackgroundResource(R.drawable.bg_revamped_show_hero_backdrop)
                     showBinding.showHeroArtCard.setCardBackgroundColor(Color.parseColor("#240A4E"))
                 }
@@ -332,7 +361,7 @@ class RevampedDetailPagesController(
 
         stationBinding.root.visibility = View.GONE
         showBinding.root.visibility = View.VISIBLE
-        animateHostIn()
+        animateHostIn(anchorView)
 
         musicServiceConnection.fetchChildrenOnce(show.showBrowseId, onResult = { episodes ->
             if (activeDetailKind != DetailKind.SHOW || activeShow?.showBrowseId != show.showBrowseId) {
@@ -346,37 +375,27 @@ class RevampedDetailPagesController(
         })
     }
 
-    private fun animateHostIn() {
+    private fun animateHostIn(anchorView: View?) {
         syncBottomPadding()
-        detailHost.visibility = View.VISIBLE
-        detailHost.alpha = 0f
-        detailHost.translationX = 48f * density
-        detailHost.animate()
-            .alpha(1f)
-            .translationX(0f)
-            .setDuration(240L)
-            .setInterpolator(FastOutSlowInInterpolator())
-            .start()
+        RevampedMotionHelper.animateAnchoredOpen(
+            overlay = detailHost,
+            anchorView = anchorView,
+            underlyingView = underlyingViewProvider()
+        )
         onVisibilityChanged(true)
     }
 
     fun closeDetail() {
         if (activeDetailKind == DetailKind.NONE) return
         activeDetailKind = DetailKind.NONE
-        detailHost.animate()
-            .alpha(0f)
-            .translationX(36f * density)
-            .setDuration(190L)
-            .setInterpolator(FastOutSlowInInterpolator())
-            .withEndAction {
-                detailHost.visibility = View.GONE
-                detailHost.alpha = 1f
-                detailHost.translationX = 0f
-                stationBinding.root.visibility = View.GONE
-                showBinding.root.visibility = View.GONE
-                onVisibilityChanged(false)
-            }
-            .start()
+        RevampedMotionHelper.animateAnchoredClose(
+            overlay = detailHost,
+            underlyingView = underlyingViewProvider()
+        ) {
+            stationBinding.root.visibility = View.GONE
+            showBinding.root.visibility = View.GONE
+            onVisibilityChanged(false)
+        }
     }
 
     fun handleBackPress(): Boolean {
@@ -398,6 +417,8 @@ class RevampedDetailPagesController(
         currentPlaybackState = state
         currentNowPlaying = nowPlaying
         currentShuffleEnabled = shuffleEnabled
+        stationBinding.stationDetailAurora.setPlaybackActive(state.isPlaying)
+        showBinding.showDetailAurora.setPlaybackActive(state.isPlaying)
         if (isMiniPlayerShown != miniPlayerShown) {
             isMiniPlayerShown = miniPlayerShown
             syncBottomPadding()
@@ -469,7 +490,13 @@ class RevampedDetailPagesController(
             }
             withContext(Dispatchers.Main.immediate) {
                 if (activeDetailKind == DetailKind.STATION) {
-                    songsAdapter.submitList(rows)
+                    val shouldStagger = pendingStaggerSongs && rows.isNotEmpty()
+                    pendingStaggerSongs = false
+                    songsAdapter.submitList(rows) {
+                        if (shouldStagger) {
+                            RevampedMotionHelper.runStaggeredListEntrance(stationBinding.stationDetailRecycler)
+                        }
+                    }
                 }
             }
         }
@@ -504,7 +531,13 @@ class RevampedDetailPagesController(
                 isPlaying = playing
             )
         }
-        episodesAdapter.submitList(models)
+        val shouldStagger = pendingStaggerEpisodes && models.isNotEmpty()
+        pendingStaggerEpisodes = false
+        episodesAdapter.submitList(models) {
+            if (shouldStagger) {
+                RevampedMotionHelper.runStaggeredListEntrance(showBinding.showEpisodesRecycler)
+            }
+        }
     }
 
     private class SongsAdapter(
@@ -537,6 +570,7 @@ class RevampedDetailPagesController(
             private var row: SongRowModel? = null
 
             init {
+                RevampedArtworkLoader.applyRoundedCornerClip(b.songRowArt, 12f)
                 RevampedArtworkLoader.attachSpringPress(b.songRowRoot, 0.97f)
                 b.songRowRoot.setOnClickListener { row?.let(onSongClick) }
             }

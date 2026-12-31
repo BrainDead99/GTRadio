@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.view.LayoutInflater
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -21,7 +22,9 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
 import androidx.core.widget.ImageViewCompat
 import androidx.dynamicanimation.animation.DynamicAnimation
+import androidx.dynamicanimation.animation.FloatValueHolder
 import androidx.dynamicanimation.animation.SpringAnimation
+import androidx.dynamicanimation.animation.SpringForce
 import androidx.interpolator.view.animation.FastOutSlowInInterpolator
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -56,9 +59,6 @@ import com.sc.gtradio.media.groupName
 import com.sc.gtradio.media.iconBitmap
 import com.sc.gtradio.media.mediaId
 import com.sc.gtradio.media.stationName
-import com.sc.gtradio.skins.AudioOutputRouteMonitor
-import com.sc.gtradio.skins.AudioRouteState
-import com.sc.gtradio.skins.AudioRouteType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -83,7 +83,8 @@ class RevampedExpandedPlayerController(
     private val hostContainer: FrameLayout,
     private val scope: CoroutineScope,
     private val musicServiceConnection: MusicServiceConnection,
-    private val onVisibilityChanged: (Boolean) -> Unit
+    private val onVisibilityChanged: (Boolean) -> Unit,
+    private val onExpansionProgressChanged: (Float) -> Unit = {}
 ) {
     private val density = context.resources.displayMetrics.density
     private val binding: ViewRevampedExpandedPlayerBinding = ViewRevampedExpandedPlayerBinding.inflate(
@@ -107,6 +108,8 @@ class RevampedExpandedPlayerController(
     private var lastMorphIsPlaying: Boolean? = null
 
     private var isOpen = false
+    private var expansionProgress = 0f
+    private var expansionSpring: SpringAnimation? = null
     private var isUserSeeking = false
     private var lastSeekRequestMs = 0L
     private var currentPlaybackState: GTRadioPlaybackState = EMPTY_PLAYBACK_STATE
@@ -118,16 +121,15 @@ class RevampedExpandedPlayerController(
     private var latestSleepTimerState: SleepTimerState = SleepTimerState()
     private var activeDspSheetBinding: SheetRevampedDspOptionsBinding? = null
 
-    private var audioRouteMonitor: AudioOutputRouteMonitor? = null
-    private var latestRoute = AudioRouteState(AudioRouteType.SPEAKER, "Phone Speaker")
-
     init {
         hostContainer.visibility = View.GONE
-        binding.expandedAuroraBackground.setAuroraMode(AuroraMode.AMBIENT_OCCASIONAL)
+        binding.expandedAuroraBackground.setAuroraMode(AuroraMode.AMBIENT_CONTINUOUS)
+        binding.expandedAuroraBackground.setExpandedEmphasis(true)
         binding.expandedAuroraBackground.setStaticMode(false)
         binding.expandedPlayPauseBtn.background = playPauseBgDrawable
         binding.expandedTrackTitle.isSelected = true
         binding.expandedTrackSubtitle.isSelected = true
+        RevampedArtworkLoader.applyRoundedCornerClip(binding.expandedHeroArt, 24f)
 
         setupInsets()
         setupControls()
@@ -137,7 +139,7 @@ class RevampedExpandedPlayerController(
     private fun setupInsets() {
         val basePadH = (18f * density).roundToInt()
         val basePadTop = (12f * density).roundToInt()
-        val basePadBottom = (92f * density).roundToInt()
+        val basePadBottom = (84f * density).roundToInt()
         ViewCompat.setOnApplyWindowInsetsListener(binding.expandedPlayerRoot) { _, insets ->
             val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             binding.expandedContentColumn.updatePadding(
@@ -232,44 +234,149 @@ class RevampedExpandedPlayerController(
         })
     }
 
+    private fun effectiveTravelHeightPx(): Float {
+        return hostContainer.height.takeIf { it > 0 }?.toFloat()
+            ?: context.resources.displayMetrics.heightPixels.toFloat().coerceAtLeast(480f * density)
+    }
+
+    private fun applyExpansionVisuals(rawProgress: Float) {
+        val p = rawProgress.coerceIn(0f, 1f)
+        expansionProgress = p
+        val travel = effectiveTravelHeightPx()
+        binding.expandedPlayerRoot.translationY = (1f - p) * travel * 0.92f
+        val scale = 0.96f + 0.04f * p
+        binding.expandedPlayerRoot.scaleX = scale
+        binding.expandedPlayerRoot.scaleY = scale
+        binding.expandedPlayerRoot.alpha = (p * 2.4f).coerceIn(0f, 1f)
+        onExpansionProgressChanged(p)
+    }
+
+    /**
+     * Supports continuous `0f -> 1f` finger-tracking directly from the Mini-Player drag-up gesture.
+     */
+    fun beginInteractiveExpand() {
+        expansionSpring?.cancel()
+        if (hostContainer.visibility != View.VISIBLE) {
+            hostContainer.visibility = View.VISIBLE
+            renderFullState()
+        }
+        applyExpansionVisuals(expansionProgress)
+    }
+
+    fun updateInteractiveDragProgress(progress: Float) {
+        expansionSpring?.cancel()
+        if (hostContainer.visibility != View.VISIBLE) {
+            hostContainer.visibility = View.VISIBLE
+            renderFullState()
+        }
+        applyExpansionVisuals(progress)
+    }
+
+    fun finishInteractiveDrag(velocityY: Float) {
+        val shouldOpen = velocityY < -650f * density || (velocityY <= 650f * density && expansionProgress >= 0.34f)
+        if (shouldOpen) {
+            animateToProgress(target = 1f, initialVelocityProgressPerSec = (-velocityY / effectiveTravelHeightPx()).coerceIn(-4f, 6f))
+        } else {
+            animateToProgress(target = 0f, initialVelocityProgressPerSec = (-velocityY / effectiveTravelHeightPx()).coerceIn(-6f, 4f))
+        }
+    }
+
+    private fun animateToProgress(target: Float, initialVelocityProgressPerSec: Float = 0f) {
+        expansionSpring?.cancel()
+        val opening = target >= 0.5f
+        if (opening) {
+            val wasOpen = isOpen
+            isOpen = true
+            if (hostContainer.visibility != View.VISIBLE) {
+                hostContainer.visibility = View.VISIBLE
+            }
+            renderFullState()
+            syncSilkWaveAndTicker()
+            if (!wasOpen) {
+                animateArtworkPop()
+                onVisibilityChanged(true)
+            }
+        } else {
+            isOpen = false
+            binding.expandedSilkWave.setPlaybackActive(false)
+            seekTickerJob?.cancel()
+            seekTickerJob = null
+        }
+
+        val holder = FloatValueHolder(expansionProgress * 1000f)
+        val springAnim = SpringAnimation(holder).apply {
+            spring = SpringForce(target * 1000f).apply {
+                dampingRatio = if (opening) 0.84f else 0.90f
+                stiffness = if (opening) 380f else 440f
+            }
+            setStartVelocity(initialVelocityProgressPerSec * 1000f)
+            minimumVisibleChange = 1f
+            addUpdateListener { _, value, _ ->
+                applyExpansionVisuals((value / 1000f).coerceIn(0f, 1f))
+            }
+            addEndListener { _, canceled, _, _ ->
+                if (!canceled && !opening) {
+                    applyExpansionVisuals(0f)
+                    hostContainer.visibility = View.GONE
+                    onVisibilityChanged(false)
+                } else if (!canceled && opening) {
+                    applyExpansionVisuals(1f)
+                }
+            }
+        }
+        expansionSpring = springAnim
+        springAnim.start()
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun setupSwipeDownGesture() {
         var downRawY = 0f
         var dragging = false
-        val dismissThresholdPx = 110f * density
+        var startProgress = 1f
+        var velocityTracker: VelocityTracker? = null
+        val slopPx = 12f * density
+
         val dragListener = View.OnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downRawY = event.rawY
                     dragging = false
+                    startProgress = expansionProgress
+                    velocityTracker?.recycle()
+                    velocityTracker = VelocityTracker.obtain().apply { addMovement(event) }
                     false
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    velocityTracker?.addMovement(event)
                     val dy = event.rawY - downRawY
-                    if (dy > 14f * density) {
+                    if (!dragging && dy > slopPx) {
                         dragging = true
-                        binding.expandedPlayerRoot.translationY = dy * 0.85f
-                        val fade = (1f - (dy / (hostContainer.height.coerceAtLeast(1) * 1.4f))).coerceIn(0.6f, 1f)
-                        binding.expandedPlayerRoot.alpha = fade
+                        expansionSpring?.cancel()
+                    }
+                    if (dragging) {
+                        val travel = effectiveTravelHeightPx()
+                        val nextP = (startProgress - (dy / travel)).coerceIn(0f, 1f)
+                        applyExpansionVisuals(nextP)
                         true
                     } else {
                         false
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val vt = velocityTracker
+                    var velY = 0f
+                    if (vt != null) {
+                        vt.addMovement(event)
+                        vt.computeCurrentVelocity(1000)
+                        velY = vt.yVelocity
+                        vt.recycle()
+                        velocityTracker = null
+                    }
                     if (dragging) {
-                        val dy = event.rawY - downRawY
                         dragging = false
-                        if (dy >= dismissThresholdPx) {
-                            collapse()
-                        } else {
-                            binding.expandedPlayerRoot.animate().alpha(1f).setDuration(180L).start()
-                            SpringAnimation(binding.expandedPlayerRoot, DynamicAnimation.TRANSLATION_Y, 0f).apply {
-                                spring.dampingRatio = 0.72f
-                                spring.stiffness = 380f
-                                start()
-                            }
-                        }
+                        val shouldDismiss = velY > 750f * density || (velY >= -500f * density && expansionProgress < 0.72f)
+                        val velProg = (-velY / effectiveTravelHeightPx()).coerceIn(-6f, 6f)
+                        animateToProgress(if (shouldDismiss) 0f else 1f, velProg)
                         true
                     } else {
                         false
@@ -284,43 +391,16 @@ class RevampedExpandedPlayerController(
     }
 
     fun expand() {
-        if (isOpen) return
-        isOpen = true
-        hostContainer.visibility = View.VISIBLE
-        binding.expandedPlayerRoot.alpha = 0f
-        val startOffset = (hostContainer.height.takeIf { it > 0 }?.toFloat() ?: (480f * density)) * 0.25f
-        binding.expandedPlayerRoot.translationY = startOffset
-        binding.expandedPlayerRoot.animate().alpha(1f).setDuration(220L).start()
-        SpringAnimation(binding.expandedPlayerRoot, DynamicAnimation.TRANSLATION_Y, 0f).apply {
-            spring.dampingRatio = 0.78f
-            spring.stiffness = 320f
-            start()
+        if (isOpen && expansionProgress >= 0.99f) return
+        if (hostContainer.visibility != View.VISIBLE) {
+            applyExpansionVisuals(0f)
         }
-        animateArtworkPop()
-        renderFullState()
-        syncSilkWaveAndTicker()
-        onVisibilityChanged(true)
+        animateToProgress(target = 1f)
     }
 
     fun collapse() {
-        if (!isOpen) return
-        isOpen = false
-        binding.expandedSilkWave.setPlaybackActive(false)
-        seekTickerJob?.cancel()
-        seekTickerJob = null
-        val endOffset = (hostContainer.height.takeIf { it > 0 }?.toFloat() ?: (520f * density)) * 0.35f
-        binding.expandedPlayerRoot.animate()
-            .translationY(endOffset)
-            .alpha(0f)
-            .setDuration(200L)
-            .setInterpolator(FastOutSlowInInterpolator())
-            .withEndAction {
-                hostContainer.visibility = View.GONE
-                binding.expandedPlayerRoot.translationY = 0f
-                binding.expandedPlayerRoot.alpha = 1f
-                onVisibilityChanged(false)
-            }
-            .start()
+        if (!isOpen && hostContainer.visibility != View.VISIBLE) return
+        animateToProgress(target = 0f)
     }
 
     fun isExpanded(): Boolean = isOpen
@@ -334,10 +414,6 @@ class RevampedExpandedPlayerController(
     }
 
     fun onStart() {
-        audioRouteMonitor = AudioOutputRouteMonitor(context) { route ->
-            latestRoute = route
-            renderAudioRoute(route)
-        }.also { it.start() }
         sleepTimerJob?.cancel()
         sleepTimerJob = scope.launch {
             RadioTelemetryBridge.sleepTimer.collect { state ->
@@ -348,27 +424,29 @@ class RevampedExpandedPlayerController(
     }
 
     fun onStop() {
-        audioRouteMonitor?.stop()
-        audioRouteMonitor = null
         sleepTimerJob?.cancel()
         sleepTimerJob = null
         binding.expandedSilkWave.setPlaybackActive(false)
+        binding.expandedAuroraBackground.pauseAnimation()
         seekTickerJob?.cancel()
         seekTickerJob = null
     }
 
     fun onResume() {
+        binding.expandedAuroraBackground.resumeAnimation()
         syncSilkWaveAndTicker()
     }
 
     fun onPause() {
         binding.expandedSilkWave.setPlaybackActive(false)
+        binding.expandedAuroraBackground.pauseAnimation()
         seekTickerJob?.cancel()
         seekTickerJob = null
     }
 
     fun onPlaybackStateUpdated(state: GTRadioPlaybackState) {
         currentPlaybackState = state
+        binding.expandedAuroraBackground.setPlaybackActive(state.isPlaying)
         if (isOpen) {
             renderTransportState()
             syncSilkWaveAndTicker()
@@ -518,7 +596,6 @@ class RevampedExpandedPlayerController(
 
         renderHeroArtwork(title = title, artist = artist, isTalk = isTalk, isPod = isPod)
         renderTransportState()
-        renderAudioRoute(latestRoute)
         renderSleepTimerUi(latestSleepTimerState)
         if (vis.showSeekBarAndTimestamps) {
             updateSeekBarAndTimestamps()
@@ -741,11 +818,6 @@ class RevampedExpandedPlayerController(
         }
     }
 
-    private fun renderAudioRoute(route: AudioRouteState) {
-        binding.expandedRouteIcon.setImageResource(route.iconRes())
-        binding.expandedRouteText.text = route.label
-    }
-
     private fun updateSeekBarAndTimestamps() {
         val dur = musicServiceConnection.durationMs()
         if (dur > 0L) {
@@ -802,12 +874,9 @@ class RevampedExpandedPlayerController(
             }
         }
 
-        // Guard against Android 16 SwitchCompat.makeLayout() null CharSequence crash
+        // Style switches explicitly for Pearl-Aurora and guard against Android 16 null CharSequence crash
         listOf(sheetBinding.dspCarEqSwitch, sheetBinding.dspLoudnessSwitch).forEach { sw ->
-            sw.text = ""
-            sw.textOn = ""
-            sw.textOff = ""
-            sw.showText = false
+            RevampedBrandPalette.styleRevampedSwitch(sw)
         }
 
         val prefs = PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
@@ -950,6 +1019,7 @@ class RevampedExpandedPlayerController(
             private var item: MediaItem? = null
 
             init {
+                RevampedArtworkLoader.applyRoundedCornerClip(b.songRowArt, 12f)
                 b.songRowRoot.setOnClickListener { item?.let(onItemClick) }
             }
 
@@ -990,7 +1060,11 @@ class RevampedExpandedPlayerController(
                         explicitUri = meta.artworkUri,
                         seriesName = meta.extras?.getString("series_title").orEmpty(),
                         label = meta.albumTitle?.toString() ?: title,
-                        fallbackRes = R.drawable.ic_revamped_mic_20
+                        fallbackRes = R.drawable.ic_revamped_mic_20,
+                        seriesSubEra = meta.extras?.getString("series_sub_era"),
+                        seriesFormat = meta.extras?.getString("series_format"),
+                        mediaId = mediaItem.mediaId,
+                        cornerRadiusDp = 12f
                     )
                 } else {
                     val skipArt = meta.extras?.getBoolean(TracklistContract.EXTRA_SKIP_ALBUM_ART, false) == true

@@ -1,12 +1,39 @@
 package com.sc.gtradio.media.core
 
+import java.io.File
 import java.util.Random
+
+data class OfflineStorageStats(
+    val albumArtBytes: Long,
+    val gen4IconsBytes: Long,
+    val decodedAndIndexBytes: Long
+) {
+    val totalBytes: Long
+        get() = albumArtBytes + gen4IconsBytes + decodedAndIndexBytes
+}
+
+data class LiveOnAirTrackSlot(
+    val title: String,
+    val artistOrHost: String
+)
+
+data class LiveOnAirBadgeState(
+    val isLiveProgramContent: Boolean,
+    val primaryLine: String = "",
+    val secondaryLine: String = ""
+) {
+    val isExpanded: Boolean
+        get() = isLiveProgramContent && primaryLine.isNotBlank()
+}
 
 /**
  * Pure, JVM-testable logic backing the GTRadio Revamped 3-tab hub:
  * - Default built-in UI skin resolution (`"revamped"`)
  * - Time-of-day greeting buckets for the Home header
  * - Deterministic offline discovery sampler spreading picks across all installed series
+ * - Balanced 2x2 Featured Shows & Podcasts selector (2 Talk + 2 Podcasts with graceful fill)
+ * - Deterministic zero-IO live broadcast clock for 3-line Tune In Now `On Air` badges
+ * - Offline storage breakdown accounting matching `GTRadioLogger` Diagnostic Report
  * - Duration and count formatting helpers
  */
 object RevampedHubLogic {
@@ -233,4 +260,160 @@ object RevampedHubLogic {
             else -> "${totalMins}m"
         }
     }
+
+    /**
+     * Selects up to [targetCount] featured shows (default 4 for Home's 2x2 grid), aiming for
+     * 2 Talk Radio + 2 Podcasts when available and gracefully filling remaining slots from the
+     * other category if one type is sparse or absent.
+     */
+    fun <T> selectFeaturedShowsGrid(
+        talkShowBuckets: List<List<T>>,
+        podcastBuckets: List<List<T>>,
+        targetCount: Int = 4,
+        seed: Long,
+        keySelector: (T) -> String
+    ): List<T> {
+        if (targetCount <= 0) return emptyList()
+        val half = targetCount / 2
+        val talkAll = sampleAcrossSeries(talkShowBuckets, targetCount, seed xor 0x13579BDF1L, keySelector)
+        val podAll = sampleAcrossSeries(podcastBuckets, targetCount, seed xor 0x2468ACE02L, keySelector)
+
+        val pickedTalk = talkAll.take(half).toMutableList()
+        val pickedPod = podAll.take(targetCount - half).toMutableList()
+
+        // Gracefully fill shortages from the other category
+        val seen = HashSet<String>(targetCount * 2)
+        pickedTalk.forEach { seen.add(keySelector(it)) }
+        pickedPod.forEach { seen.add(keySelector(it)) }
+
+        if (pickedTalk.size + pickedPod.size < targetCount) {
+            for (cand in podAll.drop(pickedPod.size)) {
+                if (pickedTalk.size + pickedPod.size >= targetCount) break
+                if (seen.add(keySelector(cand))) pickedPod.add(cand)
+            }
+        }
+        if (pickedTalk.size + pickedPod.size < targetCount) {
+            for (cand in talkAll.drop(pickedTalk.size)) {
+                if (pickedTalk.size + pickedPod.size >= targetCount) break
+                if (seen.add(keySelector(cand))) pickedTalk.add(cand)
+            }
+        }
+
+        // Interleave Talk + Podcast so Row 1 and Row 2 showcase variety when both exist
+        val out = ArrayList<T>(targetCount)
+        var ti = 0
+        var pi = 0
+        while (out.size < targetCount && (ti < pickedTalk.size || pi < pickedPod.size)) {
+            if (ti < pickedTalk.size) out.add(pickedTalk[ti++])
+            if (out.size < targetCount && pi < pickedPod.size) out.add(pickedPod[pi++])
+        }
+        return out
+    }
+
+    /**
+     * Zero-IO deterministic live broadcast clock for `Tune In Now` 3-line `On Air` pills.
+     * Simulates realistic song/show slots (~195s music / ~420s talk) interleaved with periodic
+     * ~26s breaks (ads/DJ/IDs) where the pill cleanly collapses back to 1-line `(Icon) On Air`.
+     */
+    fun computeDeterministicOnAirState(
+        stationId: String,
+        catalog: List<LiveOnAirTrackSlot>,
+        epochMs: Long,
+        isTalkStation: Boolean = false
+    ): LiveOnAirBadgeState {
+        if (catalog.isEmpty()) return LiveOnAirBadgeState(isLiveProgramContent = false)
+        val programMs = if (isTalkStation) 420_000L else 195_000L
+        val breakMs = 26_000L
+        val blockMs = programMs + breakMs
+
+        // Per-station phase offset so all 4 cards transition at staggered, realistic moments
+        val stationHash = splitMix64(stationId.hashCode().toLong() * -0x61C8864680B583EBL)
+        val phaseOffsetMs = Math.floorMod(stationHash, blockMs)
+        val shifted = (epochMs.coerceAtLeast(0L) + phaseOffsetMs)
+        val slotIndex = shifted / blockMs
+        val posInBlock = shifted % blockMs
+
+        // Every 2nd slot ends with a ~26s DJ/Ad/ID break where the badge collapses to 1-line On Air
+        val hasBreakThisSlot = (Math.floorMod(slotIndex + stationHash, 2L) == 0L)
+        if (hasBreakThisSlot && posInBlock >= programMs) {
+            return LiveOnAirBadgeState(isLiveProgramContent = false)
+        }
+
+        val pickHash = splitMix64(stationHash xor (slotIndex * -0x40A7B892E31B1A47L))
+        val idx = Math.floorMod(pickHash, catalog.size.toLong()).toInt()
+        val chosen = catalog[idx]
+        if (chosen.title.isBlank()) {
+            return LiveOnAirBadgeState(isLiveProgramContent = false)
+        }
+        return LiveOnAirBadgeState(
+            isLiveProgramContent = true,
+            primaryLine = chosen.title.trim(),
+            secondaryLine = chosen.artistOrHost.trim()
+        )
+    }
+
+    private fun splitMix64(zIn: Long): Long {
+        var z = zIn + -0x61c8864680b583ebL
+        z = (z xor (z ushr 30)) * -0x40a7b892e31b1a47L
+        z = (z xor (z ushr 27)) * -0x6b2fb644f55e5cbfL
+        return z xor (z ushr 31)
+    }
+
+    /**
+     * Accurately computes Revamped Settings offline storage breakdown, matching `GTRadioLogger`'s
+     * Diagnostic Report (`era_album_art`, all `filesDir/rpf9_icons_*` directories, and decoded
+     * audio/index caches).
+     */
+    fun computeOfflineStorageStats(filesDir: File, cacheDir: File): OfflineStorageStats {
+        val artBytes = folderSizeBytes(File(filesDir, "era_album_art"))
+
+        // Tally all `rpf9_icons_*` directories in filesDir (matching Rpf9TtpfIconLoader.getCacheStats)
+        // plus any legacy `cacheDir/rpf9_icons` directory if present.
+        var iconBytes = 0L
+        if (filesDir.isDirectory) {
+            filesDir.listFiles { f -> f.isDirectory && f.name.startsWith("rpf9_icons_") }?.forEach { dir ->
+                iconBytes += folderSizeBytes(dir)
+            }
+        }
+        val legacyCacheIconDir = File(cacheDir, "rpf9_icons")
+        val legacyCacheIconBytes = folderSizeBytes(legacyCacheIconDir)
+        iconBytes += legacyCacheIconBytes
+
+        // Decoded audio streams live under cacheDir; binary index/catalog caches live under filesDir.
+        val cacheTotal = folderSizeBytes(cacheDir)
+        var indexFilesBytes = fileBytes(File(filesDir, "album_hints_cache.bin")) +
+            fileBytes(File(filesDir, "library_index_cache.bin")) +
+            fileBytes(File(filesDir, "dynamic_theme_cache.json"))
+        if (filesDir.isDirectory) {
+            filesDir.listFiles { f ->
+                f.isFile && f.name.startsWith("tracklist_catalog_") && f.name.endsWith(".bin")
+            }?.forEach { f ->
+                indexFilesBytes += f.length()
+            }
+        }
+        val decodedBytes = (cacheTotal - legacyCacheIconBytes).coerceAtLeast(0L) + indexFilesBytes
+
+        return OfflineStorageStats(
+            albumArtBytes = artBytes,
+            gen4IconsBytes = iconBytes,
+            decodedAndIndexBytes = decodedBytes
+        )
+    }
+
+    private fun folderSizeBytes(dir: File): Long {
+        if (!dir.exists()) return 0L
+        var sum = 0L
+        val stack = ArrayDeque<File>()
+        stack.add(dir)
+        while (stack.isNotEmpty()) {
+            val cur = stack.removeLast()
+            val children = cur.listFiles() ?: continue
+            for (c in children) {
+                if (c.isDirectory) stack.add(c) else sum += c.length()
+            }
+        }
+        return sum
+    }
+
+    private fun fileBytes(f: File): Long = if (f.isFile) f.length() else 0L
 }

@@ -4,10 +4,12 @@ import android.annotation.SuppressLint
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Outline
 import android.net.Uri
 import android.util.LruCache
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.widget.ImageView
 import androidx.annotation.DrawableRes
 import androidx.core.widget.ImageViewCompat
@@ -124,6 +126,30 @@ object RevampedArtworkLoader {
         return result
     }
 
+    private class RoundedRectOutlineProvider(val radiusPx: Float) : ViewOutlineProvider() {
+        override fun getOutline(view: View, outline: Outline) {
+            if (view.width > 0 && view.height > 0) {
+                outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
+            }
+        }
+    }
+
+    /**
+     * Enforces an explicit rounded-rectangle [ViewOutlineProvider] + `clipToOutline = true` so
+     * opaque square station icons, song covers, and Mini-Player thumbnails clip cleanly to tile
+     * corner radii even when their background drawable is cleared (`background = null`).
+     */
+    fun applyRoundedCornerClip(view: View, cornerRadiusDp: Float = 12f) {
+        val radiusPx = (cornerRadiusDp * view.resources.displayMetrics.density).coerceAtLeast(0f)
+        val existing = view.outlineProvider as? RoundedRectOutlineProvider
+        if (existing == null || existing.radiusPx != radiusPx) {
+            view.outlineProvider = RoundedRectOutlineProvider(radiusPx)
+        }
+        if (!view.clipToOutline) {
+            view.clipToOutline = true
+        }
+    }
+
     /**
      * Applies smart opaque/transparent fitting to an [ImageView] (and optional [backingContainer]).
      */
@@ -136,11 +162,15 @@ object RevampedArtworkLoader {
         squareCutoutPadDp: Float = 3.5f,
         wideCutoutPadDp: Float = 8f,
         wideOpaquePadDp: Float = 4f,
-        transparentBgRes: Int = R.drawable.bg_revamped_icon_tile
+        transparentBgRes: Int = R.drawable.bg_revamped_icon_tile,
+        cornerRadiusDp: Float = 12f
     ) {
         val density = imageView.resources.displayMetrics.density
         val mode = if (isWideHeader) analysis.wideHeaderMode else analysis.squareTileMode
         ImageViewCompat.setImageTintList(imageView, null)
+        if (!isWideHeader && cornerRadiusDp > 0f) {
+            applyRoundedCornerClip(imageView, cornerRadiusDp)
+        }
 
         when (mode) {
             ArtworkFitMode.OPAQUE_FULL_BLEED_CROP -> {
@@ -190,16 +220,30 @@ object RevampedArtworkLoader {
         isWideHeader: Boolean = false,
         backingContainer: View? = null,
         transparentBgRes: Int = R.drawable.bg_revamped_icon_tile,
+        seriesSubEra: String? = null,
+        seriesFormat: String? = null,
+        mediaId: String? = null,
+        cornerRadiusDp: Float = 12f,
         onAnalysisReady: ((ArtworkEdgeAnalysis) -> Unit)? = null
     ) {
         val ctx = imageView.context.applicationContext
         val density = imageView.resources.displayMetrics.density
         val fallbackPadPx = ((if (isWideHeader) 18f else 8f) * density).roundToInt()
+        val isGen4 = Rpf9TtpfIconLoader.isGen4Rpf9Series(
+            seriesSubEra = seriesSubEra,
+            seriesFormat = seriesFormat,
+            mediaId = mediaId,
+            seriesName = seriesName
+        )
 
-        val tagKey = "icon|$seriesName|$label|${explicitUri?.toString().orEmpty()}|w=$isWideHeader"
-        val cacheKey = "icon|$seriesName|$label|${explicitUri?.toString().orEmpty()}|$maxDimPx"
+        val tagKey = "icon|$seriesName|$isGen4|$label|${explicitUri?.toString().orEmpty()}|w=$isWideHeader"
+        val cacheKey = "icon|$seriesName|$isGen4|$label|${explicitUri?.toString().orEmpty()}|$maxDimPx"
         imageView.tag = tagKey
-        imageView.clipToOutline = true
+        if (!isWideHeader && cornerRadiusDp > 0f) {
+            applyRoundedCornerClip(imageView, cornerRadiusDp)
+        } else {
+            imageView.clipToOutline = true
+        }
 
         fun applyEntry(entry: CachedArtEntry) {
             applySmartFit(
@@ -208,7 +252,8 @@ object RevampedArtworkLoader {
                 analysis = entry.analysis,
                 isWideHeader = isWideHeader,
                 backingContainer = backingContainer,
-                transparentBgRes = transparentBgRes
+                transparentBgRes = transparentBgRes,
+                cornerRadiusDp = cornerRadiusDp
             )
             onAnalysisReady?.invoke(entry.analysis)
         }
@@ -231,9 +276,20 @@ object RevampedArtworkLoader {
             return
         }
 
-        // Fast memory check before spawning IO work
+        // Fast memory check before spawning IO work — strictly scope Rpf9TtpfIconLoader to gen4_rpf9 only
         val quickUri = explicitUri
-            ?: Rpf9TtpfIconLoader.getCachedIconUriAnyArchive(label)
+            ?: DynamicThemeManager.resolveCachedStationIconUriForSeries(ctx, seriesName, label)
+            ?: if (isGen4) {
+                Rpf9TtpfIconLoader.getScopedCachedIconUri(
+                    seriesSubEra = seriesSubEra,
+                    seriesFormat = seriesFormat,
+                    mediaId = mediaId,
+                    seriesName = seriesName,
+                    keys = arrayOf(label)
+                )
+            } else {
+                null
+            }
         if (quickUri != null) {
             DynamicThemeManager.getCachedBitmap(quickUri, maxDimPx)?.let { memBmp ->
                 val analysis = analyzeBitmap(memBmp)
@@ -249,7 +305,17 @@ object RevampedArtworkLoader {
         scope.launch(Dispatchers.IO) {
             val resolvedUri = quickUri
                 ?: DynamicThemeManager.resolveStationIconUriForSeries(ctx, seriesName, label)
-                ?: Rpf9TtpfIconLoader.getCachedIconUriAnyArchive(label)
+                ?: if (isGen4) {
+                    Rpf9TtpfIconLoader.getScopedCachedIconUri(
+                        seriesSubEra = seriesSubEra,
+                        seriesFormat = seriesFormat,
+                        mediaId = mediaId,
+                        seriesName = seriesName,
+                        keys = arrayOf(label)
+                    )
+                } else {
+                    null
+                }
             val loaded = resolvedUri?.let { DynamicThemeManager.loadBitmap(ctx, it, maxDimPx) }
             if (loaded != null && !loaded.isRecycled) {
                 val analysis = analyzeBitmap(loaded)
@@ -273,8 +339,10 @@ object RevampedArtworkLoader {
         fallbackStationUri: Uri?,
         seriesName: String,
         stationName: String,
-        maxDimPx: Int = 256
+        maxDimPx: Int = 256,
+        cornerRadiusDp: Float = 12f
     ) {
+        applyRoundedCornerClip(imageView, cornerRadiusDp)
         if (skipAlbumArt || artist.isBlank() || songTitle.isBlank()) {
             applyMusicNoteFallback(imageView)
             return
@@ -283,7 +351,6 @@ object RevampedArtworkLoader {
         val ctx = imageView.context.applicationContext
         val artKey = "song|${AlbumArtDownloader.cacheKey(artist, songTitle)}"
         imageView.tag = artKey
-        imageView.clipToOutline = true
 
         fun applySquareCover(bmp: Bitmap) {
             imageView.background = null

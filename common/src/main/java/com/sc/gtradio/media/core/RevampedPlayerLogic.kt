@@ -122,7 +122,7 @@ object RevampedPlayerLogic {
                 showSkip15Buttons = false,
                 showQueueButton = false,
                 showHeartButton = false,
-                showAudioOutputPill = true,
+                showAudioOutputPill = false,
                 showBottomSilkVisualizer = true,
                 modeBadgeText = "ON AIR"
             )
@@ -135,7 +135,7 @@ object RevampedPlayerLogic {
                 showSkip15Buttons = true,
                 showQueueButton = true,
                 showHeartButton = false,
-                showAudioOutputPill = true,
+                showAudioOutputPill = false,
                 showBottomSilkVisualizer = true,
                 modeBadgeText = if (isPodcastEpisode) "PODCAST" else "TALK RADIO"
             )
@@ -147,7 +147,7 @@ object RevampedPlayerLogic {
             showSkip15Buttons = false,
             showQueueButton = true,
             showHeartButton = false,
-            showAudioOutputPill = true,
+            showAudioOutputPill = false,
             showBottomSilkVisualizer = true,
             modeBadgeText = "TRACKLIST"
         )

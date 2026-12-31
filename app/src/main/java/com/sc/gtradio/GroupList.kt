@@ -64,6 +64,9 @@ class GroupList : Fragment() {
     private var isFolderScanPending = false
     private var isRadarScannerActive = false
     private var hasReceivedNonEmptyOrFinished = false
+    private var isRootSubscribed = false
+    private var cachedValidPermissionUri: String? = null
+    private var cachedValidPermissionResult = false
     private var lastSubmittedChildrenSig: String? = null
     private var lastHandledManualRescanSeq: Long = 0L
     private var scannerDismissJob: Job? = null
@@ -104,7 +107,8 @@ class GroupList : Fragment() {
         return children.joinToString("|") { item ->
             val meta = item.mediaMetadata
             val indexing = meta.extras?.getBoolean("is_indexing", false) ?: false
-            "${item.mediaId}:${meta.title}:${meta.subtitle}:${meta.artworkUri}:$indexing"
+            val stCount = meta.extras?.getInt("station_count", -1) ?: -1
+            "${item.mediaId}:${meta.title}:${meta.subtitle}:${meta.artworkUri}:$indexing:$stCount"
         }
     }
 
@@ -253,6 +257,7 @@ class GroupList : Fragment() {
                 showLoadingOverlay(true)
             }
         }
+        isRootSubscribed = true
         musicServiceConnection?.unsubscribe("root", subscriptionCallback)
         musicServiceConnection?.subscribe("root", subscriptionCallback)
     }
@@ -345,14 +350,24 @@ class GroupList : Fragment() {
         }
     }
 
-    private fun hasValidLibraryPermission(): Boolean {
+    private fun hasValidLibraryPermission(forceRefresh: Boolean = false): Boolean {
         val ctx = context?.applicationContext ?: return false
         val sharedPref = PreferenceManager.getDefaultSharedPreferences(ctx)
         val radioUri = sharedPref.getString(getString(R.string.radio_folders_uri_key), "")
-        if (radioUri.isNullOrEmpty()) return false
-        return activity?.contentResolver?.persistedUriPermissions?.any { x ->
+        if (radioUri.isNullOrEmpty()) {
+            cachedValidPermissionUri = null
+            cachedValidPermissionResult = false
+            return false
+        }
+        if (!forceRefresh && cachedValidPermissionUri == radioUri && cachedValidPermissionResult) {
+            return true
+        }
+        val valid = activity?.contentResolver?.persistedUriPermissions?.any { x ->
             x.uri == Uri.parse(radioUri) && x.isReadPermission
         } == true
+        cachedValidPermissionUri = radioUri
+        cachedValidPermissionResult = valid
+        return valid
     }
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
@@ -449,24 +464,37 @@ class GroupList : Fragment() {
                     detailHost = controller.detailHostContainer,
                     scope = viewLifecycleOwner.lifecycleScope,
                     musicServiceConnection = conn,
-                    onVisibilityChanged = { syncBackCallbackEnabled() }
+                    onVisibilityChanged = { syncBackCallbackEnabled() },
+                    underlyingViewProvider = { controller.activeUnderlyingViewForDetail() }
                 )
                 val expandedController = RevampedExpandedPlayerController(
                     context = requireContext(),
                     hostContainer = controller.expandedPlayerHostContainer,
                     scope = viewLifecycleOwner.lifecycleScope,
                     musicServiceConnection = conn,
-                    onVisibilityChanged = { syncBackCallbackEnabled() }
+                    onVisibilityChanged = { syncBackCallbackEnabled() },
+                    onExpansionProgressChanged = { progress ->
+                        controller.applyExpandedPlayerDepth(progress)
+                    }
                 )
 
-                controller.onOpenMusicStationDetail = { station ->
-                    detailController.openStationDetail(station)
+                controller.onOpenMusicStationDetail = { station, anchor ->
+                    detailController.openStationDetail(station, anchor)
                 }
-                controller.onOpenShowDetail = { show ->
-                    detailController.openShowDetail(show)
+                controller.onOpenShowDetail = { show, anchor ->
+                    detailController.openShowDetail(show, anchor)
                 }
                 controller.onExpandMiniPlayer = {
                     expandedController.expand()
+                }
+                controller.onMiniPlayerDragStart = {
+                    expandedController.beginInteractiveExpand()
+                }
+                controller.onMiniPlayerDragProgress = { progress ->
+                    expandedController.updateInteractiveDragProgress(progress)
+                }
+                controller.onMiniPlayerDragEnd = { velocityY ->
+                    expandedController.finishInteractiveDrag(velocityY)
                 }
 
                 revampedHubController = controller
@@ -567,22 +595,29 @@ class GroupList : Fragment() {
     override fun onStart() {
         super.onStart()
         revampedExpandedPlayerController?.onStart()
-        musicServiceConnection?.unsubscribe("root", subscriptionCallback)
-        musicServiceConnection?.subscribe("root", subscriptionCallback)
+        // Avoid redundant unsubscribe+resubscribe IPC bursts on resume when already subscribed & hydrated
+        if (!isRootSubscribed || lastSubmittedChildrenSig.isNullOrEmpty()) {
+            isRootSubscribed = true
+            musicServiceConnection?.subscribe("root", subscriptionCallback)
+        }
     }
 
     override fun onResume() {
         super.onResume()
-        applySkinTokens()
+        if (!isRevampedHubSkin()) {
+            applySkinTokens()
+        }
         revampedHubController?.onResume()
+        revampedDetailController?.onResume()
         revampedExpandedPlayerController?.onResume()
-        if (RadioTelemetryBridge.manualRescanSequence.value > lastHandledManualRescanSeq && hasValidLibraryPermission()) {
+        if (RadioTelemetryBridge.manualRescanSequence.value > lastHandledManualRescanSeq && hasValidLibraryPermission(forceRefresh = true)) {
             lastHandledManualRescanSeq = RadioTelemetryBridge.manualRescanSequence.value
             isFolderScanPending = true
             hasReceivedNonEmptyOrFinished = false
+            lastSubmittedChildrenSig = null
             startRadarScannerForScan()
             reloadRootSubscription()
-        } else {
+        } else if (revampedHubController?.hasHydratedSeries() != true) {
             updateLibrarySelectedComponents()
         }
         syncRevampedChromeMode()
@@ -590,6 +625,7 @@ class GroupList : Fragment() {
 
     override fun onPause() {
         revampedHubController?.onPause()
+        revampedDetailController?.onPause()
         revampedExpandedPlayerController?.onPause()
         super.onPause()
     }
@@ -620,7 +656,6 @@ class GroupList : Fragment() {
     override fun onStop() {
         super.onStop()
         revampedExpandedPlayerController?.onStop()
-        musicServiceConnection?.unsubscribe("root", subscriptionCallback)
     }
 
     private fun updateLibrarySelectedComponents() {
@@ -677,6 +712,7 @@ class GroupList : Fragment() {
         revampedExpandedPlayerController = null
         revampedHubRevealed = false
         (activity as? MainActivity)?.setRevampedOverlayChromeMode(false)
+        isRootSubscribed = false
         musicServiceConnection?.unsubscribe("root", subscriptionCallback)
         val sharedPref = PreferenceManager.getDefaultSharedPreferences(requireActivity().applicationContext)
         sharedPref.unregisterOnSharedPreferenceChangeListener(sharedPrefListener)

@@ -20,6 +20,7 @@
         app:cardBackgroundColor="#FAFFFFFF"
         app:cardCornerRadius="20dp"
         app:cardElevation="3dp"
+        app:cardPreventCornerOverlap="false"
         app:strokeColor="#E9D5FF"
         app:strokeWidth="1dp">
 
@@ -42,42 +43,86 @@
                     android:contentDescription="@null"
                     android:scaleType="fitCenter" />
 
-                <!-- Translucent dark-glass On Air pill tucked at bottom-right -->
+                <!-- Compact dark-glass 1-to-3 line On Air pill tucked at bottom-right -->
                 <LinearLayout
                     android:id="@+id/tuneInLeftOnAirPill"
                     android:layout_width="wrap_content"
-                    android:layout_height="24dp"
+                    android:layout_height="wrap_content"
                     android:layout_gravity="bottom|end"
+                    android:layout_marginStart="28dp"
                     android:layout_marginEnd="8dp"
                     android:layout_marginBottom="8dp"
                     android:background="@drawable/bg_revamped_on_air_pill"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingHorizontal="8dp">
+                    android:orientation="vertical"
+                    android:paddingHorizontal="8dp"
+                    android:paddingVertical="4dp">
 
-                    <ImageView
-                        android:id="@+id/tuneInLeftSignalIcon"
-                        android:layout_width="13dp"
-                        android:layout_height="13dp"
-                        android:layout_marginEnd="4dp"
-                        android:contentDescription="@null"
-                        android:src="@drawable/ic_revamped_radio_20"
-                        app:tint="#EC4899" />
-
-                    <com.sc.gtradio.ui.RevampedMiniEqView
-                        android:id="@+id/tuneInLeftMiniEq"
-                        android:layout_width="13dp"
-                        android:layout_height="12dp"
-                        android:layout_marginEnd="4dp"
-                        android:visibility="gone" />
-
-                    <TextView
+                    <LinearLayout
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="On Air"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <ImageView
+                            android:id="@+id/tuneInLeftSignalIcon"
+                            android:layout_width="12dp"
+                            android:layout_height="12dp"
+                            android:layout_marginEnd="4dp"
+                            android:contentDescription="@null"
+                            android:src="@drawable/ic_revamped_radio_20"
+                            app:tint="#EC4899" />
+
+                        <com.sc.gtradio.ui.RevampedMiniEqView
+                            android:id="@+id/tuneInLeftMiniEq"
+                            android:layout_width="12dp"
+                            android:layout_height="11dp"
+                            android:layout_marginEnd="4dp"
+                            android:visibility="gone" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="On Air"
+                            android:textColor="#FFFFFF"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/tuneInLeftOnAirLine2"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="1dp"
+                        android:ellipsize="marquee"
+                        android:fadingEdge="horizontal"
+                        android:fadingEdgeLength="10dp"
+                        android:marqueeRepeatLimit="marquee_forever"
+                        android:maxWidth="116dp"
+                        android:requiresFadingEdge="horizontal"
+                        android:scrollHorizontally="true"
+                        android:singleLine="true"
                         android:textColor="#FFFFFF"
-                        android:textSize="11sp"
-                        android:textStyle="bold" />
+                        android:textSize="10.5sp"
+                        android:textStyle="bold"
+                        android:visibility="gone"
+                        tools:text="Song Title" />
+
+                    <TextView
+                        android:id="@+id/tuneInLeftOnAirLine3"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="marquee"
+                        android:fadingEdge="horizontal"
+                        android:fadingEdgeLength="10dp"
+                        android:marqueeRepeatLimit="marquee_forever"
+                        android:maxWidth="116dp"
+                        android:requiresFadingEdge="horizontal"
+                        android:scrollHorizontally="true"
+                        android:singleLine="true"
+                        android:textColor="#E9D5FF"
+                        android:textSize="9.5sp"
+                        android:visibility="gone"
+                        tools:text="Artist Name" />
                 </LinearLayout>
             </FrameLayout>
 
@@ -139,6 +184,7 @@
         app:cardBackgroundColor="#FAFFFFFF"
         app:cardCornerRadius="20dp"
         app:cardElevation="3dp"
+        app:cardPreventCornerOverlap="false"
         app:strokeColor="#E9D5FF"
         app:strokeWidth="1dp">
 
@@ -163,38 +209,82 @@
                 <LinearLayout
                     android:id="@+id/tuneInRightOnAirPill"
                     android:layout_width="wrap_content"
-                    android:layout_height="24dp"
+                    android:layout_height="wrap_content"
                     android:layout_gravity="bottom|end"
+                    android:layout_marginStart="28dp"
                     android:layout_marginEnd="8dp"
                     android:layout_marginBottom="8dp"
                     android:background="@drawable/bg_revamped_on_air_pill"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingHorizontal="8dp">
+                    android:orientation="vertical"
+                    android:paddingHorizontal="8dp"
+                    android:paddingVertical="4dp">
 
-                    <ImageView
-                        android:id="@+id/tuneInRightSignalIcon"
-                        android:layout_width="13dp"
-                        android:layout_height="13dp"
-                        android:layout_marginEnd="4dp"
-                        android:contentDescription="@null"
-                        android:src="@drawable/ic_revamped_radio_20"
-                        app:tint="#EC4899" />
-
-                    <com.sc.gtradio.ui.RevampedMiniEqView
-                        android:id="@+id/tuneInRightMiniEq"
-                        android:layout_width="13dp"
-                        android:layout_height="12dp"
-                        android:layout_marginEnd="4dp"
-                        android:visibility="gone" />
-
-                    <TextView
+                    <LinearLayout
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="On Air"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <ImageView
+                            android:id="@+id/tuneInRightSignalIcon"
+                            android:layout_width="12dp"
+                            android:layout_height="12dp"
+                            android:layout_marginEnd="4dp"
+                            android:contentDescription="@null"
+                            android:src="@drawable/ic_revamped_radio_20"
+                            app:tint="#EC4899" />
+
+                        <com.sc.gtradio.ui.RevampedMiniEqView
+                            android:id="@+id/tuneInRightMiniEq"
+                            android:layout_width="12dp"
+                            android:layout_height="11dp"
+                            android:layout_marginEnd="4dp"
+                            android:visibility="gone" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="On Air"
+                            android:textColor="#FFFFFF"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/tuneInRightOnAirLine2"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="1dp"
+                        android:ellipsize="marquee"
+                        android:fadingEdge="horizontal"
+                        android:fadingEdgeLength="10dp"
+                        android:marqueeRepeatLimit="marquee_forever"
+                        android:maxWidth="116dp"
+                        android:requiresFadingEdge="horizontal"
+                        android:scrollHorizontally="true"
+                        android:singleLine="true"
                         android:textColor="#FFFFFF"
-                        android:textSize="11sp"
-                        android:textStyle="bold" />
+                        android:textSize="10.5sp"
+                        android:textStyle="bold"
+                        android:visibility="gone"
+                        tools:text="Song Title" />
+
+                    <TextView
+                        android:id="@+id/tuneInRightOnAirLine3"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="marquee"
+                        android:fadingEdge="horizontal"
+                        android:fadingEdgeLength="10dp"
+                        android:marqueeRepeatLimit="marquee_forever"
+                        android:maxWidth="116dp"
+                        android:requiresFadingEdge="horizontal"
+                        android:scrollHorizontally="true"
+                        android:singleLine="true"
+                        android:textColor="#E9D5FF"
+                        android:textSize="9.5sp"
+                        android:visibility="gone"
+                        tools:text="Artist Name" />
                 </LinearLayout>
             </FrameLayout>
 

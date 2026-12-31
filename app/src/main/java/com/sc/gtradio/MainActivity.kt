@@ -61,6 +61,7 @@ class MainActivity : AppCompatActivity() {
     private var isSplashOverlayActive: Boolean = false
     private var isRevampedEntranceOverlayActive: Boolean = false
     private var isFullscreenThemeActive: Boolean = false
+    private var isPearlChromeApplied: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
@@ -218,6 +219,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyPearlEdgeToEdgeChrome() {
+        if (isPearlChromeApplied && binding.appBarLayout.visibility == View.GONE) return
+        isPearlChromeApplied = true
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val insetsController = WindowCompat.getInsetsController(window, window.decorView)
         val contentLp = binding.contentMain.root.layoutParams as? CoordinatorLayout.LayoutParams
@@ -251,6 +254,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun restoreStandardAppChrome() {
+        isPearlChromeApplied = false
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val insetsController = WindowCompat.getInsetsController(window, window.decorView)
         val contentLp = binding.contentMain.root.layoutParams as? CoordinatorLayout.LayoutParams
@@ -327,6 +331,7 @@ class MainActivity : AppCompatActivity() {
     fun setFullscreenThemeMode(enabled: Boolean) {
         if (!::binding.isInitialized) return
         isFullscreenThemeActive = enabled
+        if (enabled) isPearlChromeApplied = false
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val insetsController = WindowCompat.getInsetsController(window, window.decorView)
         val contentLp = binding.contentMain.root.layoutParams as? CoordinatorLayout.LayoutParams

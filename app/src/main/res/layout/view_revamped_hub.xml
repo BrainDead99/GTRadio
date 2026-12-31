@@ -157,7 +157,7 @@
                             layout="@layout/item_revamped_tunein_card_pair" />
                     </LinearLayout>
 
-                    <!-- Section 3: Featured Shows & Podcasts -->
+                    <!-- Section 3: Featured Shows & Podcasts (2x2 Tall Card Grid) -->
                     <LinearLayout
                         android:id="@+id/homeFeaturedSection"
                         android:layout_width="match_parent"
@@ -176,28 +176,13 @@
                             android:textSize="19sp"
                             android:textStyle="bold" />
 
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:baselineAligned="false"
-                            android:orientation="horizontal">
+                        <include
+                            android:id="@+id/homeFeaturedRow1"
+                            layout="@layout/item_revamped_featured_show_pair" />
 
-                            <include
-                                android:id="@+id/homeFeaturedLeft"
-                                layout="@layout/item_revamped_featured_show"
-                                android:layout_width="0dp"
-                                android:layout_height="84dp"
-                                android:layout_marginEnd="6dp"
-                                android:layout_weight="1" />
-
-                            <include
-                                android:id="@+id/homeFeaturedRight"
-                                layout="@layout/item_revamped_featured_show"
-                                android:layout_width="0dp"
-                                android:layout_height="84dp"
-                                android:layout_marginStart="6dp"
-                                android:layout_weight="1" />
-                        </LinearLayout>
+                        <include
+                            android:id="@+id/homeFeaturedRow2"
+                            layout="@layout/item_revamped_featured_show_pair" />
                     </LinearLayout>
                 </LinearLayout>
             </androidx.core.widget.NestedScrollView>

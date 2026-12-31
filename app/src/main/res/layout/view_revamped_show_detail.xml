@@ -28,12 +28,20 @@
             android:layout_height="wrap_content"
             android:orientation="vertical">
 
-            <!-- Edge-to-Edge Blended Top Hero Banner (bleeds behind status bar) -->
+            <!-- Edge-to-Edge Blended Top Hero Banner (bleeds behind status bar and dissolves seamlessly into Pearl surface) -->
             <FrameLayout
                 android:id="@+id/showHeroBanner"
                 android:layout_width="match_parent"
-                android:layout_height="278dp"
+                android:layout_height="292dp"
                 android:background="@drawable/bg_revamped_show_hero_backdrop">
+
+                <ImageView
+                    android:id="@+id/showHeroBackdropArt"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:alpha="0.28"
+                    android:contentDescription="@null"
+                    android:scaleType="centerCrop" />
 
                 <ImageView
                     android:id="@+id/showHeroDecor"
@@ -42,20 +50,28 @@
                     android:layout_gravity="top|end"
                     android:layout_marginTop="28dp"
                     android:layout_marginEnd="10dp"
-                    android:alpha="0.32"
+                    android:alpha="0.26"
                     android:contentDescription="@null"
                     android:src="@drawable/ic_revamped_decor_broadcast" />
 
-                <!-- Centered prominent show cover art / logo -->
+                <!-- Smooth full-bleed bottom dissolve into Pearl-White canvas (zero hard bottom edge) -->
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="148dp"
+                    android:layout_gravity="bottom"
+                    android:background="@drawable/bg_revamped_show_hero_fade" />
+
+                <!-- Centered prominent show cover art / logo floating cleanly above the dissolved edge -->
                 <com.google.android.material.card.MaterialCardView
                     android:id="@+id/showHeroArtCard"
                     android:layout_width="148dp"
                     android:layout_height="148dp"
                     android:layout_gravity="center_horizontal|bottom"
-                    android:layout_marginBottom="30dp"
+                    android:layout_marginBottom="26dp"
                     app:cardBackgroundColor="#240A4E"
                     app:cardCornerRadius="24dp"
                     app:cardElevation="12dp"
+                    app:cardPreventCornerOverlap="false"
                     app:strokeColor="#40FFFFFF"
                     app:strokeWidth="1.2dp">
 
@@ -66,13 +82,6 @@
                         android:contentDescription="@null"
                         android:scaleType="fitCenter" />
                 </com.google.android.material.card.MaterialCardView>
-
-                <!-- Smooth bottom dissolve into pearl-white page canvas -->
-                <View
-                    android:layout_width="match_parent"
-                    android:layout_height="84dp"
-                    android:layout_gravity="bottom"
-                    android:background="@drawable/bg_revamped_show_hero_fade" />
             </FrameLayout>
 
             <!-- Editorial Show Header + Play CTA below the seamless hero blend -->
@@ -80,6 +89,7 @@
                 android:id="@+id/showDetailBody"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="-6dp"
                 android:orientation="vertical"
                 android:paddingHorizontal="20dp">
 

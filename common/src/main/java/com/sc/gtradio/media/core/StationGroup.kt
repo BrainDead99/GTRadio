@@ -1163,6 +1163,7 @@ class StationGroup private constructor(
                 .setExtras(Bundle().apply {
                     putString("media_id", desc.groupId)
                     putString("series_format", desc.formatType)
+                    putInt("station_count", sList.size)
                     if (desc.seriesSubEra.isNotBlank()) {
                         putString("series_sub_era", desc.seriesSubEra)
                     }
@@ -1227,12 +1228,12 @@ init {
                 setupDataFromJson(folderDoc, simpleFiles)
             }
 
-            mediaItem = getMediaItem(folderDoc, simpleFiles, groupName)
             stationList = if (isGen2RawGroup || isRpf3Group || isGen1RawGroup || isRpf7Group) {
                 getGen2RawStationsList()
             } else {
                 getStationsList(folderDoc)
             }
+            mediaItem = getMediaItem(folderDoc, simpleFiles, groupName)
         
             }
         }
@@ -1875,6 +1876,10 @@ init {
             .setExtras(Bundle().apply {
                 putString("media_id", mediaId)
                 putBoolean("is_indexing", true)
+                putString("series_format", resolvedFormatType())
+                if (seriesSubEra.isNotBlank()) {
+                    putString("series_sub_era", seriesSubEra)
+                }
             })
             .build()
         mediaItem = MediaItem.Builder().setMediaId(mediaId).setMediaMetadata(groupMeta).build()
@@ -2013,6 +2018,11 @@ init {
                 .setExtras(Bundle().apply {
                     putString("media_id", mediaId)
                     putBoolean("is_indexing", false)
+                    putInt("station_count", stationList.size)
+                    putString("series_format", resolvedFormatType())
+                    if (seriesSubEra.isNotBlank()) {
+                        putString("series_sub_era", seriesSubEra)
+                    }
                 })
                 .build()
             mediaItem = MediaItem.Builder().setMediaId(mediaId).setMediaMetadata(groupMeta).build()
@@ -2203,6 +2213,11 @@ init {
                 }
                 .setExtras(Bundle().apply {
                     putString("media_id", mediaId)
+                    putInt("station_count", stationList.size)
+                    putString("series_format", resolvedFormatType())
+                    if (seriesSubEra.isNotBlank()) {
+                        putString("series_sub_era", seriesSubEra)
+                    }
                 })
                 .build()
             mediaItem = MediaItem.Builder().setMediaId(mediaId).setMediaMetadata(groupMeta).build()
@@ -2443,6 +2458,11 @@ init {
                 }
                 .setExtras(Bundle().apply {
                     putString("media_id", mediaId)
+                    putInt("station_count", stationList.size)
+                    putString("series_format", resolvedFormatType())
+                    if (seriesSubEra.isNotBlank()) {
+                        putString("series_sub_era", seriesSubEra)
+                    }
                 })
                 .build()
             mediaItem = MediaItem.Builder().setMediaId(mediaId).setMediaMetadata(groupMeta).build()
@@ -2787,6 +2807,11 @@ init {
                 }
                 .setExtras(Bundle().apply {
                     putString("media_id", mediaId)
+                    putInt("station_count", stationList.size)
+                    putString("series_format", resolvedFormatType())
+                    if (seriesSubEra.isNotBlank()) {
+                        putString("series_sub_era", seriesSubEra)
+                    }
                 })
                 .build()
             mediaItem = MediaItem.Builder().setMediaId(mediaId).setMediaMetadata(groupMeta).build()
@@ -3051,6 +3076,11 @@ init {
             }
             .setExtras(Bundle().apply {
                 putString("media_id", folderDoc.uri.toString())
+                putInt("station_count", stationList.size)
+                putString("series_format", resolvedFormatType())
+                if (seriesSubEra.isNotBlank()) {
+                    putString("series_sub_era", seriesSubEra)
+                }
             })
             .build()
         return MediaItem.Builder()

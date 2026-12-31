@@ -340,6 +340,7 @@ object LibraryIndexCache {
             val groupExtras = Bundle().apply {
                 putString("media_id", group.groupId)
                 putString("series_format", group.formatType)
+                putInt("station_count", group.stations.size)
                 if (group.seriesSubEra.isNotBlank()) {
                     putString("series_sub_era", group.seriesSubEra)
                 }

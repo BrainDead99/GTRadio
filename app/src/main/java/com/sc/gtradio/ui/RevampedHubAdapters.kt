@@ -27,7 +27,7 @@ import kotlinx.coroutines.CoroutineScope
  * Horizontal carousel adapter for the Home tab's "Your Libraries" series cards.
  */
 class RevampedLibraryCardsAdapter(
-    private val onSeriesClicked: (RevampedSeriesCatalog) -> Unit
+    private val onSeriesClicked: (RevampedSeriesCatalog, View) -> Unit
 ) : ListAdapter<RevampedSeriesCatalog, RevampedLibraryCardsAdapter.LibraryVH>(DIFF) {
 
     init {
@@ -51,15 +51,15 @@ class RevampedLibraryCardsAdapter(
 
     class LibraryVH(
         private val binding: ItemRevampedLibraryCardBinding,
-        private val onSeriesClicked: (RevampedSeriesCatalog) -> Unit
+        private val onSeriesClicked: (RevampedSeriesCatalog, View) -> Unit
     ) : RecyclerView.ViewHolder(binding.root) {
 
         private var boundItem: RevampedSeriesCatalog? = null
 
         init {
             RevampedArtworkLoader.attachSpringPress(binding.libraryCardRoot, 0.96f)
-            binding.libraryCardRoot.setOnClickListener {
-                boundItem?.let { onSeriesClicked(it) }
+            binding.libraryCardRoot.setOnClickListener { view ->
+                boundItem?.let { onSeriesClicked(it, view) }
             }
         }
 
@@ -79,11 +79,14 @@ class RevampedLibraryCardsAdapter(
                 if (position % 2 == 0) R.drawable.ic_revamped_decor_waves else R.drawable.ic_revamped_decor_broadcast
             )
             binding.libraryCardTitle.text = item.seriesName
+            val count = item.displayStationCount
             if (item.isIndexing) {
                 binding.libraryCardSubtitle.text = "Indexing..."
                 binding.libraryCardIndexingSpinner.visibility = View.VISIBLE
+            } else if (count < 0) {
+                binding.libraryCardSubtitle.text = "Stations"
+                binding.libraryCardIndexingSpinner.visibility = View.GONE
             } else {
-                val count = item.liveStations.size
                 binding.libraryCardSubtitle.text = if (count == 1) "1 Station" else "$count Stations"
                 binding.libraryCardIndexingSpinner.visibility = View.GONE
             }
@@ -106,7 +109,7 @@ class RevampedLibraryCardsAdapter(
             override fun areContentsTheSame(a: RevampedSeriesCatalog, b: RevampedSeriesCatalog): Boolean =
                 a.seriesName == b.seriesName &&
                     a.isIndexing == b.isIndexing &&
-                    a.liveStations.size == b.liveStations.size
+                    a.displayStationCount == b.displayStationCount
         }
     }
 }
@@ -117,8 +120,8 @@ class RevampedLibraryCardsAdapter(
  */
 class RevampedFeedAdapter(
     private val imageScope: CoroutineScope,
-    private val onSeriesDrillDown: (groupId: String, mode: RevampedDrillDownMode) -> Unit,
-    private val onCardClicked: (RevampedGridCard) -> Unit
+    private val onSeriesDrillDown: (groupId: String, mode: RevampedDrillDownMode, anchor: View) -> Unit,
+    private val onCardClicked: (RevampedGridCard, View) -> Unit
 ) : ListAdapter<RevampedFeedRow, RecyclerView.ViewHolder>(DIFF) {
 
     init {
@@ -227,13 +230,13 @@ class RevampedFeedAdapter(
 
     private class SeriesHeaderVH(
         private val binding: ItemRevampedFeedSeriesHeaderBinding,
-        private val onSeriesDrillDown: (String, RevampedDrillDownMode) -> Unit
+        private val onSeriesDrillDown: (String, RevampedDrillDownMode, View) -> Unit
     ) : RecyclerView.ViewHolder(binding.root) {
         private var currentRow: RevampedFeedRow.SeriesHeader? = null
 
         init {
-            binding.seriesHeaderClickRow.setOnClickListener {
-                currentRow?.let { onSeriesDrillDown(it.groupId, it.drillDownMode) }
+            binding.seriesHeaderClickRow.setOnClickListener { v ->
+                currentRow?.let { onSeriesDrillDown(it.groupId, it.drillDownMode, v) }
             }
         }
 
@@ -261,14 +264,14 @@ class RevampedFeedAdapter(
 
     private class MorePillVH(
         private val binding: ItemRevampedFeedMorePillBinding,
-        private val onSeriesDrillDown: (String, RevampedDrillDownMode) -> Unit
+        private val onSeriesDrillDown: (String, RevampedDrillDownMode, View) -> Unit
     ) : RecyclerView.ViewHolder(binding.root) {
         private var currentRow: RevampedFeedRow.MorePill? = null
 
         init {
             RevampedArtworkLoader.attachSpringPress(binding.morePillBtn, 0.95f)
-            binding.morePillBtn.setOnClickListener {
-                currentRow?.let { onSeriesDrillDown(it.groupId, it.drillDownMode) }
+            binding.morePillBtn.setOnClickListener { v ->
+                currentRow?.let { onSeriesDrillDown(it.groupId, it.drillDownMode, v) }
             }
         }
 
@@ -280,17 +283,19 @@ class RevampedFeedAdapter(
     class CardPairVH(
         private val binding: ItemRevampedGridCardPairBinding,
         private val imageScope: CoroutineScope,
-        private val onCardClicked: (RevampedGridCard) -> Unit
+        private val onCardClicked: (RevampedGridCard, View) -> Unit
     ) : RecyclerView.ViewHolder(binding.root) {
 
         private var leftCard: RevampedGridCard? = null
         private var rightCard: RevampedGridCard? = null
 
         init {
+            RevampedArtworkLoader.applyRoundedCornerClip(binding.cardLeftIcon, 12f)
+            RevampedArtworkLoader.applyRoundedCornerClip(binding.cardRightIcon, 12f)
             RevampedArtworkLoader.attachSpringPress(binding.cardLeft, 0.96f)
             RevampedArtworkLoader.attachSpringPress(binding.cardRight, 0.96f)
-            binding.cardLeft.setOnClickListener { leftCard?.let(onCardClicked) }
-            binding.cardRight.setOnClickListener { rightCard?.let(onCardClicked) }
+            binding.cardLeft.setOnClickListener { v -> leftCard?.let { onCardClicked(it, v) } }
+            binding.cardRight.setOnClickListener { v -> rightCard?.let { onCardClicked(it, v) } }
         }
 
         fun bind(row: RevampedFeedRow.CardPair) {
@@ -366,7 +371,11 @@ class RevampedFeedAdapter(
                 explicitUri = card.iconUri,
                 seriesName = card.seriesName,
                 label = card.title,
-                fallbackRes = card.fallbackIconRes
+                fallbackRes = card.fallbackIconRes,
+                seriesSubEra = card.seriesSubEra,
+                seriesFormat = card.seriesFormat,
+                mediaId = card.mediaId,
+                cornerRadiusDp = 12f
             )
         }
 

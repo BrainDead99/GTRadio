@@ -73,7 +73,7 @@ class PhaseR3PlayerAndVisualizerUnitTest {
         assertFalse(radio.showSkip15Buttons)
         assertFalse(radio.showQueueButton)
         assertFalse(radio.showHeartButton)
-        assertTrue(radio.showAudioOutputPill)
+        assertFalse(radio.showAudioOutputPill)
         assertTrue(radio.showBottomSilkVisualizer)
 
         // Tracklist Music Mode: SeekBar + Shuffle/Repeat + Queue, NO -15/+15, NO Heart
@@ -89,7 +89,7 @@ class PhaseR3PlayerAndVisualizerUnitTest {
         assertFalse(music.showSkip15Buttons)
         assertTrue(music.showQueueButton)
         assertFalse(music.showHeartButton)
-        assertTrue(music.showAudioOutputPill)
+        assertFalse(music.showAudioOutputPill)
         assertTrue(music.showBottomSilkVisualizer)
 
         // Podcast Mode: SeekBar + -15s/+15s + Queue, NO Shuffle/Repeat, NO Heart
@@ -105,7 +105,7 @@ class PhaseR3PlayerAndVisualizerUnitTest {
         assertTrue(podcast.showSkip15Buttons)
         assertTrue(podcast.showQueueButton)
         assertFalse(podcast.showHeartButton)
-        assertTrue(podcast.showAudioOutputPill)
+        assertFalse(podcast.showAudioOutputPill)
         assertTrue(podcast.showBottomSilkVisualizer)
 
         // Talk Radio Tracklist Mode: SeekBar + -15s/+15s + Queue, TALK RADIO badge, NO Heart
