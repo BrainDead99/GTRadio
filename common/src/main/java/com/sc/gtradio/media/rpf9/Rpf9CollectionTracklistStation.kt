@@ -89,6 +89,18 @@ class Rpf9CollectionTracklistStation private constructor(
             player.resetMusicDuckGain()
             player.resetStationTrimGain()
             RadioTelemetryBridge.updateAudioFormat(clip.channels, clip.sampleRate)
+            val isAmbientOrSkip = track.skipAlbumArt ||
+                track.artist.equals("Ambient & Venue", ignoreCase = true) ||
+                track.artist.equals("Club Mix", ignoreCase = true)
+            RadioTelemetryBridge.updateSongClock(
+                seriesId = "gen4_rpf9",
+                songDurationMs = clip.durationMs,
+                positionMs = 0L,
+                isRunning = true,
+                isContinuousMix = clip.hasMultipleDistinctTracks() || track.artist.equals("Club Mix", ignoreCase = true),
+                isAmbientOrVenue = track.artist.equals("Ambient & Venue", ignoreCase = true),
+                skipAlbumArt = isAmbientOrSkip
+            )
             player.playCleanQueue(
                 uris = listOf(uri),
                 segmentDurationsMs = listOf(clip.durationMs),

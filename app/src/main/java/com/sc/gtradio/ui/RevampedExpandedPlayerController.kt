@@ -6,9 +6,12 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.VelocityTracker
@@ -16,7 +19,10 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.SeekBar
+import android.widget.TextView
+import android.widget.Toast
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
@@ -31,9 +37,9 @@ import androidx.media3.common.MediaMetadata
 import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.LinearSmoothScroller
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
-import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.sc.gtradio.R
 import com.sc.gtradio.common.DynamicThemeManager
 import com.sc.gtradio.databinding.ItemRevampedSongRowBinding
@@ -49,6 +55,8 @@ import com.sc.gtradio.media.Rpf3HeadsetPolishMode
 import com.sc.gtradio.media.SeriesEra
 import com.sc.gtradio.media.artwork.AlbumArtDownloader
 import com.sc.gtradio.media.core.ExpandedPlayerMode
+import com.sc.gtradio.media.core.RadioHardwareTelemetry
+import com.sc.gtradio.media.core.RadioSegmentType
 import com.sc.gtradio.media.core.RadioTelemetryBridge
 import com.sc.gtradio.media.core.RevampedHubLogic
 import com.sc.gtradio.media.core.RevampedPlayerLogic
@@ -56,6 +64,10 @@ import com.sc.gtradio.media.core.SleepTimerMode
 import com.sc.gtradio.media.core.SleepTimerState
 import com.sc.gtradio.media.core.StationInfoRepository
 import com.sc.gtradio.media.core.TracklistContract
+import com.sc.gtradio.media.lyrics.LrcParser
+import com.sc.gtradio.media.lyrics.LyricsDocument
+import com.sc.gtradio.media.lyrics.LyricsFetchResult
+import com.sc.gtradio.media.lyrics.LyricsRepository
 import com.sc.gtradio.media.rpf3.Rpf3CombineMode
 import com.sc.gtradio.media.groupName
 import com.sc.gtradio.media.iconBitmap
@@ -68,6 +80,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
@@ -121,8 +134,36 @@ class RevampedExpandedPlayerController(
     private var hasBoundRealArtwork: Boolean = false
     private var seekTickerJob: Job? = null
     private var sleepTimerJob: Job? = null
+    private var telemetryJob: Job? = null
     private var latestSleepTimerState: SleepTimerState = SleepTimerState()
+    private var latestTelemetry: RadioHardwareTelemetry = RadioTelemetryBridge.telemetry.value
     private var activeDspSheetBinding: SheetRevampedDspOptionsBinding? = null
+
+    // Pearl-Aurora Opt-In Gen4 Synced Lyrics State
+    private var systemLeftInsetPx = 0
+    private var systemTopInsetPx = 0
+    private var systemRightInsetPx = 0
+    private var systemBottomInsetPx = 0
+    private var isLyricsPanelOpen = false
+    private var isLyricsFullscreen = false
+    private var isSyncBarOpen = false
+    private var activeLyricsTrackKey: String? = null
+    private var activeLyricsArtist: String = ""
+    private var activeLyricsTitle: String = ""
+    private var activeLyricsAlbum: String = ""
+    private var activeLyricsResult: LyricsFetchResult? = null
+    private var activeLyricsDoc: LyricsDocument? = null
+    private var activeOffsetMs: Long = 0L
+    private var activeHasManualOffset: Boolean = false
+    private var userForcedPlain: Boolean = false
+    private var isSyncedModeActive: Boolean = false
+    private var activeLyricLineIndex: Int = -1
+    private var lastPreviewLineText: String? = null
+    private var manualScrollPauseUntilMs: Long = 0L
+    private var lyricsFetchJob: Job? = null
+    private var lyricsSyncTickerJob: Job? = null
+    private lateinit var lyricsAdapter: RevampedLyricsAdapter
+    private lateinit var lyricsLayoutManager: LinearLayoutManager
 
     init {
         hostContainer.visibility = View.GONE
@@ -134,24 +175,22 @@ class RevampedExpandedPlayerController(
         binding.expandedTrackSubtitle.isSelected = true
         binding.expandedArtCard.clipToOutline = true
         RevampedArtworkLoader.applyRoundedCornerClip(binding.expandedHeroArt, 24f)
+        RevampedArtworkLoader.applyRoundedCornerClip(binding.lyricsHeaderArt, 12f)
 
         setupInsets()
         setupControls()
+        setupLyricsUi()
         setupSwipeDownGesture()
     }
 
     private fun setupInsets() {
-        val basePadH = (18f * density).roundToInt()
-        val basePadTop = (12f * density).roundToInt()
-        val basePadBottom = (84f * density).roundToInt()
         ViewCompat.setOnApplyWindowInsetsListener(binding.expandedPlayerRoot) { _, insets ->
             val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            binding.expandedContentColumn.updatePadding(
-                left = basePadH + sys.left,
-                top = basePadTop + sys.top,
-                right = basePadH + sys.right,
-                bottom = basePadBottom + sys.bottom
-            )
+            systemLeftInsetPx = sys.left
+            systemTopInsetPx = sys.top
+            systemRightInsetPx = sys.right
+            systemBottomInsetPx = sys.bottom
+            applyContentColumnInsets()
             val waveLp = binding.expandedSilkWave.layoutParams
             val targetWaveH = (92f * density).roundToInt() + sys.bottom
             if (waveLp.height != targetWaveH) {
@@ -160,6 +199,22 @@ class RevampedExpandedPlayerController(
             }
             insets
         }
+    }
+
+    private fun applyContentColumnInsets() {
+        val basePadH = (18f * density).roundToInt()
+        val basePadTop = (12f * density).roundToInt()
+        val basePadBottom = if (isLyricsPanelOpen && isLyricsFullscreen) {
+            (16f * density).roundToInt()
+        } else {
+            (84f * density).roundToInt()
+        }
+        binding.expandedContentColumn.updatePadding(
+            left = basePadH + systemLeftInsetPx,
+            top = basePadTop + systemTopInsetPx,
+            right = basePadH + systemRightInsetPx,
+            bottom = basePadBottom + systemBottomInsetPx
+        )
     }
 
     private fun setupControls() {
@@ -348,6 +403,7 @@ class RevampedExpandedPlayerController(
         val slopPx = 12f * density
 
         val dragListener = View.OnTouchListener { _, event ->
+            if (isLyricsPanelOpen) return@OnTouchListener false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downRawY = event.rawY
@@ -417,6 +473,10 @@ class RevampedExpandedPlayerController(
     fun isExpanded(): Boolean = isOpen
 
     fun handleBackPress(): Boolean {
+        if (isOpen && isLyricsPanelOpen) {
+            closeLyricsPanel()
+            return true
+        }
         if (isOpen) {
             collapse()
             return true
@@ -432,20 +492,36 @@ class RevampedExpandedPlayerController(
                 renderSleepTimerUi(state)
             }
         }
+        telemetryJob?.cancel()
+        telemetryJob = scope.launch {
+            RadioTelemetryBridge.telemetry.collect { snap ->
+                latestTelemetry = snap
+                if (isOpen) {
+                    syncLyricsForCurrentTrack()
+                }
+            }
+        }
     }
 
     fun onStop() {
         sleepTimerJob?.cancel()
         sleepTimerJob = null
+        telemetryJob?.cancel()
+        telemetryJob = null
         binding.expandedSilkWave.setPlaybackActive(false)
         binding.expandedAuroraBackground.pauseAnimation()
         seekTickerJob?.cancel()
         seekTickerJob = null
+        lyricsSyncTickerJob?.cancel()
+        lyricsSyncTickerJob = null
     }
 
     fun onResume() {
         binding.expandedAuroraBackground.resumeAnimation()
         syncSilkWaveAndTicker()
+        if (isOpen) {
+            syncLyricsForCurrentTrack()
+        }
     }
 
     fun onPause() {
@@ -453,6 +529,8 @@ class RevampedExpandedPlayerController(
         binding.expandedAuroraBackground.pauseAnimation()
         seekTickerJob?.cancel()
         seekTickerJob = null
+        lyricsSyncTickerJob?.cancel()
+        lyricsSyncTickerJob = null
     }
 
     fun onPlaybackStateUpdated(state: GTRadioPlaybackState) {
@@ -625,6 +703,7 @@ class RevampedExpandedPlayerController(
         if (vis.showSeekBarAndTimestamps) {
             updateSeekBarAndTimestamps()
         }
+        syncLyricsForCurrentTrack()
     }
 
     private fun renderSleepTimerUi(state: SleepTimerState) {
@@ -704,6 +783,10 @@ class RevampedExpandedPlayerController(
             binding.expandedHeroArt.setPadding(0, 0, 0, 0)
             binding.expandedHeroArt.scaleType = ImageView.ScaleType.CENTER_CROP
             binding.expandedHeroArt.setImageBitmap(bmp)
+            binding.lyricsHeaderArt.setPadding(0, 0, 0, 0)
+            binding.lyricsHeaderArt.scaleType = ImageView.ScaleType.CENTER_CROP
+            ImageViewCompat.setImageTintList(binding.lyricsHeaderArt, null)
+            binding.lyricsHeaderArt.setImageBitmap(bmp)
         }
 
         fun applyLogoBitmap(bmp: Bitmap) {
@@ -714,6 +797,11 @@ class RevampedExpandedPlayerController(
             binding.expandedHeroArt.setPadding(pad, pad, pad, pad)
             binding.expandedHeroArt.scaleType = ImageView.ScaleType.FIT_CENTER
             binding.expandedHeroArt.setImageBitmap(bmp)
+            val thumbPad = (4f * density).roundToInt()
+            binding.lyricsHeaderArt.setPadding(thumbPad, thumbPad, thumbPad, thumbPad)
+            binding.lyricsHeaderArt.scaleType = ImageView.ScaleType.FIT_CENTER
+            ImageViewCompat.setImageTintList(binding.lyricsHeaderArt, null)
+            binding.lyricsHeaderArt.setImageBitmap(bmp)
         }
 
         fun applySmartBitmap(bmp: Bitmap, cachedAnalysis: com.sc.gtradio.media.core.ArtworkEdgeAnalysis? = null) {
@@ -725,6 +813,10 @@ class RevampedExpandedPlayerController(
                 binding.expandedHeroArt.setPadding(0, 0, 0, 0)
                 binding.expandedHeroArt.scaleType = ImageView.ScaleType.CENTER_CROP
                 binding.expandedHeroArt.setImageBitmap(bmp)
+                binding.lyricsHeaderArt.setPadding(0, 0, 0, 0)
+                binding.lyricsHeaderArt.scaleType = ImageView.ScaleType.CENTER_CROP
+                ImageViewCompat.setImageTintList(binding.lyricsHeaderArt, null)
+                binding.lyricsHeaderArt.setImageBitmap(bmp)
             } else if (analysis.isOpaqueEdge) {
                 hasBoundRealArtwork = true
                 binding.expandedArtCard.setCardBackgroundColor(analysis.edgeColor)
@@ -733,6 +825,10 @@ class RevampedExpandedPlayerController(
                 binding.expandedHeroArt.setPadding(0, pad, 0, pad)
                 binding.expandedHeroArt.scaleType = ImageView.ScaleType.FIT_CENTER
                 binding.expandedHeroArt.setImageBitmap(bmp)
+                binding.lyricsHeaderArt.setPadding(0, 0, 0, 0)
+                binding.lyricsHeaderArt.scaleType = ImageView.ScaleType.CENTER_CROP
+                ImageViewCompat.setImageTintList(binding.lyricsHeaderArt, null)
+                binding.lyricsHeaderArt.setImageBitmap(bmp)
             } else {
                 applyLogoBitmap(bmp)
             }
@@ -922,7 +1018,8 @@ class RevampedExpandedPlayerController(
     }
 
     private fun syncSilkWaveAndTicker() {
-        binding.expandedSilkWave.setPlaybackActive(isOpen && currentPlaybackState.isPlaying)
+        val showWave = isOpen && currentPlaybackState.isPlaying && !(isLyricsPanelOpen && isLyricsFullscreen)
+        binding.expandedSilkWave.setPlaybackActive(showWave)
         val shouldTick = isOpen && isCurrentModeTracklist()
         if (shouldTick) {
             if (seekTickerJob?.isActive != true) {
@@ -937,6 +1034,661 @@ class RevampedExpandedPlayerController(
             seekTickerJob?.cancel()
             seekTickerJob = null
         }
+        syncLyricsTicker()
+    }
+
+    // ── Pearl-Aurora Opt-In Gen4 Synced Lyrics UI ───────────────────────
+
+    private fun setupLyricsUi() {
+        lyricsLayoutManager = LinearLayoutManager(context)
+        lyricsAdapter = RevampedLyricsAdapter { _, timeMs ->
+            handleLyricLineTapped(timeMs)
+        }
+        binding.lyricsRecyclerView.layoutManager = lyricsLayoutManager
+        binding.lyricsRecyclerView.adapter = lyricsAdapter
+        binding.lyricsRecyclerView.itemAnimator = null
+        binding.lyricsRecyclerView.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                if (newState == RecyclerView.SCROLL_STATE_DRAGGING) {
+                    manualScrollPauseUntilMs = SystemClock.uptimeMillis() + 4_000L
+                }
+            }
+        })
+
+        RevampedArtworkLoader.attachSpringPress(binding.expandedLyricsBtn, 0.90f)
+        RevampedArtworkLoader.attachSpringPress(binding.lyricsSyncPillBtn, 0.93f)
+        RevampedArtworkLoader.attachSpringPress(binding.lyricsFullscreenBtn, 0.90f)
+        RevampedArtworkLoader.attachSpringPress(binding.lyricsCloseBtn, 0.90f)
+        RevampedArtworkLoader.attachSpringPress(binding.lyricsRetryBtn, 0.94f)
+
+        binding.revampedLyricsPreviewRow.setOnClickListener {
+            openLyricsPanel()
+        }
+
+        binding.expandedLyricsBtn.setOnClickListener {
+            if (isLyricsPanelOpen) {
+                closeLyricsPanel()
+            } else if (!LyricsRepository.isEnabled(context)) {
+                showEnableLyricsPromptSheet()
+            } else {
+                openLyricsPanel()
+            }
+        }
+
+        binding.lyricsCloseBtn.setOnClickListener { closeLyricsPanel() }
+        binding.lyricsFullscreenBtn.setOnClickListener { toggleLyricsFullscreen() }
+        binding.lyricsSyncPillBtn.setOnClickListener { toggleLyricsSyncBar() }
+        binding.lyricsPlainModePill.setOnClickListener {
+            val doc = activeLyricsDoc
+            if (doc != null && doc.syncedLines.isNotEmpty() && !latestTelemetry.isContinuousMix) {
+                if (!isSyncBarOpen) toggleLyricsSyncBar()
+            }
+        }
+
+        binding.lyricsOffsetMinus500Btn.setOnClickListener { nudgeLyricsOffset(-500L) }
+        binding.lyricsOffsetMinus100Btn.setOnClickListener { nudgeLyricsOffset(-100L) }
+        binding.lyricsOffsetPlus100Btn.setOnClickListener { nudgeLyricsOffset(100L) }
+        binding.lyricsOffsetPlus500Btn.setOnClickListener { nudgeLyricsOffset(500L) }
+        binding.lyricsOffsetResetBtn.setOnClickListener { setLyricsOffset(0L, markManual = false) }
+        binding.lyricsModeToggleBtn.setOnClickListener { toggleLyricsPlainSyncedMode() }
+
+        binding.lyricsRetryBtn.setOnClickListener {
+            if (activeLyricsArtist.isNotBlank() && activeLyricsTitle.isNotBlank()) {
+                fetchLyricsForCurrentTrack(forceRefresh = true)
+            }
+        }
+    }
+
+    private fun resolveCurrentSongPosMs(): Long {
+        if (isCurrentModeTracklist()) {
+            val pos = musicServiceConnection.currentPositionMs()
+            if (pos > 0L) return pos
+        }
+        return RadioTelemetryBridge.currentSongPositionMs()
+    }
+
+    private fun resolveCurrentSongDurationMs(): Long {
+        val telDur = latestTelemetry.songDurationMs
+        if (telDur > 0L) return telDur
+        if (isCurrentModeTracklist()) {
+            val d = musicServiceConnection.durationMs()
+            if (d > 0L) return d
+        }
+        return 0L
+    }
+
+    private fun syncLyricsForCurrentTrack() {
+        val (isTalk, isPod) = resolveSpokenWordFlags()
+        val tel = latestTelemetry
+        val title = currentNowPlaying.title?.toString()?.trim().orEmpty()
+        val artist = currentNowPlaying.artist?.toString()?.trim().orEmpty()
+        val stationLabel = currentNowPlaying.stationName?.trim().orEmpty()
+        val album = currentNowPlaying.albumTitle?.toString()?.trim()?.takeIf {
+            it.isNotEmpty() && !it.equals(artist, ignoreCase = true) && !it.equals(stationLabel, ignoreCase = true)
+        }.orEmpty()
+        val isSongMeta = currentNowPlaying.extras?.getBoolean("is_song", false) == true ||
+            currentNowPlaying.trackNumber == 1 ||
+            isCurrentModeTracklist()
+        val effectiveSegment = if (tel.segmentType == RadioSegmentType.None && isSongMeta && isCurrentModeTracklist()) {
+            RadioSegmentType.Song
+        } else {
+            tel.segmentType
+        }
+        val effectiveSeriesId = tel.activeSeriesId ?: tel.activeSubEra
+        val skipArt = tel.skipAlbumArt ||
+            currentNowPlaying.extras?.getBoolean(TracklistContract.EXTRA_SKIP_ALBUM_ART, false) == true
+
+        val trackEligible = LyricsRepository.isEligibleTrackMetadata(
+            seriesId = effectiveSeriesId,
+            segmentType = effectiveSegment,
+            isTalkStation = tel.isTalkStation,
+            isTalkOrPodcastEpisode = isTalk || isPod,
+            isAmbientOrVenue = tel.isAmbientOrVenue,
+            skipAlbumArt = skipArt,
+            artist = artist,
+            title = title
+        )
+
+        binding.expandedLyricsBtn.visibility = if (trackEligible) View.VISIBLE else View.GONE
+        val lyricsOptIn = LyricsRepository.isEnabled(context)
+        val btnTint = if (isLyricsPanelOpen || (trackEligible && lyricsOptIn && activeLyricsDoc != null)) {
+            Color.parseColor("#7C3AED")
+        } else {
+            Color.parseColor("#4B5563")
+        }
+        ImageViewCompat.setImageTintList(binding.expandedLyricsBtn, ColorStateList.valueOf(btnTint))
+
+        if (!trackEligible || !lyricsOptIn) {
+            resetActiveLyricsState()
+            if (isLyricsPanelOpen) {
+                if (!lyricsOptIn) {
+                    closeLyricsPanel()
+                } else {
+                    renderLyricsPanelContent()
+                }
+            }
+            return
+        }
+
+        binding.lyricsHeaderTitle.text = title
+        binding.lyricsHeaderArtist.text = artist
+
+        val trackKey = LyricsRepository.trackCacheKey(artist, title)
+        if (trackKey != activeLyricsTrackKey) {
+            activeLyricsTrackKey = trackKey
+            activeLyricsArtist = artist
+            activeLyricsTitle = title
+            activeLyricsAlbum = album
+            activeLyricsResult = null
+            activeLyricsDoc = null
+            activeLyricLineIndex = -1
+            lastPreviewLineText = null
+            userForcedPlain = false
+            manualScrollPauseUntilMs = 0L
+            fetchLyricsForCurrentTrack(forceRefresh = false)
+        } else if (activeLyricsDoc != null) {
+            recomputeSyncedModeAndRender(scrollToActive = false)
+        }
+    }
+
+    private fun resetActiveLyricsState() {
+        lyricsFetchJob?.cancel()
+        lyricsFetchJob = null
+        lyricsSyncTickerJob?.cancel()
+        lyricsSyncTickerJob = null
+        activeLyricsTrackKey = null
+        activeLyricsArtist = ""
+        activeLyricsTitle = ""
+        activeLyricsAlbum = ""
+        activeLyricsResult = null
+        activeLyricsDoc = null
+        activeOffsetMs = 0L
+        activeHasManualOffset = false
+        userForcedPlain = false
+        isSyncedModeActive = false
+        activeLyricLineIndex = -1
+        lastPreviewLineText = null
+        hideInlinePreviewRow()
+        if (::lyricsAdapter.isInitialized) {
+            lyricsAdapter.clear()
+        }
+    }
+
+    private fun fetchLyricsForCurrentTrack(forceRefresh: Boolean) {
+        val artist = activeLyricsArtist
+        val title = activeLyricsTitle
+        val album = activeLyricsAlbum.takeIf { it.isNotBlank() }
+        val trackKey = activeLyricsTrackKey ?: return
+        val durMs = resolveCurrentSongDurationMs()
+
+        lyricsFetchJob?.cancel()
+        if (isLyricsPanelOpen) {
+            binding.lyricsLoadingState.visibility = View.VISIBLE
+            binding.lyricsStatusState.visibility = View.GONE
+            binding.lyricsRecyclerView.visibility = View.GONE
+        }
+
+        lyricsFetchJob = scope.launch {
+            val (savedOffset, hasManual) = withContext(Dispatchers.IO) {
+                LyricsRepository.getOffsetMs(context, artist, title) to
+                    LyricsRepository.hasManualOffset(context, artist, title)
+            }
+            val result = LyricsRepository.getLyrics(
+                context = context,
+                artist = artist,
+                title = title,
+                album = album,
+                actualDurationMs = durMs,
+                forceRefresh = forceRefresh
+            )
+            if (activeLyricsTrackKey != trackKey) return@launch
+
+            activeOffsetMs = savedOffset
+            activeHasManualOffset = hasManual
+            activeLyricsResult = result
+            activeLyricsDoc = (result as? LyricsFetchResult.Found)?.document
+
+            recomputeSyncedModeAndRender(scrollToActive = isLyricsPanelOpen)
+        }
+    }
+
+    private fun recomputeSyncedModeAndRender(scrollToActive: Boolean) {
+        val doc = activeLyricsDoc
+        if (doc == null) {
+            isSyncedModeActive = false
+            activeLyricLineIndex = -1
+            hideInlinePreviewRow()
+            renderLyricsPanelContent()
+            syncLyricsTicker()
+            return
+        }
+
+        val durMs = resolveCurrentSongDurationMs()
+        val prevSynced = isSyncedModeActive
+        isSyncedModeActive = LrcParser.shouldUseSyncedMode(
+            doc = doc,
+            actualDurationMs = durMs,
+            isContinuousMix = latestTelemetry.isContinuousMix,
+            userForcedPlain = userForcedPlain,
+            hasManualOffset = activeHasManualOffset
+        )
+
+        val currentPos = resolveCurrentSongPosMs()
+        activeLyricLineIndex = if (isSyncedModeActive) {
+            LrcParser.findActiveLineIndex(doc.syncedLines, currentPos, activeOffsetMs)
+        } else {
+            -1
+        }
+
+        if (isSyncedModeActive) {
+            lyricsAdapter.submitSynced(doc.syncedLines, activeLyricLineIndex)
+        } else {
+            lyricsAdapter.submitPlain(doc.plainLines)
+        }
+
+        updateInlinePreviewLine()
+        renderLyricsPanelContent()
+        updateSyncBarUi()
+        syncLyricsTicker()
+
+        if ((scrollToActive || prevSynced != isSyncedModeActive) && isLyricsPanelOpen && isSyncedModeActive && activeLyricLineIndex >= 0) {
+            scrollLyricsToLine(activeLyricLineIndex, smooth = false)
+        }
+    }
+
+    private fun renderLyricsPanelContent() {
+        val doc = activeLyricsDoc
+        binding.lyricsLoadingState.visibility = View.GONE
+
+        if (activeLyricsTrackKey == null) {
+            binding.lyricsRecyclerView.visibility = View.GONE
+            binding.lyricsPlainModePill.visibility = View.GONE
+            binding.lyricsSyncPillBtn.visibility = View.GONE
+            binding.lyricsSyncBarContainer.visibility = View.GONE
+            binding.lyricsStatusState.visibility = View.VISIBLE
+            binding.lyricsStatusTitle.text = "Waiting for music"
+            binding.lyricsStatusSubtitle.text = "Synced lyrics appear automatically during Gen4 songs."
+            binding.lyricsRetryBtn.visibility = View.GONE
+            return
+        }
+
+        if (doc != null) {
+            binding.lyricsStatusState.visibility = View.GONE
+            binding.lyricsRecyclerView.visibility = View.VISIBLE
+            val hasSyncedSource = doc.syncedLines.isNotEmpty() && !latestTelemetry.isContinuousMix
+            binding.lyricsSyncPillBtn.visibility = if (hasSyncedSource) View.VISIBLE else View.GONE
+            if (!hasSyncedSource) {
+                isSyncBarOpen = false
+                binding.lyricsSyncBarContainer.visibility = View.GONE
+            }
+            binding.lyricsPlainModePill.visibility = if (!isSyncedModeActive) View.VISIBLE else View.GONE
+            binding.lyricsPlainModePill.text = if (hasSyncedSource) {
+                "Plain Lyrics • Tap to sync"
+            } else {
+                context.getString(R.string.lyrics_plain_badge)
+            }
+            updateSyncBarUi()
+            return
+        }
+
+        binding.lyricsRecyclerView.visibility = View.GONE
+        binding.lyricsPlainModePill.visibility = View.GONE
+        binding.lyricsSyncPillBtn.visibility = View.GONE
+        binding.lyricsSyncBarContainer.visibility = View.GONE
+
+        when (val res = activeLyricsResult) {
+            null -> {
+                binding.lyricsLoadingState.visibility = View.VISIBLE
+                binding.lyricsStatusState.visibility = View.GONE
+            }
+            is LyricsFetchResult.Instrumental -> {
+                binding.lyricsStatusState.visibility = View.VISIBLE
+                binding.lyricsStatusTitle.text = "Instrumental track"
+                binding.lyricsStatusSubtitle.text = "No vocals detected for this track."
+                binding.lyricsRetryBtn.visibility = View.GONE
+            }
+            is LyricsFetchResult.NotFound -> {
+                binding.lyricsStatusState.visibility = View.VISIBLE
+                binding.lyricsStatusTitle.text = "No lyrics found"
+                binding.lyricsStatusSubtitle.text = "LRCLIB does not have lyrics for this song yet."
+                binding.lyricsRetryBtn.visibility = View.VISIBLE
+            }
+            is LyricsFetchResult.Error -> {
+                binding.lyricsStatusState.visibility = View.VISIBLE
+                binding.lyricsStatusTitle.text = "Unable to load lyrics"
+                binding.lyricsStatusSubtitle.text = "Check your connection and try again."
+                binding.lyricsRetryBtn.visibility = View.VISIBLE
+            }
+            is LyricsFetchResult.Found -> Unit
+        }
+    }
+
+    private fun syncLyricsTicker() {
+        val shouldTick = isOpen && isSyncedModeActive && currentPlaybackState.isPlaying && activeLyricsDoc != null
+        if (shouldTick) {
+            if (lyricsSyncTickerJob?.isActive != true) {
+                lyricsSyncTickerJob = scope.launch {
+                    while (isActive) {
+                        tickActiveLyricLine()
+                        delay(120L)
+                    }
+                }
+            }
+        } else {
+            lyricsSyncTickerJob?.cancel()
+            lyricsSyncTickerJob = null
+        }
+    }
+
+    private fun tickActiveLyricLine() {
+        val doc = activeLyricsDoc ?: return
+        if (!isSyncedModeActive || doc.syncedLines.isEmpty()) return
+        val posMs = resolveCurrentSongPosMs()
+        val nextIdx = LrcParser.findActiveLineIndex(doc.syncedLines, posMs, activeOffsetMs)
+        if (nextIdx != activeLyricLineIndex) {
+            activeLyricLineIndex = nextIdx
+            lyricsAdapter.updateActiveIndex(nextIdx)
+            updateInlinePreviewLine()
+            if (isLyricsPanelOpen && nextIdx >= 0 && SystemClock.uptimeMillis() >= manualScrollPauseUntilMs) {
+                scrollLyricsToLine(nextIdx, smooth = true)
+            }
+        }
+    }
+
+    private fun updateInlinePreviewLine() {
+        val doc = activeLyricsDoc
+        val lineText = if (!isLyricsPanelOpen && isSyncedModeActive && doc != null && activeLyricLineIndex in doc.syncedLines.indices) {
+            doc.syncedLines[activeLyricLineIndex].text
+        } else {
+            null
+        }
+
+        if (lineText.isNullOrBlank()) {
+            hideInlinePreviewRow()
+            return
+        }
+
+        if (binding.revampedLyricsPreviewRow.visibility != View.VISIBLE) {
+            binding.revampedLyricsPreviewRow.visibility = View.VISIBLE
+        }
+        if (lineText != lastPreviewLineText) {
+            lastPreviewLineText = lineText
+            binding.revampedLyricsPreviewText.animate().cancel()
+            binding.revampedLyricsPreviewText.alpha = 0.35f
+            binding.revampedLyricsPreviewText.text = lineText
+            binding.revampedLyricsPreviewText.animate()
+                .alpha(1f)
+                .setDuration(140L)
+                .start()
+        }
+    }
+
+    private fun hideInlinePreviewRow() {
+        lastPreviewLineText = null
+        if (binding.revampedLyricsPreviewRow.visibility != View.GONE) {
+            binding.revampedLyricsPreviewRow.visibility = View.GONE
+        }
+    }
+
+    private fun scrollLyricsToLine(index: Int, smooth: Boolean) {
+        val rv = binding.lyricsRecyclerView
+        if (index < 0 || index >= lyricsAdapter.itemCount) return
+        val targetOffsetPx = ((rv.height.takeIf { it > 0 } ?: (420f * density).roundToInt()) * 0.32f).roundToInt()
+        if (!smooth) {
+            lyricsLayoutManager.scrollToPositionWithOffset(index, targetOffsetPx)
+            return
+        }
+        val scroller = object : LinearSmoothScroller(context) {
+            override fun calculateDtToFit(
+                viewStart: Int,
+                viewEnd: Int,
+                boxStart: Int,
+                boxEnd: Int,
+                snapPreference: Int
+            ): Int = (boxStart + targetOffsetPx) - viewStart
+
+            override fun calculateSpeedPerPixel(displayMetrics: android.util.DisplayMetrics): Float {
+                return 85f / displayMetrics.densityDpi
+            }
+        }
+        scroller.targetPosition = index
+        lyricsLayoutManager.startSmoothScroll(scroller)
+    }
+
+    private fun openLyricsPanel() {
+        if (isLyricsPanelOpen) return
+        isLyricsPanelOpen = true
+        isLyricsFullscreen = false
+        binding.expandedMainPlayerContent.visibility = View.GONE
+        binding.expandedLyricsContainer.visibility = View.VISIBLE
+        binding.expandedLyricsContainer.alpha = 0f
+        binding.expandedLyricsContainer.animate()
+            .alpha(1f)
+            .setDuration(180L)
+            .setInterpolator(FastOutSlowInInterpolator())
+            .start()
+        hideInlinePreviewRow()
+        applyLyricsFullscreenState()
+        ImageViewCompat.setImageTintList(
+            binding.expandedLyricsBtn,
+            ColorStateList.valueOf(Color.parseColor("#7C3AED"))
+        )
+        renderLyricsPanelContent()
+        if (isSyncedModeActive && activeLyricLineIndex >= 0) {
+            binding.lyricsRecyclerView.post {
+                scrollLyricsToLine(activeLyricLineIndex, smooth = false)
+            }
+        }
+        syncLyricsTicker()
+    }
+
+    private fun closeLyricsPanel() {
+        if (!isLyricsPanelOpen) return
+        isLyricsPanelOpen = false
+        isLyricsFullscreen = false
+        isSyncBarOpen = false
+        binding.lyricsSyncBarContainer.visibility = View.GONE
+        binding.expandedLyricsContainer.visibility = View.GONE
+        binding.expandedMainPlayerContent.visibility = View.VISIBLE
+        binding.expandedMainPlayerContent.alpha = 0f
+        binding.expandedMainPlayerContent.animate()
+            .alpha(1f)
+            .setDuration(170L)
+            .setInterpolator(FastOutSlowInInterpolator())
+            .start()
+        applyLyricsFullscreenState()
+        updateInlinePreviewLine()
+        syncLyricsForCurrentTrack()
+    }
+
+    private fun toggleLyricsFullscreen() {
+        isLyricsFullscreen = !isLyricsFullscreen
+        applyLyricsFullscreenState()
+    }
+
+    private fun applyLyricsFullscreenState() {
+        val full = isLyricsPanelOpen && isLyricsFullscreen
+        binding.expandedBottomControlsContainer.visibility = if (full) View.GONE else View.VISIBLE
+        binding.expandedSilkWave.visibility = if (full) View.GONE else View.VISIBLE
+        binding.lyricsFullscreenBtn.setImageResource(
+            if (full) R.drawable.ic_revamped_fullscreen_exit_24 else R.drawable.ic_revamped_fullscreen_24
+        )
+        applyContentColumnInsets()
+        syncSilkWaveAndTicker()
+    }
+
+    private fun toggleLyricsSyncBar() {
+        isSyncBarOpen = !isSyncBarOpen
+        binding.lyricsSyncBarContainer.visibility = if (isSyncBarOpen) View.VISIBLE else View.GONE
+        binding.lyricsSyncPillBtn.setBackgroundResource(
+            if (isSyncBarOpen) R.drawable.bg_revamped_filter_active else R.drawable.bg_revamped_filter_idle
+        )
+        updateSyncBarUi()
+    }
+
+    private fun formatOffsetSeconds(offsetMs: Long): String {
+        val sec = offsetMs / 1000.0
+        return when {
+            offsetMs > 0L -> String.format(Locale.US, "+%.1fs", sec)
+            offsetMs < 0L -> String.format(Locale.US, "%.1fs", sec)
+            else -> "±0.0s"
+        }
+    }
+
+    private fun updateSyncBarUi() {
+        val label = formatOffsetSeconds(activeOffsetMs)
+        binding.lyricsSyncPillText.text = label
+        binding.lyricsSyncPillText.setTextColor(
+            Color.parseColor(if (isSyncBarOpen || activeOffsetMs != 0L) "#7C3AED" else "#4B5563")
+        )
+        binding.lyricsOffsetValueText.text = if (activeOffsetMs == 0L) "0.0s" else label
+        binding.lyricsModeToggleBtn.text = if (isSyncedModeActive) "Synced" else "Plain"
+        binding.lyricsModeToggleBtn.setBackgroundResource(
+            if (isSyncedModeActive) R.drawable.bg_revamped_filter_active else R.drawable.bg_revamped_filter_idle
+        )
+        binding.lyricsModeToggleBtn.setTextColor(
+            Color.parseColor(if (isSyncedModeActive) "#7C3AED" else "#4B5563")
+        )
+    }
+
+    private fun nudgeLyricsOffset(deltaMs: Long) {
+        val next = (activeOffsetMs + deltaMs).coerceIn(-30_000L, 30_000L)
+        setLyricsOffset(next, markManual = true)
+    }
+
+    private fun setLyricsOffset(newOffsetMs: Long, markManual: Boolean) {
+        val artist = activeLyricsArtist
+        val title = activeLyricsTitle
+        if (artist.isBlank() || title.isBlank()) return
+        activeOffsetMs = newOffsetMs
+        activeHasManualOffset = markManual && newOffsetMs != 0L
+        if (markManual) {
+            userForcedPlain = false
+        }
+        scope.launch(Dispatchers.IO) {
+            LyricsRepository.saveOffsetMs(context, artist, title, newOffsetMs)
+        }
+        recomputeSyncedModeAndRender(scrollToActive = true)
+    }
+
+    private fun toggleLyricsPlainSyncedMode() {
+        val doc = activeLyricsDoc ?: return
+        if (doc.syncedLines.isEmpty() || latestTelemetry.isContinuousMix) return
+        if (isSyncedModeActive) {
+            userForcedPlain = true
+        } else {
+            userForcedPlain = false
+            // If duration differed by >5s, allow user-initiated Synced mode via manual-offset flag
+            activeHasManualOffset = true
+        }
+        recomputeSyncedModeAndRender(scrollToActive = true)
+    }
+
+    private fun handleLyricLineTapped(lineTimeMs: Long?) {
+        val targetMs = lineTimeMs ?: return
+        if (isSyncBarOpen) {
+            val currentPos = resolveCurrentSongPosMs()
+            val computedOffset = (targetMs - currentPos).coerceIn(-30_000L, 30_000L)
+            setLyricsOffset(computedOffset, markManual = true)
+            Toast.makeText(
+                context,
+                "Synced lyrics (${formatOffsetSeconds(computedOffset)})",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        if (isCurrentModeTracklist()) {
+            lastSeekRequestMs = SystemClock.elapsedRealtime()
+            musicServiceConnection.transportControls.seekTo(targetMs)
+            RadioTelemetryBridge.setSongClockRunning(
+                isRunning = currentPlaybackState.isPlaying,
+                explicitPosMs = targetMs
+            )
+            manualScrollPauseUntilMs = 0L
+            tickActiveLyricLine()
+        }
+    }
+
+    private fun showEnableLyricsPromptSheet() {
+        val dialog = RevampedBrandPalette.createRevampedBottomSheetDialog(context)
+        val ctx = dialog.context
+        fun dp(v: Float): Int = (v * density).roundToInt()
+
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.WHITE)
+            setPadding(dp(22f), dp(14f), dp(22f), dp(26f))
+        }
+        root.addView(View(ctx).apply {
+            setBackgroundResource(R.drawable.bg_revamped_more_pill)
+            layoutParams = LinearLayout.LayoutParams(dp(36f), dp(4f)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = dp(16f)
+            }
+        })
+        root.addView(TextView(ctx).apply {
+            text = context.getString(R.string.lyrics_enable_prompt_title)
+            setTextColor(Color.parseColor("#0F0D1A"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
+            setTypeface(null, Typeface.BOLD)
+        })
+        root.addView(TextView(ctx).apply {
+            text = context.getString(R.string.lyrics_enable_prompt_body)
+            setTextColor(Color.parseColor("#6B7280"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setLineSpacing(0f, 1.2f)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8f)
+                bottomMargin = dp(18f)
+            }
+        })
+
+        val enableBtn = TextView(ctx).apply {
+            text = context.getString(R.string.lyrics_enable_prompt_cta)
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+            setTypeface(null, Typeface.BOLD)
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(RevampedBrandPalette.VIOLET, RevampedBrandPalette.AURORA_VIOLET)
+            ).apply { cornerRadius = 14f * density }
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(46f)
+            )
+            setOnClickListener {
+                LyricsRepository.setEnabled(context, true)
+                dialog.dismiss()
+                openLyricsPanel()
+                syncLyricsForCurrentTrack()
+            }
+        }
+        root.addView(enableBtn)
+
+        val cancelBtn = TextView(ctx).apply {
+            text = context.getString(R.string.lyrics_enable_prompt_cancel)
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#6B7280"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTypeface(null, Typeface.BOLD)
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(42f)
+            ).apply { topMargin = dp(8f) }
+            setOnClickListener { dialog.dismiss() }
+        }
+        root.addView(cancelBtn)
+
+        dialog.setContentView(root)
+        dialog.show()
     }
 
     private fun showDspOptionsSheet() {

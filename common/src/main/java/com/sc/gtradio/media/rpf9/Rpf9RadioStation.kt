@@ -396,7 +396,8 @@ class Rpf9RadioStation(
             segmentType = segmentType,
             cueType = cueLabel,
             isTalkStation = stationEntry.isTalkStation,
-            activeStationId = mediaId
+            activeStationId = mediaId,
+            activeSubEra = TALK_SERIES_KEY
         )
     }
 
@@ -819,6 +820,19 @@ class Rpf9RadioStation(
         val clip = step.clip
         if (step.segmentType == RadioSegmentType.Song && clip != null) {
             val isMultiTrackMix = stationEntry.isContinuousMix || clip.hasMultipleDistinctTracks()
+            if (!stationEntry.isTalkStation) {
+                RadioTelemetryBridge.updateSongClock(
+                    seriesId = TALK_SERIES_KEY,
+                    songDurationMs = clip.durationMs,
+                    positionMs = activeStreamStartOffsetMs,
+                    isRunning = true,
+                    isContinuousMix = isMultiTrackMix,
+                    isAmbientOrVenue = false,
+                    skipAlbumArt = false
+                )
+            } else {
+                RadioTelemetryBridge.clearSongClock()
+            }
             if (isMultiTrackMix) {
                 if (prebuiltMetadata != null) {
                     val activeTid = clip.resolveActiveTrackId(activeStreamStartOffsetMs, isContinuousMix = true)
@@ -837,6 +851,7 @@ class Rpf9RadioStation(
             }
             scheduleDjOverlays(step, clip, expectedGen)
         } else {
+            RadioTelemetryBridge.clearSongClock()
             if (prebuiltMetadata != null) {
                 notifyMetadata(prebuiltMetadata)
             } else {
@@ -1201,6 +1216,7 @@ class Rpf9RadioStation(
         lastDisplayedTrackId = Int.MIN_VALUE
         queueController.clear()
         queuedStepsById.clear()
+        RadioTelemetryBridge.clearSongClock()
         if (Looper.myLooper() == Looper.getMainLooper()) {
             clearPlaybackJobs()
             player.resetStationTrimGain()
@@ -1245,6 +1261,15 @@ class Rpf9RadioStation(
             player.resetMusicDuckGain()
             player.resetStationTrimGain()
             RadioTelemetryBridge.updateAudioFormat(clip.channels, clip.sampleRate)
+            RadioTelemetryBridge.updateSongClock(
+                seriesId = TALK_SERIES_KEY,
+                songDurationMs = clip.durationMs,
+                positionMs = 0L,
+                isRunning = true,
+                isContinuousMix = false,
+                isAmbientOrVenue = false,
+                skipAlbumArt = false
+            )
             player.playCleanQueue(
                 uris = listOf(uri),
                 segmentDurationsMs = listOf(clip.durationMs),
@@ -1310,6 +1335,7 @@ class Rpf9RadioStation(
             player.resetMusicDuckGain()
             player.resetStationTrimGain()
             player.setSwitchFadeGainImmediate(1.0f)
+            RadioTelemetryBridge.clearSongClock()
             RadioTelemetryBridge.updateAudioFormat(firstPart.channels, firstPart.sampleRate)
             player.playCleanQueue(
                 uris = uris,

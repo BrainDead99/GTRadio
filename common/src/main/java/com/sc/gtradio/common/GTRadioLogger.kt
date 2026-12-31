@@ -505,6 +505,9 @@ object GTRadioLogger {
 
             val (rpf9IconCount, rpf9IconBytes) = com.sc.gtradio.media.rpf9.Rpf9TtpfIconLoader.getCacheStats(ctx)
             sb.append("RPF9 Icons (rpf9_icons_*): $rpf9IconCount file(s), ${formatSize(rpf9IconBytes)}\n")
+
+            val (lyricsCount, lyricsBytes) = com.sc.gtradio.media.lyrics.LyricsRepository.getCacheStats(ctx)
+            sb.append("Lyrics Cache (lyrics_cache): $lyricsCount file(s), ${formatSize(lyricsBytes)}\n")
         } catch (_: Exception) {}
 
         val mainCount: Int

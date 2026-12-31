@@ -165,4 +165,20 @@
     <string name="hub_mode_tracklist">TRACKLIST</string>
     <string name="hub_mode_podcast">PODCAST</string>
     <string name="hub_mode_talk_radio">TALK RADIO</string>
+
+    <string name="lyrics_settings_title">Online Lyrics (Gen4 Beta)</string>
+    <string name="lyrics_settings_summary">Fetch time-synced lyrics on demand via LRCLIB (cached offline internally)</string>
+    <string name="lyrics_clear_cache_title">Clear Lyrics Cache</string>
+    <string name="lyrics_content_desc_open">Lyrics</string>
+    <string name="lyrics_content_desc_sync">Adjust lyrics sync timing</string>
+    <string name="lyrics_content_desc_fullscreen">Toggle fullscreen lyrics</string>
+    <string name="lyrics_content_desc_close">Close lyrics</string>
+    <string name="lyrics_plain_badge">Plain Lyrics</string>
+    <string name="lyrics_tap_line_to_sync">Tap any line to sync here</string>
+    <string name="lyrics_loading">Fetching lyrics from LRCLIB\u2026</string>
+    <string name="lyrics_retry">Retry</string>
+    <string name="lyrics_enable_prompt_title">Enable Online Lyrics (Gen4 Beta)?</string>
+    <string name="lyrics_enable_prompt_body">Fetch line-by-line synced lyrics on demand from LRCLIB for Gen4 music songs. Cached privately inside app storage and never written into your audio folders.</string>
+    <string name="lyrics_enable_prompt_cta">Enable &amp; Show Lyrics</string>
+    <string name="lyrics_enable_prompt_cancel">Not Now</string>
 </resources>

@@ -894,6 +894,10 @@ class GTRadioPlayer(val exoPlayer: ExoPlayer) : ForwardingPlayer(exoPlayer) {
 
     fun seekToMs(positionMs: Long) {
         val target = positionMs.coerceAtLeast(0L)
+        RadioTelemetryBridge.setSongClockRunning(
+            isRunning = (radioPlaybackState == RadioState.PLAYING),
+            explicitPosMs = target
+        )
         if (cleanSegmentDurationsMs.isNotEmpty()) {
             var accumulated = 0L
             for (i in cleanSegmentDurationsMs.indices) {

@@ -24,7 +24,15 @@ data class RadioHardwareTelemetry(
     val activeStationId: String? = null,
     val liveHost: String? = null,
     val liveGenre: String? = null,
-    val activeSubEra: String? = null
+    val activeSubEra: String? = null,
+    val activeSeriesId: String? = null,
+    val isContinuousMix: Boolean = false,
+    val songDurationMs: Long = 0L,
+    val songClockAnchorElapsedMs: Long = 0L,
+    val songClockAnchorPosMs: Long = 0L,
+    val isSongClockRunning: Boolean = false,
+    val isAmbientOrVenue: Boolean = false,
+    val skipAlbumArt: Boolean = false
 )
 
 enum class LibraryScanStage(val progressFraction: Float) {
@@ -237,6 +245,14 @@ object RadioTelemetryBridge {
         liveGenre: String? = null,
         activeSubEra: String? = null
     ) {
+        val resolvedSeriesId = activeSubEra?.takeIf { it.isNotBlank() }
+            ?: when (era) {
+                SeriesEra.GEN4_RPF9 -> "gen4_rpf9"
+                SeriesEra.GEN3_RPF7 -> "gen3_rpf7"
+                SeriesEra.GEN3_RPF3 -> "gen3_rpf3"
+                SeriesEra.GEN2 -> "gen2"
+                null -> null
+            }
         _telemetry.update { cur ->
             if (cur.era == era &&
                 cur.segmentType == segmentType &&
@@ -245,7 +261,8 @@ object RadioTelemetryBridge {
                 cur.activeStationId == activeStationId &&
                 cur.liveHost == liveHost &&
                 cur.liveGenre == liveGenre &&
-                cur.activeSubEra == activeSubEra
+                cur.activeSubEra == activeSubEra &&
+                cur.activeSeriesId == resolvedSeriesId
             ) {
                 cur
             } else {
@@ -257,10 +274,98 @@ object RadioTelemetryBridge {
                     activeStationId = activeStationId,
                     liveHost = liveHost,
                     liveGenre = liveGenre,
-                    activeSubEra = activeSubEra
+                    activeSubEra = activeSubEra,
+                    activeSeriesId = resolvedSeriesId
                 )
             }
         }
+    }
+
+    /**
+     * Anchors the internal read-only song clock used by synced lyrics without exposing any
+     * Radio Mode seek UI or polling Binder IPC on every frame.
+     */
+    fun updateSongClock(
+        seriesId: String?,
+        songDurationMs: Long,
+        positionMs: Long,
+        isRunning: Boolean,
+        isContinuousMix: Boolean = false,
+        isAmbientOrVenue: Boolean = false,
+        skipAlbumArt: Boolean = false
+    ) {
+        val now = safeElapsedMs()
+        val safeDur = songDurationMs.coerceAtLeast(0L)
+        val safePos = if (safeDur > 0L) positionMs.coerceIn(0L, safeDur) else positionMs.coerceAtLeast(0L)
+        _telemetry.update { cur ->
+            cur.copy(
+                activeSeriesId = seriesId ?: cur.activeSeriesId,
+                isContinuousMix = isContinuousMix,
+                songDurationMs = safeDur,
+                songClockAnchorElapsedMs = now,
+                songClockAnchorPosMs = safePos,
+                isSongClockRunning = isRunning,
+                isAmbientOrVenue = isAmbientOrVenue,
+                skipAlbumArt = skipAlbumArt
+            )
+        }
+    }
+
+    /**
+     * Freezes or resumes the internal song clock on pause/resume/seek while preserving exact
+     * song elapsed timing.
+     */
+    fun setSongClockRunning(isRunning: Boolean, explicitPosMs: Long? = null) {
+        val now = safeElapsedMs()
+        _telemetry.update { cur ->
+            if (cur.songDurationMs <= 0L && cur.songClockAnchorElapsedMs <= 0L && explicitPosMs == null) {
+                return@update cur
+            }
+            val currentPos = explicitPosMs ?: computeSongPositionMs(cur, now)
+            val clampedPos = if (cur.songDurationMs > 0L) {
+                currentPos.coerceIn(0L, cur.songDurationMs)
+            } else {
+                currentPos.coerceAtLeast(0L)
+            }
+            cur.copy(
+                songClockAnchorElapsedMs = now,
+                songClockAnchorPosMs = clampedPos,
+                isSongClockRunning = isRunning
+            )
+        }
+    }
+
+    fun clearSongClock() {
+        _telemetry.update { cur ->
+            if (cur.songDurationMs == 0L && !cur.isSongClockRunning && cur.songClockAnchorPosMs == 0L && !cur.isContinuousMix) {
+                cur
+            } else {
+                cur.copy(
+                    isContinuousMix = false,
+                    songDurationMs = 0L,
+                    songClockAnchorElapsedMs = 0L,
+                    songClockAnchorPosMs = 0L,
+                    isSongClockRunning = false,
+                    isAmbientOrVenue = false,
+                    skipAlbumArt = false
+                )
+            }
+        }
+    }
+
+    fun currentSongPositionMs(nowElapsedMs: Long = safeElapsedMs()): Long {
+        return computeSongPositionMs(_telemetry.value, nowElapsedMs)
+    }
+
+    fun computeSongPositionMs(snap: RadioHardwareTelemetry, nowElapsedMs: Long = safeElapsedMs()): Long {
+        val base = snap.songClockAnchorPosMs.coerceAtLeast(0L)
+        val delta = if (snap.isSongClockRunning && snap.songClockAnchorElapsedMs > 0L) {
+            (nowElapsedMs - snap.songClockAnchorElapsedMs).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        val raw = base + delta
+        return if (snap.songDurationMs > 0L) raw.coerceIn(0L, snap.songDurationMs) else raw
     }
 
     fun updatePlannedWeather(weatherState: WeatherState?) {
@@ -281,7 +386,15 @@ object RadioTelemetryBridge {
                 activeStationId = null,
                 liveHost = null,
                 liveGenre = null,
-                activeSubEra = null
+                activeSubEra = null,
+                activeSeriesId = null,
+                isContinuousMix = false,
+                songDurationMs = 0L,
+                songClockAnchorElapsedMs = 0L,
+                songClockAnchorPosMs = 0L,
+                isSongClockRunning = false,
+                isAmbientOrVenue = false,
+                skipAlbumArt = false
             )
         }
     }

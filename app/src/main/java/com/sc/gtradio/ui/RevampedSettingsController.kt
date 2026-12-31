@@ -45,6 +45,7 @@ import com.sc.gtradio.media.core.SleepTimerMode
 import com.sc.gtradio.media.core.SleepTimerState
 import com.sc.gtradio.media.core.TracklistCatalogCache
 import com.sc.gtradio.media.core.TracklistContract
+import com.sc.gtradio.media.lyrics.LyricsRepository
 import com.sc.gtradio.media.rpf3.Rpf3KeyManager
 import com.sc.gtradio.media.rpf3.Rpf3LibraryCombineMode
 import com.sc.gtradio.media.rpf7.Rpf7KeyManager
@@ -173,6 +174,7 @@ class RevampedSettingsController(
             binding.settingsNewsSwitch,
             binding.settingsShowMetadataSwitch,
             binding.settingsDownloadArtSwitch,
+            binding.settingsOnlineLyricsSwitch,
             binding.settingsVerboseLoggingSwitch
         )
         for (sw in switches) {
@@ -256,6 +258,10 @@ class RevampedSettingsController(
             if (isBindingSwitches) return@setOnCheckedChangeListener
             prefs.edit().putBoolean(appCtx.getString(R.string.download_album_art_key), isChecked).apply()
         }
+        binding.settingsOnlineLyricsSwitch.setOnCheckedChangeListener { _, isChecked ->
+            if (isBindingSwitches) return@setOnCheckedChangeListener
+            LyricsRepository.setEnabled(appCtx, isChecked)
+        }
         binding.settingsVerboseLoggingSwitch.setOnCheckedChangeListener { _, isChecked ->
             if (isBindingSwitches) return@setOnCheckedChangeListener
             prefs.edit().putBoolean(appCtx.getString(R.string.verbose_logging_key), isChecked).apply()
@@ -284,6 +290,7 @@ class RevampedSettingsController(
                 AlbumArtBulkScanner.startScan(activity)
             }
         }
+        binding.settingsClearLyricsCacheRow.setOnClickListener { confirmClearLyricsCache() }
 
         binding.settingsDiagnosticLogsRow.setOnClickListener { showDiagnosticReportSheet() }
     }
@@ -593,12 +600,14 @@ class RevampedSettingsController(
                 prefs.getBoolean(appCtx.getString(R.string.show_song_metadata_key), true)
             binding.settingsDownloadArtSwitch.isChecked =
                 prefs.getBoolean(appCtx.getString(R.string.download_album_art_key), true)
+            binding.settingsOnlineLyricsSwitch.isChecked = LyricsRepository.isEnabled(appCtx)
             binding.settingsVerboseLoggingSwitch.isChecked =
                 prefs.getBoolean(appCtx.getString(R.string.verbose_logging_key), true)
         } finally {
             isBindingSwitches = false
         }
 
+        refreshLyricsCacheSummary()
         updateEngineAndPolishSummaries()
         updateSleepHero(latestSleepState)
     }
@@ -728,6 +737,58 @@ class RevampedSettingsController(
                     setWeight(binding.settingsCacheBarIcons, 1f)
                     setWeight(binding.settingsCacheBarDecoded, 1f)
                 }
+            }
+        }
+    }
+
+    private fun refreshLyricsCacheSummary() {
+        activity.lifecycleScope.launch(Dispatchers.IO) {
+            val (count, bytes) = LyricsRepository.getCacheStats(appCtx)
+            val label = if (count == 0) {
+                "0 tracks • 0 KB"
+            } else {
+                val unit = if (count == 1) "file" else "files"
+                val sizeStr = if (bytes < 1024L * 1024L) {
+                    "${((bytes + 512L) / 1024L).coerceAtLeast(1L)} KB"
+                } else {
+                    formatMb(bytes)
+                }
+                "$count cached $unit • $sizeStr"
+            }
+            withContext(Dispatchers.Main.immediate) {
+                binding.settingsClearLyricsCacheSummary.text = label
+            }
+        }
+    }
+
+    private fun confirmClearLyricsCache() {
+        activity.lifecycleScope.launch(Dispatchers.IO) {
+            val (count, _) = LyricsRepository.getCacheStats(appCtx)
+            withContext(Dispatchers.Main.immediate) {
+                if (count == 0) {
+                    Toast.makeText(activity, "Lyrics cache is already empty.", Toast.LENGTH_SHORT).show()
+                    return@withContext
+                }
+                AlertDialog.Builder(activity)
+                    .setTitle("Clear Lyrics Cache")
+                    .setMessage("Delete cached LRCLIB lyrics files? Your saved per-track sync offsets will be kept.")
+                    .setPositiveButton("Clear") { _, _ ->
+                        activity.lifecycleScope.launch(Dispatchers.IO) {
+                            val (deleted, freedBytes) = LyricsRepository.clearCache(appCtx, clearOffsets = false)
+                            val sizeStr = if (freedBytes < 1024L * 1024L) {
+                                "${((freedBytes + 512L) / 1024L).coerceAtLeast(0L)} KB"
+                            } else {
+                                formatMb(freedBytes)
+                            }
+                            withContext(Dispatchers.Main.immediate) {
+                                refreshLyricsCacheSummary()
+                                refreshStorageBreakdown()
+                                Toast.makeText(activity, "Cleared $deleted cached lyrics file(s) ($sizeStr).", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
             }
         }
     }

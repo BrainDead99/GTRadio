@@ -1315,6 +1315,12 @@ open class GTRadioMusicService : MediaLibraryService() {
                 }
                 updateRpf3PolishEngineScope(activeSt is Rpf3RadioStation, "tracklist_resume")
                 radioPlayer.playInternal()
+                if (!isTalkPlayback) {
+                    RadioTelemetryBridge.setSongClockRunning(
+                        isRunning = true,
+                        explicitPosMs = radioPlayer.getCurrentTrackPosition()
+                    )
+                }
                 mediaLibrarySession.setSessionExtras(buildSessionExtras())
             } else if (exoPlayer.playbackState == Player.STATE_IDLE || exoPlayer.playbackState == Player.STATE_ENDED) {
                 if (isTalkPlayback) {
@@ -1658,6 +1664,10 @@ open class GTRadioMusicService : MediaLibraryService() {
         radioPlayer.setTransitionLoading(false)
         if (playbackMode == PlaybackMode.TRACKLIST) {
             radioPlayer.pauseInternal()
+            RadioTelemetryBridge.setSongClockRunning(
+                isRunning = false,
+                explicitPosMs = radioPlayer.getCurrentTrackPosition()
+            )
             mediaLibrarySession.setSessionExtras(buildSessionExtras())
             return
         }
@@ -2289,13 +2299,19 @@ open class GTRadioMusicService : MediaLibraryService() {
         radioPlayer.updateSessionMetadata(meta)
         RadioTelemetryBridge.updateDjDucking(false)
         RadioTelemetryBridge.updatePlannedWeather(null)
+        val isGen4Tracklist = activeTracklistStation is Rpf9RadioStation ||
+            activeTracklistStation is Rpf9CollectionTracklistStation
         RadioTelemetryBridge.updateBroadcastState(
-            era = null,
+            era = if (isGen4Tracklist) SeriesEra.GEN4_RPF9 else null,
             segmentType = RadioSegmentType.Song,
             cueType = "TRACKLIST",
             isTalkStation = false,
-            activeStationId = activeTracklistStationId
+            activeStationId = activeTracklistStationId,
+            activeSubEra = if (isGen4Tracklist) "gen4_rpf9" else null
         )
+        if (!isGen4Tracklist) {
+            RadioTelemetryBridge.clearSongClock()
+        }
         mediaLibrarySession.setSessionExtras(buildSessionExtras())
     }
 
