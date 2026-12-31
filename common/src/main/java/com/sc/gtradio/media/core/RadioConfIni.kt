@@ -11,6 +11,7 @@ import com.sc.gtradio.common.SimpleFileInfo
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.util.Locale
 
 data class RadioConfKeySpec(
@@ -70,6 +71,8 @@ object RadioConfIni {
     const val EXTRA_ENTRY_KEY = "radioconf_entry_key"
     const val EXTRA_ENTRY_ICON_URI = "radioconf_entry_icon_uri"
     const val EXTRA_UPDATE_ENTRY_ICON = "radioconf_update_entry_icon"
+    const val EXTRA_BATCH_ICON_KEYS = "radioconf_batch_icon_keys"
+    const val EXTRA_BATCH_ICON_URIS = "radioconf_batch_icon_uris"
 
     private val NON_KEY_CHARS_REGEX = Regex("[^a-z0-9_]+")
     private val MULTI_UNDERSCORE_REGEX = Regex("_+")
@@ -255,6 +258,75 @@ object RadioConfIni {
             idx++
         }
         return "${stem}_${System.currentTimeMillis()}.$ext"
+    }
+
+    data class ExistingIconCandidate(
+        val fileName: String,
+        val sizeBytes: Long,
+        val sha256Provider: () -> String?
+    )
+
+    fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        val hexChars = CharArray(digest.size * 2)
+        val digits = "0123456789abcdef"
+        for (i in digest.indices) {
+            val v = digest[i].toInt() and 0xFF
+            hexChars[i * 2] = digits[v ushr 4]
+            hexChars[i * 2 + 1] = digits[v and 0x0F]
+        }
+        return String(hexChars)
+    }
+
+    /**
+     * Checks if [existingFiles] already contains a file with the same filename (case-insensitive)
+     * AND identical byte size & SHA-256 hash so the icon picker references the existing file
+     * directly without creating a `_1` self-duplicate.
+     */
+    fun findMatchingExistingIconFileName(
+        desiredName: String,
+        incomingSizeBytes: Long,
+        incomingSha256: String,
+        existingFiles: List<ExistingIconCandidate>
+    ): String? {
+        if (desiredName.isBlank() || incomingSizeBytes <= 0L || incomingSha256.isBlank()) return null
+        val matchByName = existingFiles.firstOrNull { it.fileName.equals(desiredName, ignoreCase = true) }
+            ?: return null
+        if (matchByName.sizeBytes >= 0L && matchByName.sizeBytes != incomingSizeBytes) {
+            return null
+        }
+        val existingHash = matchByName.sha256Provider()?.trim()?.lowercase(Locale.ROOT) ?: return null
+        return if (existingHash == incomingSha256.lowercase(Locale.ROOT)) {
+            matchByName.fileName
+        } else {
+            null
+        }
+    }
+
+    /**
+     * Line-preserving batch update for multiple `[icons]` entries in one pass.
+     */
+    fun updateIconMappingsBatch(
+        existingText: String?,
+        expectedSeriesId: String,
+        updates: List<Triple<String, String, String>>, // (entryKey, newIconFilename, displayNameComment)
+        fallbackEntries: List<RadioConfKeySpec> = emptyList()
+    ): String {
+        var current = ensureValidBaseText(existingText, expectedSeriesId, fallbackEntries)
+        for ((entryKey, fileName, comment) in updates) {
+            val normKey = normalizeEntryKey(entryKey)
+            val trimmed = fileName.trim()
+            if (normKey.isEmpty()) continue
+            if (trimmed.isNotEmpty() && !isValidIconFilename(trimmed)) continue
+            current = upsertKeyInSection(
+                text = current,
+                targetSection = "icons",
+                rawKey = normKey,
+                newValue = trimmed,
+                inlineCommentIfNew = comment.trim()
+            )
+        }
+        return current
     }
 
     /**
@@ -1032,13 +1104,41 @@ object RadioConfIni {
         val fileName: String,
         val uri: Uri,
         val widthPx: Int,
-        val heightPx: Int
+        val heightPx: Int,
+        val reusedExisting: Boolean = false
     )
+
+    private fun extractDocumentIdOrNull(uri: Uri): String? =
+        runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+
+    private fun queryContentSizeBytes(context: Context, uri: Uri): Long {
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            val f = File(uri.path ?: return -1L)
+            return if (f.isFile) f.length() else -1L
+        }
+        return runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(android.provider.OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else -1L
+            } ?: -1L
+        }.getOrDefault(-1L)
+    }
 
     /**
      * Copies exact raw bytes of a user-picked image into `<seriesFolderUri>/<iconFolderName>/`
      * without recompressing or downscaling (preserving PNG alpha and 2K/4K/8K resolution).
-     * Validates extension/MIME and peeks image bounds (`inJustDecodeBounds = true`) first.
+     *
+     * Self-duplication guard:
+     * 1. If [pickedUri] already points to a file inside `<seriesFolderUri>/<iconFolderName>/`,
+     *    reuses that existing file directly without copying.
+     * 2. If a file with the same name AND identical byte size + SHA-256 hash already exists inside
+     *    `<seriesFolderUri>/<iconFolderName>/`, references the existing filename directly without
+     *    creating a `_1` duplicate copy.
      */
     fun copyPickedImageLossless(
         context: Context,
@@ -1050,6 +1150,51 @@ object RadioConfIni {
         fallbackStem: String
     ): CopiedImageResult? {
         val desiredName = sanitizePickedFilename(rawDisplayName, mimeType, fallbackStem) ?: return null
+        val iconsDirUri = ensureIconsSubdirUriSafe(context, seriesFolderUri, iconFolderName) ?: return null
+
+        // Fast path 1: check if pickedUri ALREADY lives inside <SeriesFolder>/<iconFolderName>/
+        if (iconsDirUri.scheme.equals("file", ignoreCase = true)) {
+            val dir = File(iconsDirUri.path ?: return null)
+            if (pickedUri.scheme.equals("file", ignoreCase = true)) {
+                val pickedFile = pickedUri.path?.let { File(it) }
+                if (pickedFile != null && pickedFile.isFile) {
+                    val sameParent = runCatching {
+                        pickedFile.parentFile?.canonicalFile == dir.canonicalFile
+                    }.getOrDefault(false)
+                    if (sameParent && isValidIconFilename(pickedFile.name)) {
+                        val dims = peekImageDimensions(context, pickedUri) ?: return null
+                        return CopiedImageResult(
+                            fileName = pickedFile.name,
+                            uri = Uri.fromFile(pickedFile),
+                            widthPx = dims.first,
+                            heightPx = dims.second,
+                            reusedExisting = true
+                        )
+                    }
+                }
+            }
+        } else {
+            val pickedDocId = extractDocumentIdOrNull(pickedUri)
+            val existingInIcons = listDirChildren(context, iconsDirUri)
+            val alreadyInIcons = existingInIcons.firstOrNull { child ->
+                !child.isDirectory &&
+                    isValidIconFilename(child.name) &&
+                    (child.uri == pickedUri ||
+                        (!pickedDocId.isNullOrBlank() &&
+                            (child.id == pickedDocId || extractDocumentIdOrNull(child.uri) == pickedDocId)))
+            }
+            if (alreadyInIcons != null) {
+                val dims = peekImageDimensions(context, alreadyInIcons.uri) ?: return null
+                return CopiedImageResult(
+                    fileName = alreadyInIcons.name,
+                    uri = alreadyInIcons.uri,
+                    widthPx = dims.first,
+                    heightPx = dims.second,
+                    reusedExisting = true
+                )
+            }
+        }
+
         val rawBytes = try {
             context.contentResolver.openInputStream(pickedUri)?.use { it.readBytes() }
         } catch (e: Exception) {
@@ -1066,19 +1211,50 @@ object RadioConfIni {
             return null
         }
 
-        val iconsDirUri = ensureIconsSubdirUriSafe(context, seriesFolderUri, iconFolderName) ?: return null
+        val incomingSize = rawBytes.size.toLong()
+        val incomingSha256 = sha256Hex(rawBytes)
 
         return try {
             if (iconsDirUri.scheme.equals("file", ignoreCase = true)) {
                 val dir = File(iconsDirUri.path ?: return null)
-                val existingLower = dir.listFiles()?.map { it.name.lowercase(Locale.ROOT) }?.toSet() ?: emptySet()
+                val existingList = dir.listFiles()?.filter { it.isFile } ?: emptyList()
+                val candidates = existingList.map { f ->
+                    ExistingIconCandidate(
+                        fileName = f.name,
+                        sizeBytes = f.length(),
+                        sha256Provider = { runCatching { sha256Hex(f.readBytes()) }.getOrNull() }
+                    )
+                }
+                val reusedName = findMatchingExistingIconFileName(desiredName, incomingSize, incomingSha256, candidates)
+                if (reusedName != null) {
+                    val existingFile = File(dir, reusedName)
+                    return CopiedImageResult(reusedName, Uri.fromFile(existingFile), bounds.outWidth, bounds.outHeight, reusedExisting = true)
+                }
+                val existingLower = existingList.map { it.name.lowercase(Locale.ROOT) }.toSet()
                 val finalName = deduplicateFilename(desiredName, existingLower)
                 val dest = File(dir, finalName)
                 FileOutputStream(dest, false).use { it.write(rawBytes) }
-                return CopiedImageResult(finalName, Uri.fromFile(dest), bounds.outWidth, bounds.outHeight)
+                return CopiedImageResult(finalName, Uri.fromFile(dest), bounds.outWidth, bounds.outHeight, reusedExisting = false)
             }
 
-            val existingFiles = listDirChildren(context, iconsDirUri)
+            val existingFiles = listDirChildren(context, iconsDirUri).filter { !it.isDirectory }
+            val candidates = existingFiles.map { f ->
+                ExistingIconCandidate(
+                    fileName = f.name,
+                    sizeBytes = queryContentSizeBytes(context, f.uri),
+                    sha256Provider = {
+                        runCatching {
+                            context.contentResolver.openInputStream(f.uri)?.use { ins -> sha256Hex(ins.readBytes()) }
+                        }.getOrNull()
+                    }
+                )
+            }
+            val reusedName = findMatchingExistingIconFileName(desiredName, incomingSize, incomingSha256, candidates)
+            if (reusedName != null) {
+                val existingMatch = existingFiles.first { it.name.equals(reusedName, ignoreCase = true) }
+                return CopiedImageResult(existingMatch.name, existingMatch.uri, bounds.outWidth, bounds.outHeight, reusedExisting = true)
+            }
+
             val existingLower = existingFiles.map { it.name.lowercase(Locale.ROOT) }.toSet()
             val finalName = deduplicateFilename(desiredName, existingLower)
 
@@ -1098,7 +1274,7 @@ object RadioConfIni {
                 outs.write(rawBytes)
                 outs.flush()
             }
-            CopiedImageResult(finalName, createdUri, bounds.outWidth, bounds.outHeight)
+            CopiedImageResult(finalName, createdUri, bounds.outWidth, bounds.outHeight, reusedExisting = false)
         } catch (e: Exception) {
             GTRadioLogger.log("[RADIOCONF] Failed copying picked image '$desiredName'", e)
             null

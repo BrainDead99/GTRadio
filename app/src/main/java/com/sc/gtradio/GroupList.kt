@@ -80,6 +80,7 @@ class GroupList : Fragment() {
     private var revampedCustomizationSheet: RevampedCustomizationSheet? = null
     private var pendingImagePickCallback: ((Uri) -> Unit)? = null
     private var pendingWriteGrantCallback: (() -> Unit)? = null
+    private var pendingIconFolderPickCallback: ((Uri) -> Unit)? = null
     private var revampedHubRevealed = false
 
     private val revampedBackCallback = object : OnBackPressedCallback(false) {
@@ -222,6 +223,14 @@ class GroupList : Fragment() {
     private val customIconPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         val cb = pendingImagePickCallback
         pendingImagePickCallback = null
+        if (uri != null) {
+            cb?.invoke(uri)
+        }
+    }
+
+    private val customIconFolderPickerLauncher = registerForActivityResult(contract) { uri: Uri? ->
+        val cb = pendingIconFolderPickCallback
+        pendingIconFolderPickCallback = null
         if (uri != null) {
             cb?.invoke(uri)
         }
@@ -548,6 +557,10 @@ class GroupList : Fragment() {
                             ?.takeIf { it.isNotBlank() }
                             ?.let { runCatching { Uri.parse(it) }.getOrNull() }
                         grantWriteAccessLauncher.launch(fallbackRoot ?: initialTreeUri)
+                    },
+                    onRequestFolderPick = { onPicked ->
+                        pendingIconFolderPickCallback = onPicked
+                        customIconFolderPickerLauncher.launch(null)
                     }
                 )
                 revampedCustomizationSheet = customizationSheet

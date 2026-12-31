@@ -61,8 +61,10 @@ data class Rpf3PlannedStationSlot(
  */
 object Rpf3CombineMode {
 
-    const val COMBINED_UNIFIED_GROUP_PREFIX = "rpf3_combined_unified::"
-    const val COMBINED_SPLIT_GROUP_PREFIX = "rpf3_combined_split::"
+    // Pipe-delimited prefixes (strictly "::"-free so Tracklist/Talk "::" routing never collides)
+    const val COMBINED_UNIFIED_GROUP_PREFIX = "rpf3_combined_unified|"
+    const val COMBINED_SPLIT_GROUP_PREFIX = "rpf3_combined_split|"
+    const val COMBINED_ID_DELIMITER = "|"
 
     // Extra keys carried on combined virtual MediaItems for live host/genre & read-only write-back routing
     const val EXTRA_LIVE_HOST = "live_station_host"
@@ -73,6 +75,11 @@ object Rpf3CombineMode {
     const val EXTRA_OWNING_FOLDER_URI = "rpf3_owning_folder_uri"
     const val EXTRA_OWNING_ICON_FOLDER = "rpf3_owning_icon_folder"
     const val EXTRA_OWNING_RADIOCONF_URI = "rpf3_owning_radioconf_uri"
+    const val EXTRA_EPISODIC_OWNING_GROUP_ID = "rpf3_ep_owning_group_id"
+    const val EXTRA_EPISODIC_OWNING_SERIES_ID = "rpf3_ep_owning_series_id"
+    const val EXTRA_EPISODIC_OWNING_FOLDER_URI = "rpf3_ep_owning_folder_uri"
+    const val EXTRA_EPISODIC_OWNING_ICON_FOLDER = "rpf3_ep_owning_icon_folder"
+    const val EXTRA_EPISODIC_OWNING_RADIOCONF_URI = "rpf3_ep_owning_radioconf_uri"
 
     /**
      * 5 Same-Host shared stations — always merged in both `COMBINED_UNIFIED` and `COMBINED_SMART_SPLIT`.
@@ -159,6 +166,17 @@ object Rpf3CombineMode {
         return requested
     }
 
+    private fun sanitizeCombinedToken(raw: String): String =
+        raw.replace("::", "_")
+
+    fun isCombinedGroupId(id: String?): Boolean {
+        val v = id?.trim().orEmpty()
+        return v.startsWith(COMBINED_UNIFIED_GROUP_PREFIX) ||
+            v.startsWith(COMBINED_SPLIT_GROUP_PREFIX) ||
+            v.startsWith("rpf3_combined_unified::") ||
+            v.startsWith("rpf3_combined_split::")
+    }
+
     fun buildCombinedGroupId(
         mode: Rpf3LibraryCombineMode,
         baseGroupId: String,
@@ -168,7 +186,25 @@ object Rpf3CombineMode {
             Rpf3LibraryCombineMode.COMBINED_SMART_SPLIT -> COMBINED_SPLIT_GROUP_PREFIX
             else -> COMBINED_UNIFIED_GROUP_PREFIX
         }
-        return "$prefix$baseGroupId::$episodicGroupId"
+        return "$prefix${sanitizeCombinedToken(baseGroupId)}$COMBINED_ID_DELIMITER${sanitizeCombinedToken(episodicGroupId)}"
+    }
+
+    /**
+     * Builds a `::`-free virtual station mediaId for Combined Gen3.1 channels so Tracklist song
+     * (`tracklist_song::<stationId>::<trackId>`) and Talk Radio episode routing never collide.
+     */
+    fun buildCombinedStationMediaId(
+        combinedGroupId: String,
+        canonicalKey: String,
+        isEpisodicSplitChannel: Boolean
+    ): String {
+        val safeGroup = sanitizeCombinedToken(combinedGroupId)
+        val safeKey = sanitizeCombinedToken(canonicalKey)
+        return if (isEpisodicSplitChannel) {
+            "$safeGroup$COMBINED_ID_DELIMITER$safeKey${COMBINED_ID_DELIMITER}ep"
+        } else {
+            "$safeGroup$COMBINED_ID_DELIMITER$safeKey"
+        }
     }
 
     fun buildCombinedDisplayName(baseGroupName: String): String {
@@ -391,5 +427,22 @@ object Rpf3CombineMode {
         } else {
             Rpf3ContentOrigin.BASE
         }
+    }
+
+    /**
+     * Routes any Combined Gen3.1 station or talk-show `radioconf.ini` key (including episodic talk
+     * shows like `eflc_integrity`, `eflc_martin_serious`, `eflc_conspire`, episodic-only stations
+     * like `radio_ramjamfm`/`radio_vcfm`/`radio_meditation`, and Smart-Split `(Episodic)` keys)
+     * back to its owning physical folder (`BASE` vs. `EPISODIC`).
+     */
+    fun resolveOwningOriginForEntryKey(
+        entryKey: String?,
+        isEpisodicSplitChannel: Boolean = false
+    ): Rpf3ContentOrigin {
+        if (isEpisodicSplitChannel) return Rpf3ContentOrigin.EPISODIC
+        val norm = entryKey?.trim()?.lowercase(Locale.ROOT)?.removeSuffix(".rpf").orEmpty()
+        if (norm.startsWith("eflc_")) return Rpf3ContentOrigin.EPISODIC
+        if (isEpisodicOnly(norm)) return Rpf3ContentOrigin.EPISODIC
+        return Rpf3ContentOrigin.BASE
     }
 }

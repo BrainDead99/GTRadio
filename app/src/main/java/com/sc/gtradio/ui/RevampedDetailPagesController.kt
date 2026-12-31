@@ -276,12 +276,12 @@ class RevampedDetailPagesController(
                 seriesName = updated.seriesName,
                 label = updated.stationName,
                 fallbackRes = R.drawable.ic_revamped_music_note_20,
-                maxDimPx = 0,
+                maxDimPx = RevampedArtworkLoader.TARGET_HERO_DIM_PX,
                 seriesSubEra = updated.seriesSubEra,
                 seriesFormat = updated.seriesFormat,
                 mediaId = updated.rawStationId,
                 cornerRadiusDp = 16f,
-                fullResolution = true
+                forceRebind = true
             )
         }
     }
@@ -298,12 +298,12 @@ class RevampedDetailPagesController(
                 seriesName = updated.seriesName,
                 label = updated.title,
                 fallbackRes = if (updated.isPodcast) R.drawable.ic_revamped_mic_20 else R.drawable.ic_revamped_radio_20,
-                maxDimPx = 0,
+                maxDimPx = RevampedArtworkLoader.TARGET_HERO_DIM_PX,
                 seriesSubEra = updated.seriesSubEra,
                 seriesFormat = updated.seriesFormat,
                 mediaId = updated.showBrowseId,
                 cornerRadiusDp = 24f,
-                fullResolution = true
+                forceRebind = true
             )
         }
     }
@@ -357,6 +357,16 @@ class RevampedDetailPagesController(
         loadedEpisodes = emptyList()
         pendingStaggerEpisodes = true
 
+        // Clear previous show state synchronously before binding new show so old episodes/hero NEVER flash
+        episodesAdapter.submitList(null)
+        RevampedArtworkLoader.clearViewTag(showBinding.showHeroArt)
+        showBinding.showHeroArt.setImageDrawable(null)
+        showBinding.showHeroBackdropArt.setImageDrawable(null)
+        showBinding.showHeroTitle.text = ""
+        showBinding.showHeroBadgePill.text = ""
+        showBinding.showHeroStats.text = ""
+        showBinding.showHeroPlayCtaText.text = "Play Episode 1"
+
         showBinding.showHeroTitle.text = show.title
         showBinding.showHeroBadgePill.text = RevampedPlayerLogic.formatShowBadgePill(
             host = show.host,
@@ -370,7 +380,6 @@ class RevampedDetailPagesController(
         )
         showBinding.showHeroBanner.setBackgroundResource(R.drawable.bg_revamped_show_hero_backdrop)
         showBinding.showHeroArtCard.setCardBackgroundColor(Color.parseColor("#240A4E"))
-        showBinding.showHeroBackdropArt.setImageDrawable(null)
         RevampedArtworkLoader.bindStationOrShowIcon(
             imageView = showBinding.showHeroArt,
             scope = scope,
@@ -378,11 +387,12 @@ class RevampedDetailPagesController(
             seriesName = show.seriesName,
             label = show.title,
             fallbackRes = if (show.isPodcast) R.drawable.ic_revamped_mic_20 else R.drawable.ic_revamped_radio_20,
-            maxDimPx = 384,
+            maxDimPx = RevampedArtworkLoader.TARGET_HERO_DIM_PX,
             seriesSubEra = show.seriesSubEra,
             seriesFormat = show.seriesFormat,
             mediaId = show.showBrowseId,
             cornerRadiusDp = 24f,
+            forceRebind = true,
             onAnalysisReady = { analysis ->
                 // Mirror hero artwork into the full-bleed soft top banner backdrop so it dissolves smoothly downward
                 val drawable = showBinding.showHeroArt.drawable
@@ -417,7 +427,6 @@ class RevampedDetailPagesController(
         showBinding.showAboutCard.visibility = View.GONE
         showBinding.showDetailScroll.scrollTo(0, 0)
 
-        episodesAdapter.submitList(emptyList())
         showBinding.showDetailLoading.visibility = View.VISIBLE
 
         stationBinding.root.visibility = View.GONE
@@ -449,12 +458,21 @@ class RevampedDetailPagesController(
     fun closeDetail() {
         if (activeDetailKind == DetailKind.NONE) return
         activeDetailKind = DetailKind.NONE
+        activeShow = null
+        activeStation = null
+        loadedEpisodes = emptyList()
+        loadedSongs = emptyList()
         RevampedMotionHelper.animateAnchoredClose(
             overlay = detailHost,
             underlyingView = underlyingViewProvider()
         ) {
             stationBinding.root.visibility = View.GONE
             showBinding.root.visibility = View.GONE
+            episodesAdapter.submitList(null)
+            songsAdapter.submitList(null)
+            RevampedArtworkLoader.clearViewTag(showBinding.showHeroArt)
+            showBinding.showHeroArt.setImageDrawable(null)
+            showBinding.showHeroBackdropArt.setImageDrawable(null)
             onVisibilityChanged(false)
         }
     }
@@ -622,6 +640,14 @@ class RevampedDetailPagesController(
             holder.bind(getItem(position))
         }
 
+        override fun onBindViewHolder(holder: SongVH, position: Int, payloads: MutableList<Any>) {
+            if (payloads.isNotEmpty() && payloads.all { it == RevampedFeedAdapter.PAYLOAD_ACTIVE_STATE }) {
+                holder.bindActiveStateOnly(getItem(position))
+                return
+            }
+            super.onBindViewHolder(holder, position, payloads)
+        }
+
         class SongVH(
             private val b: ItemRevampedSongRowBinding,
             private val imageScope: CoroutineScope,
@@ -636,15 +662,12 @@ class RevampedDetailPagesController(
                 b.songRowRoot.setOnClickListener { row?.let(onSongClick) }
             }
 
-            fun bind(model: SongRowModel) {
+            fun bindActiveStateOnly(model: SongRowModel) {
                 row = model
                 b.songRowRoot.setBackgroundResource(
                     if (model.isActive) R.drawable.bg_revamped_card_active else R.drawable.bg_revamped_card_idle
                 )
-                b.songRowTitle.text = model.title
-                b.songRowSubtitle.text = model.subtitle
                 b.songRowSubtitle.setTextColor(Color.parseColor(if (model.isActive) "#7C3AED" else "#6B7280"))
-
                 if (model.isActive) {
                     b.songRowIndexOrDuration.visibility = View.GONE
                     b.songRowMiniEq.visibility = View.VISIBLE
@@ -659,6 +682,12 @@ class RevampedDetailPagesController(
                         b.songRowIndexOrDuration.visibility = View.GONE
                     }
                 }
+            }
+
+            fun bind(model: SongRowModel) {
+                bindActiveStateOnly(model)
+                b.songRowTitle.text = model.title
+                b.songRowSubtitle.text = model.subtitle
 
                 val st = stationProvider()
                 RevampedArtworkLoader.bindSongAlbumArt(
@@ -678,6 +707,18 @@ class RevampedDetailPagesController(
             private val SONG_DIFF = object : DiffUtil.ItemCallback<SongRowModel>() {
                 override fun areItemsTheSame(a: SongRowModel, b: SongRowModel): Boolean = a.mediaId == b.mediaId
                 override fun areContentsTheSame(a: SongRowModel, b: SongRowModel): Boolean = a == b
+                override fun getChangePayload(oldItem: SongRowModel, newItem: SongRowModel): Any? {
+                    return if (oldItem.title == newItem.title &&
+                        oldItem.subtitle == newItem.subtitle &&
+                        oldItem.artist == newItem.artist &&
+                        oldItem.artVersion == newItem.artVersion &&
+                        oldItem.skipAlbumArt == newItem.skipAlbumArt
+                    ) {
+                        RevampedFeedAdapter.PAYLOAD_ACTIVE_STATE
+                    } else {
+                        null
+                    }
+                }
             }
         }
     }

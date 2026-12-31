@@ -71,6 +71,7 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
     private var isFirstResumeAfterCreate: Boolean = true
     private var pendingCustomImageCallback: ((Uri) -> Unit)? = null
     private var pendingWriteGrantCallback: (() -> Unit)? = null
+    private var pendingIconFolderPickCallback: ((Uri) -> Unit)? = null
 
     private val revampedDocTreeContract = object : ActivityResultContracts.OpenDocumentTree() {
         override fun createIntent(context: Context, input: Uri?): Intent {
@@ -99,6 +100,14 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
         if (result == null) return@registerForActivityResult
         takeTreePermission(result, write = true)
         cb?.invoke()
+    }
+
+    private val revampedIconFolderPickLauncher = registerForActivityResult(revampedDocTreeContract) { result: Uri? ->
+        val cb = pendingIconFolderPickCallback
+        pendingIconFolderPickCallback = null
+        if (result != null) {
+            cb?.invoke(result)
+        }
     }
 
     private val revampedAudioFolderLauncher = registerForActivityResult(revampedDocTreeContract) { result: Uri? ->
@@ -259,6 +268,10 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
                 onRequestGrantWriteAccess = { initialTreeUri, onGranted ->
                     pendingWriteGrantCallback = onGranted
                     revampedGrantWriteLauncher.launch(initialTreeUri)
+                },
+                onRequestFolderPick = { onPicked ->
+                    pendingIconFolderPickCallback = onPicked
+                    revampedIconFolderPickLauncher.launch(null)
                 }
             )
             return

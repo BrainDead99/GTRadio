@@ -159,7 +159,8 @@ fun buildStationMediaMetadata(
     durationMs: Long = -1L,
     extras: Bundle? = null,
     recordingYear: Int = 0,
-    isTracklistMode: Boolean = false
+    isTracklistMode: Boolean = false,
+    artworkUri: Uri? = null
 ): MediaMetadata {
     val cleanArtist = artist.ifBlank { subtitle }
     var resolvedAlbum = ""
@@ -219,10 +220,17 @@ fun buildStationMediaMetadata(
         b.setDescription(if (groupTitle.isNotBlank()) "$stationTitle • $groupTitle" else stationTitle)
     }
 
+    if (artworkUri != null) {
+        b.setArtworkUri(artworkUri)
+    }
+
     val compressedArt = compressArtworkToJpeg(art)
     val isPlaceholderArt = (compressedArt == null)
-    val artBytes = compressedArt ?: getNeutralRadioPlaceholderJpeg()
-    b.setArtworkData(artBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+    if (compressedArt != null) {
+        b.setArtworkData(compressedArt, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+    } else if (artworkUri == null) {
+        b.setArtworkData(getNeutralRadioPlaceholderJpeg(), MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+    }
 
     val finalExtras = Bundle(extras ?: Bundle())
     finalExtras.putString("media_id", mediaId)

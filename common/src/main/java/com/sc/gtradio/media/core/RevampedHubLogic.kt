@@ -241,6 +241,36 @@ object RevampedHubLogic {
         return "$prefix • $epLabel"
     }
 
+    /**
+     * Formats the Revamped Mini-Player subtitle:
+     * - Live Radio: `<Station Name> • On Air` (unchanged)
+     * - Tracklist Music: `<Artist> • Tracklist` (falls back to station name if artist is blank)
+     * - Tracklist Talk Radio / Podcast: `<Host> • Tracklist` (falls back to show/station name if host is blank)
+     */
+    fun formatMiniPlayerSubtitle(
+        isTracklist: Boolean,
+        isTalkOrPodcast: Boolean,
+        artist: String?,
+        host: String?,
+        showTitle: String?,
+        stationName: String?
+    ): String {
+        val cleanStation = stationName?.trim().orEmpty()
+        if (!isTracklist) {
+            return if (cleanStation.isNotEmpty()) "$cleanStation • On Air" else "On Air"
+        }
+        val primary = if (isTalkOrPodcast) {
+            host?.trim()?.takeIf { it.isNotEmpty() }
+                ?: artist?.trim()?.takeIf { it.isNotEmpty() && !it.equals(cleanStation, ignoreCase = true) }
+                ?: showTitle?.trim()?.takeIf { it.isNotEmpty() }
+                ?: cleanStation
+        } else {
+            artist?.trim()?.takeIf { it.isNotEmpty() }
+                ?: cleanStation
+        }
+        return if (primary.isNotEmpty()) "$primary • Tracklist" else "Tracklist"
+    }
+
     fun formatDurationMmSs(durationMs: Long): String {
         if (durationMs <= 0L) return "0:00"
         val totalSec = durationMs / 1000L

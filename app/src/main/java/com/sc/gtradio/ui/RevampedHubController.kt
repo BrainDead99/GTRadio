@@ -100,6 +100,8 @@ class RevampedHubController(
     private var progressTickerJob: Job? = null
     private var onAirClockJob: Job? = null
     private var pendingRenderJob: Job? = null
+    private var miniPlayerArtJob: Job? = null
+    private var lastMiniPlayerTrackKey: String? = null
 
     private var sampledTuneIn: List<RevampedLiveStationItem> = emptyList()
     private var sampledFeaturedShows: List<RevampedShowItem> = emptyList()
@@ -442,6 +444,14 @@ class RevampedHubController(
                 ?.takeIf { it.isNotBlank() }
                 ?: RadioConfIni.DEFAULT_ICON_FOLDER
             val owningGroupId = extras?.getString(Rpf3CombineMode.EXTRA_OWNING_GROUP_ID).orEmpty()
+            val epOwningGroupId = extras?.getString(Rpf3CombineMode.EXTRA_EPISODIC_OWNING_GROUP_ID).orEmpty()
+            val epOwningSeriesId = extras?.getString(Rpf3CombineMode.EXTRA_EPISODIC_OWNING_SERIES_ID).orEmpty()
+            val epOwningFolderUri = extras?.getString(Rpf3CombineMode.EXTRA_EPISODIC_OWNING_FOLDER_URI).orEmpty()
+            val epOwningIconFolder = extras?.getString(Rpf3CombineMode.EXTRA_EPISODIC_OWNING_ICON_FOLDER)
+                ?.takeIf { it.isNotBlank() }
+                ?: RadioConfIni.DEFAULT_ICON_FOLDER
+            val epOwningRadioConfUri = extras?.getString(Rpf3CombineMode.EXTRA_EPISODIC_OWNING_RADIOCONF_URI)
+                ?.takeIf { it.isNotBlank() }
             val reportedCount = extras?.getInt("station_count", -1) ?: -1
             val logoUri = item.mediaMetadata.artworkUri
             val existing = seriesMap[gid]
@@ -467,6 +477,11 @@ class RevampedHubController(
                 radioConfUri = radioConfUri ?: existing.radioConfUri,
                 iconFolder = iconFolder,
                 owningGroupId = owningGroupId.ifBlank { existing.owningGroupId },
+                episodicOwningGroupId = epOwningGroupId.ifBlank { existing.episodicOwningGroupId },
+                episodicOwningSeriesId = epOwningSeriesId.ifBlank { existing.episodicOwningSeriesId },
+                episodicOwningFolderUri = epOwningFolderUri.ifBlank { existing.episodicOwningFolderUri },
+                episodicOwningIconFolder = epOwningIconFolder,
+                episodicOwningRadioConfUri = epOwningRadioConfUri ?: existing.episodicOwningRadioConfUri,
                 knownStationCount = preservedCount
             ) ?: RevampedSeriesCatalog(
                 groupId = gid,
@@ -482,6 +497,11 @@ class RevampedHubController(
                 radioConfUri = radioConfUri,
                 iconFolder = iconFolder,
                 owningGroupId = owningGroupId,
+                episodicOwningGroupId = epOwningGroupId,
+                episodicOwningSeriesId = epOwningSeriesId,
+                episodicOwningFolderUri = epOwningFolderUri,
+                episodicOwningIconFolder = epOwningIconFolder,
+                episodicOwningRadioConfUri = epOwningRadioConfUri,
                 knownStationCount = preservedCount
             )
 
@@ -630,7 +650,12 @@ class RevampedHubController(
                                 iconUri = meta.artworkUri,
                                 seriesSubEra = seriesSubEra,
                                 seriesFormat = seriesFormat,
-                                radioConfKey = confKey
+                                radioConfKey = confKey,
+                                owningGroupId = extras?.getString(Rpf3CombineMode.EXTRA_OWNING_GROUP_ID).orEmpty(),
+                                owningSeriesId = extras?.getString(Rpf3CombineMode.EXTRA_OWNING_SERIES_ID).orEmpty(),
+                                owningFolderUri = extras?.getString(Rpf3CombineMode.EXTRA_OWNING_FOLDER_URI).orEmpty(),
+                                owningIconFolder = extras?.getString(Rpf3CombineMode.EXTRA_OWNING_ICON_FOLDER).orEmpty(),
+                                owningRadioConfUri = extras?.getString(Rpf3CombineMode.EXTRA_OWNING_RADIOCONF_URI)
                             )
                             if (isPod) podList.add(show) else talkList.add(show)
                         }
@@ -673,7 +698,12 @@ class RevampedHubController(
                                 sectionKind = currentSection,
                                 seriesSubEra = seriesSubEra,
                                 seriesFormat = seriesFormat,
-                                radioConfKey = confKey
+                                radioConfKey = confKey,
+                                owningGroupId = extras?.getString(Rpf3CombineMode.EXTRA_OWNING_GROUP_ID).orEmpty(),
+                                owningSeriesId = extras?.getString(Rpf3CombineMode.EXTRA_OWNING_SERIES_ID).orEmpty(),
+                                owningFolderUri = extras?.getString(Rpf3CombineMode.EXTRA_OWNING_FOLDER_URI).orEmpty(),
+                                owningIconFolder = extras?.getString(Rpf3CombineMode.EXTRA_OWNING_ICON_FOLDER).orEmpty(),
+                                owningRadioConfUri = extras?.getString(Rpf3CombineMode.EXTRA_OWNING_RADIOCONF_URI)
                             )
                             when (currentSection) {
                                 "MIX" -> mixList.add(entry)
@@ -787,6 +817,8 @@ class RevampedHubController(
     fun destroy() {
         pendingRenderJob?.cancel()
         pendingRenderJob = null
+        miniPlayerArtJob?.cancel()
+        miniPlayerArtJob = null
         progressTickerJob?.cancel()
         progressTickerJob = null
         onAirClockJob?.cancel()
@@ -1851,6 +1883,20 @@ class RevampedHubController(
     fun buildSeriesCustomizationTarget(groupId: String): SeriesCustomizationTarget? {
         val series = seriesMap[groupId] ?: return null
         if (series.folderUri.isBlank()) return null
+        val seenKeys = HashSet<String>()
+        val items = ArrayList<ItemCustomizationTarget>()
+        for (st in series.liveStations) {
+            val t = buildItemTargetForLiveStation(st) ?: continue
+            if (seenKeys.add("${t.folderUri}|${t.entryKey}")) items.add(t)
+        }
+        for (show in series.allShows) {
+            val t = buildItemTargetForShow(show) ?: continue
+            if (seenKeys.add("${t.folderUri}|${t.entryKey}")) items.add(t)
+        }
+        for (mix in series.clubMixes) {
+            val t = buildItemTargetForTracklistStation(mix) ?: continue
+            if (seenKeys.add("${t.folderUri}|${t.entryKey}")) items.add(t)
+        }
         return SeriesCustomizationTarget(
             groupId = series.owningGroupId.ifBlank { series.groupId },
             seriesId = series.seriesId.ifBlank {
@@ -1865,7 +1911,13 @@ class RevampedHubController(
             radioConfUri = series.radioConfUri,
             seriesSubEra = series.seriesSubEra,
             seriesFormat = series.seriesFormat,
-            fallbackKeySpecs = buildFallbackKeySpecs(series)
+            fallbackKeySpecs = buildFallbackKeySpecs(series),
+            episodicGroupId = series.episodicOwningGroupId,
+            episodicSeriesId = series.episodicOwningSeriesId,
+            episodicFolderUri = series.episodicOwningFolderUri,
+            episodicIconFolder = series.episodicOwningIconFolder.ifBlank { RadioConfIni.DEFAULT_ICON_FOLDER },
+            episodicRadioConfUri = series.episodicOwningRadioConfUri,
+            items = items
         )
     }
 
@@ -1936,22 +1988,45 @@ class RevampedHubController(
 
     fun buildItemTargetForShow(show: RevampedShowItem): ItemCustomizationTarget? {
         val series = seriesMap[show.groupId] ?: return null
-        if (series.folderUri.isBlank()) return null
         val key = show.radioConfKey.ifBlank { RadioConfIni.normalizeEntryKey(show.title) }
-        return ItemCustomizationTarget(
-            groupId = series.groupId,
-            seriesId = series.seriesId.ifBlank {
+        val isCombined = Rpf3CombineMode.isCombinedGroupId(series.groupId)
+        val routeToEpisodic = isCombined &&
+            series.episodicOwningFolderUri.isNotBlank() &&
+            Rpf3CombineMode.resolveOwningOriginForEntryKey(key) == com.sc.gtradio.media.rpf3.Rpf3ContentOrigin.EPISODIC
+        val effectiveFolderUri = show.owningFolderUri.ifBlank {
+            if (routeToEpisodic) series.episodicOwningFolderUri else series.folderUri
+        }
+        if (effectiveFolderUri.isBlank()) return null
+        val effectiveGroupId = show.owningGroupId.ifBlank {
+            if (routeToEpisodic) series.episodicOwningGroupId.ifBlank { series.groupId }
+            else series.owningGroupId.ifBlank { series.groupId }
+        }
+        val effectiveSeriesId = show.owningSeriesId.ifBlank {
+            if (routeToEpisodic) series.episodicOwningSeriesId.ifBlank { "gen3_eflc" }
+            else series.seriesId.ifBlank {
                 RadioConfIni.canonicalSeriesId(seriesSubEra = series.seriesSubEra, formatType = series.seriesFormat)
-            },
-            folderUri = series.folderUri,
+            }
+        }
+        val effectiveIconFolder = show.owningIconFolder.ifBlank {
+            if (routeToEpisodic) series.episodicOwningIconFolder else series.iconFolder
+        }.ifBlank { RadioConfIni.DEFAULT_ICON_FOLDER }
+        val effectiveConfUri = show.owningRadioConfUri ?: if (routeToEpisodic) {
+            series.episodicOwningRadioConfUri
+        } else {
+            series.radioConfUri
+        }
+        return ItemCustomizationTarget(
+            groupId = effectiveGroupId,
+            seriesId = effectiveSeriesId,
+            folderUri = effectiveFolderUri,
             seriesName = series.seriesName,
             entryKey = key,
             itemTitle = show.title,
             itemKindLabel = if (show.isPodcast) "Podcast" else "Talk Radio",
             currentIconUri = show.iconUri,
             fallbackIconRes = if (show.isPodcast) R.drawable.ic_revamped_mic_20 else R.drawable.ic_revamped_radio_20,
-            iconFolder = series.iconFolder.ifBlank { RadioConfIni.DEFAULT_ICON_FOLDER },
-            radioConfUri = series.radioConfUri,
+            iconFolder = effectiveIconFolder,
+            radioConfUri = effectiveConfUri,
             seriesSubEra = show.seriesSubEra.ifBlank { series.seriesSubEra },
             seriesFormat = show.seriesFormat.ifBlank { series.seriesFormat },
             mediaId = show.showBrowseId,
@@ -1970,9 +2045,15 @@ class RevampedHubController(
         newLogoUri: Uri? = null,
         updateLogo: Boolean = false
     ) {
-        val cur = seriesMap[groupId] ?: return
+        val resolvedEntry = seriesMap[groupId]?.let { groupId to it }
+            ?: seriesMap.entries.firstOrNull { (_, s) ->
+                s.owningGroupId == groupId || s.episodicOwningGroupId == groupId
+            }?.let { it.key to it.value }
+            ?: return
+        val activeGroupId = resolvedEntry.first
+        val cur = resolvedEntry.second
         val effectiveName = if (updateDisplayName && !newDisplayName.isNullOrBlank()) newDisplayName else cur.seriesName
-        seriesMap[groupId] = cur.copy(
+        seriesMap[activeGroupId] = cur.copy(
             seriesName = effectiveName,
             customDisplayName = if (updateDisplayName) {
                 newDisplayName?.takeIf { it.isNotBlank() && it != cur.baseDisplayName }
@@ -1981,12 +2062,12 @@ class RevampedHubController(
             },
             logoUri = if (updateLogo) newLogoUri else cur.logoUri
         )
-        fetchedLiveGroups.remove(groupId)
-        fetchedTracklistGroups.remove(groupId)
+        fetchedLiveGroups.remove(activeGroupId)
+        fetchedTracklistGroups.remove(activeGroupId)
         scope.launch {
             delay(80L)
-            fetchLiveStationsForSeries(groupId, effectiveName)
-            fetchTracklistForSeries(groupId, effectiveName, force = true)
+            fetchLiveStationsForSeries(activeGroupId, effectiveName)
+            fetchTracklistForSeries(activeGroupId, effectiveName, force = true)
         }
         scheduleRenderVisibleSurfaces()
     }
@@ -2053,7 +2134,8 @@ class RevampedHubController(
         if (!isCurrentModeTracklist()) return null
         val mId = currentNowPlaying.mediaId.orEmpty()
         if (mId.startsWith(TracklistContract.SONG_PREFIX)) {
-            return mId.removePrefix(TracklistContract.SONG_PREFIX).substringBefore("::")
+            return TracklistContract.parseSongMediaId(mId)?.first
+                ?: mId.removePrefix(TracklistContract.SONG_PREFIX).substringBefore("::")
         }
         return currentSessionExtras?.getString(TracklistContract.EXTRA_STATION_ID)?.takeIf { it.isNotBlank() }
     }
@@ -2063,12 +2145,14 @@ class RevampedHubController(
         val mId = currentNowPlaying.mediaId.orEmpty()
         return when {
             mId.startsWith(TracklistContract.PODCAST_EPISODE_PREFIX) -> {
-                val parts = mId.removePrefix(TracklistContract.PODCAST_EPISODE_PREFIX).split("::", limit = 3)
-                if (parts.size >= 2) "${TracklistContract.PODCAST_SHOW_PREFIX}${parts[0]}::${parts[1]}" else null
+                TracklistContract.parsePodcastEpisodeMediaId(mId)?.let { (gid, cid, _) ->
+                    TracklistContract.buildPodcastShowBrowseId(gid, cid)
+                }
             }
             mId.startsWith(TracklistContract.TALK_EPISODE_PREFIX) -> {
-                val parts = mId.removePrefix(TracklistContract.TALK_EPISODE_PREFIX).split("::", limit = 3)
-                if (parts.size >= 2) "${TracklistContract.TALK_SHOW_PREFIX}${parts[0]}::${parts[1]}" else null
+                TracklistContract.parseTalkEpisodeMediaId(mId)?.let { (stId, showId, _) ->
+                    TracklistContract.buildTalkShowBrowseId(stId, showId)
+                }
             }
             else -> null
         }
@@ -2109,47 +2193,41 @@ class RevampedHubController(
             ?: currentNowPlaying.albumTitle?.toString()?.takeIf { it.isNotBlank() }
             ?: currentNowPlaying.groupName?.takeIf { it.isNotBlank() }
             ?: ""
-
-        val modeSuffix = when {
-            !isTracklist -> "On Air"
-            isPodcast -> "Podcast"
-            isTalk -> "Talk Radio"
-            else -> "Tracklist"
-        }
+        val artist = currentNowPlaying.artist?.toString()?.trim().orEmpty()
+        val showHost = currentNowPlaying.extras?.getString(TracklistContract.EXTRA_SHOW_HOST)?.trim().orEmpty()
+        val showTitle = currentNowPlaying.albumTitle?.toString()?.trim().orEmpty()
 
         binding.miniPlayerTitle.text = title
-        binding.miniPlayerSubtitle.text = if (stationLabel.isNotBlank()) {
-            "$stationLabel • $modeSuffix"
-        } else {
-            modeSuffix
-        }
+        binding.miniPlayerSubtitle.text = RevampedHubLogic.formatMiniPlayerSubtitle(
+            isTracklist = isTracklist,
+            isTalkOrPodcast = isTalk || isPodcast,
+            artist = artist,
+            host = showHost,
+            showTitle = showTitle,
+            stationName = stationLabel
+        )
         binding.miniPlayerPlayPauseBtn.setImageResource(
             if (currentPlaybackState.isPlaying) R.drawable.pause_24px else R.drawable.play_arrow_24px
         )
 
-        // Artwork: enforce explicit rounded-corner clip even when background is cleared for opaque squares
+        // Artwork: enforce explicit rounded-corner clip, preserve resolved show/station iconUri,
+        // and immediately clear stale Tracklist song covers on track switch.
         RevampedArtworkLoader.applyRoundedCornerClip(binding.miniPlayerArt, 12f)
-        val artist = currentNowPlaying.artist?.toString().orEmpty()
+        val trackKey = "${mId.orEmpty()}|$title|$artist"
+        val trackChanged = trackKey != lastMiniPlayerTrackKey
+        if (trackChanged) {
+            lastMiniPlayerTrackKey = trackKey
+            miniPlayerArtJob?.cancel()
+            miniPlayerArtJob = null
+        }
+
         val isSong = currentNowPlaying.extras?.getBoolean("is_song", false) == true || currentNowPlaying.trackNumber == 1
         val albumArtPref = PreferenceManager.getDefaultSharedPreferences(context)
             .getBoolean("download_album_art_enabled", true)
-        val cachedSongArt = if (isSong && !isTalk && albumArtPref && artist.isNotBlank()) {
-            AlbumArtDownloader.getMemoryCachedAlbumArt(artist, title)
-        } else null
-        val metaBmp = cachedSongArt ?: currentNowPlaying.iconBitmap
         val isPlaceholder = currentNowPlaying.extras?.getBoolean("is_placeholder_art", false) == true
+        val artUri = currentNowPlaying.artworkUri
 
-        if (metaBmp != null && !isPlaceholder) {
-            val analysis = RevampedArtworkLoader.analyzeBitmap(metaBmp)
-            RevampedArtworkLoader.applySmartFit(
-                imageView = binding.miniPlayerArt,
-                bitmap = metaBmp,
-                analysis = analysis,
-                isWideHeader = false,
-                squareCutoutPadDp = 3.5f,
-                cornerRadiusDp = 12f
-            )
-        } else {
+        fun applyMiniFallback() {
             val pad = (10f * density).roundToInt()
             binding.miniPlayerArt.setBackgroundResource(R.drawable.bg_revamped_icon_tile)
             binding.miniPlayerArt.setPadding(pad, pad, pad, pad)
@@ -2161,6 +2239,71 @@ class RevampedHubController(
                 binding.miniPlayerArt,
                 ColorStateList.valueOf(Color.parseColor("#E9D5FF"))
             )
+        }
+
+        fun applyMiniBitmap(bmp: android.graphics.Bitmap, cachedAnalysis: com.sc.gtradio.media.core.ArtworkEdgeAnalysis? = null) {
+            val analysis = cachedAnalysis ?: RevampedArtworkLoader.analyzeBitmap(bmp)
+            RevampedArtworkLoader.applySmartFit(
+                imageView = binding.miniPlayerArt,
+                bitmap = bmp,
+                analysis = analysis,
+                isWideHeader = false,
+                squareCutoutPadDp = 3.5f,
+                cornerRadiusDp = 12f
+            )
+        }
+
+        val cachedSongArt = if (isSong && !isTalk && !isPodcast && albumArtPref && artist.isNotBlank()) {
+            AlbumArtDownloader.getMemoryCachedAlbumArt(artist, title)
+                ?: RevampedArtworkLoader.getCached("song|${AlbumArtDownloader.cacheKey(artist, title)}")?.bitmap
+        } else null
+        val metaBmp = cachedSongArt ?: currentNowPlaying.iconBitmap?.takeIf { !isPlaceholder }
+        val cachedUriEntry = if (metaBmp == null) RevampedArtworkLoader.findCachedByUri(artUri) else null
+
+        when {
+            metaBmp != null -> {
+                RevampedArtworkLoader.clearViewTag(binding.miniPlayerArt)
+                applyMiniBitmap(metaBmp)
+            }
+            cachedUriEntry != null -> {
+                RevampedArtworkLoader.clearViewTag(binding.miniPlayerArt)
+                applyMiniBitmap(cachedUriEntry.bitmap, cachedUriEntry.analysis)
+            }
+            artUri != null -> {
+                RevampedArtworkLoader.bindStationOrShowIcon(
+                    imageView = binding.miniPlayerArt,
+                    scope = scope,
+                    explicitUri = artUri,
+                    seriesName = currentNowPlaying.groupName.orEmpty(),
+                    label = showTitle.ifBlank { stationLabel.ifBlank { title } },
+                    fallbackRes = if (isPodcast || isTalk) R.drawable.ic_revamped_mic_20 else R.drawable.ic_revamped_radio_20,
+                    maxDimPx = RevampedArtworkLoader.TARGET_TILE_DIM_PX,
+                    mediaId = mId,
+                    cornerRadiusDp = 12f
+                )
+            }
+            else -> {
+                RevampedArtworkLoader.clearViewTag(binding.miniPlayerArt)
+                applyMiniFallback()
+            }
+        }
+
+        // If Tracklist music song cover wasn't in RAM yet, check disk cache asynchronously without keeping old song art
+        if (isSong && !isTalk && !isPodcast && albumArtPref && cachedSongArt == null && artist.isNotBlank() && title.isNotBlank()) {
+            miniPlayerArtJob?.cancel()
+            val expectedKey = trackKey
+            miniPlayerArtJob = scope.launch(Dispatchers.IO) {
+                val diskArt = AlbumArtDownloader.getCachedAlbumArt(context.applicationContext, artist, title)
+                if (diskArt != null && !diskArt.isRecycled) {
+                    RevampedArtworkLoader.putCached("song|${AlbumArtDownloader.cacheKey(artist, title)}", diskArt)
+                    withContext(Dispatchers.Main.immediate) {
+                        if (lastMiniPlayerTrackKey == expectedKey) {
+                            RevampedArtworkLoader.clearViewTag(binding.miniPlayerArt)
+                            applyMiniBitmap(diskArt)
+                        }
+                    }
+                }
+            }
         }
 
         // Strict Mode Distinction: NO progress bar in Live Radio; slim 3dp bar in Tracklist / Podcast

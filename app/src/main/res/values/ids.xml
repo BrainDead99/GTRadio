@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="tag_bound_artwork_key" type="id" />
+    <item name="tag_bound_artwork_is_placeholder" type="id" />
+    <item name="tag_bound_artwork_job" type="id" />
+    <item name="tag_spring_press_attached" type="id" />
+</resources>

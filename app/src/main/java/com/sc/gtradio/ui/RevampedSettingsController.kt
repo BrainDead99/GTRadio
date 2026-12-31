@@ -46,6 +46,8 @@ import com.sc.gtradio.media.core.SleepTimerState
 import com.sc.gtradio.media.core.TracklistCatalogCache
 import com.sc.gtradio.media.core.TracklistContract
 import com.sc.gtradio.media.lyrics.LyricsRepository
+import com.sc.gtradio.media.rpf3.Rpf3CombineMode
+import com.sc.gtradio.media.rpf3.Rpf3ContentOrigin
 import com.sc.gtradio.media.rpf3.Rpf3KeyManager
 import com.sc.gtradio.media.rpf3.Rpf3LibraryCombineMode
 import com.sc.gtradio.media.rpf7.Rpf7KeyManager
@@ -71,7 +73,8 @@ class RevampedSettingsController(
     private val onPickThemeFolder: () -> Unit,
     private val onSkinChanged: () -> Unit,
     private val onRequestImagePick: (onPicked: (Uri) -> Unit) -> Unit = {},
-    private val onRequestGrantWriteAccess: (initialTreeUri: Uri?, onGranted: () -> Unit) -> Unit = { _, _ -> }
+    private val onRequestGrantWriteAccess: (initialTreeUri: Uri?, onGranted: () -> Unit) -> Unit = { _, _ -> },
+    private val onRequestFolderPick: (onPicked: (Uri) -> Unit) -> Unit = {}
 ) {
     private val appCtx = activity.applicationContext
     private val prefs = PreferenceManager.getDefaultSharedPreferences(appCtx)
@@ -86,7 +89,8 @@ class RevampedSettingsController(
         scope = activity.lifecycleScope,
         musicServiceConnection = musicServiceConnection,
         onRequestImagePick = onRequestImagePick,
-        onRequestGrantWriteAccess = onRequestGrantWriteAccess
+        onRequestGrantWriteAccess = onRequestGrantWriteAccess,
+        onRequestFolderPick = onRequestFolderPick
     )
 
     private data class ChoiceOption(
@@ -349,6 +353,15 @@ class RevampedSettingsController(
             val iconFolder = extras?.getString(RadioConfIni.EXTRA_ICON_FOLDER)
                 ?.takeIf { it.isNotBlank() }
                 ?: RadioConfIni.DEFAULT_ICON_FOLDER
+            val owningGroupId = extras?.getString(Rpf3CombineMode.EXTRA_OWNING_GROUP_ID).orEmpty()
+            val epGroupId = extras?.getString(Rpf3CombineMode.EXTRA_EPISODIC_OWNING_GROUP_ID).orEmpty()
+            val epSeriesId = extras?.getString(Rpf3CombineMode.EXTRA_EPISODIC_OWNING_SERIES_ID).orEmpty()
+            val epFolderUri = extras?.getString(Rpf3CombineMode.EXTRA_EPISODIC_OWNING_FOLDER_URI).orEmpty()
+            val epIconFolder = extras?.getString(Rpf3CombineMode.EXTRA_EPISODIC_OWNING_ICON_FOLDER)
+                ?.takeIf { it.isNotBlank() }
+                ?: RadioConfIni.DEFAULT_ICON_FOLDER
+            val epConfUri = extras?.getString(Rpf3CombineMode.EXTRA_EPISODIC_OWNING_RADIOCONF_URI)
+                ?.takeIf { it.isNotBlank() }
             val stCount = extras?.getInt("station_count", 0) ?: 0
             val logoUri = item.mediaMetadata.artworkUri
 
@@ -379,11 +392,10 @@ class RevampedSettingsController(
                 seriesName = displayName,
                 label = displayName,
                 fallbackRes = R.drawable.ic_revamped_radio_20,
-                maxDimPx = 0,
+                maxDimPx = RevampedArtworkLoader.TARGET_TILE_DIM_PX,
                 seriesSubEra = subEra,
                 seriesFormat = format,
-                cornerRadiusDp = 10f,
-                fullResolution = true
+                cornerRadiusDp = 10f
             )
 
             val textCol = LinearLayout(activity).apply {
@@ -431,8 +443,9 @@ class RevampedSettingsController(
                     return@setOnClickListener
                 }
                 openSeriesBrowserForSettings(
-                    SeriesCustomizationTarget(
-                        groupId = groupId,
+                    browseGroupId = groupId,
+                    seriesTarget = SeriesCustomizationTarget(
+                        groupId = owningGroupId.ifBlank { groupId },
                         seriesId = seriesId,
                         folderUri = folderUri,
                         currentDisplayName = displayName,
@@ -442,7 +455,12 @@ class RevampedSettingsController(
                         iconFolder = iconFolder,
                         radioConfUri = confUri,
                         seriesSubEra = subEra,
-                        seriesFormat = format
+                        seriesFormat = format,
+                        episodicGroupId = epGroupId,
+                        episodicSeriesId = epSeriesId,
+                        episodicFolderUri = epFolderUri,
+                        episodicIconFolder = epIconFolder,
+                        episodicRadioConfUri = epConfUri
                     )
                 )
             }
@@ -450,52 +468,82 @@ class RevampedSettingsController(
         }
     }
 
-    private fun openSeriesBrowserForSettings(seriesTarget: SeriesCustomizationTarget) {
-        musicServiceConnection.fetchChildrenOnce(seriesTarget.groupId, onResult = { liveItems ->
+    private fun openSeriesBrowserForSettings(
+        browseGroupId: String,
+        seriesTarget: SeriesCustomizationTarget
+    ) {
+        musicServiceConnection.fetchChildrenOnce(browseGroupId, onResult = { liveItems ->
             musicServiceConnection.fetchChildrenOnce(
-                TracklistContract.GROUP_PREFIX + seriesTarget.groupId,
+                TracklistContract.GROUP_PREFIX + browseGroupId,
                 onResult = { tlItems ->
-                    launchSeriesBrowserSheet(seriesTarget, liveItems, tlItems)
+                    launchSeriesBrowserSheet(browseGroupId, seriesTarget, liveItems, tlItems)
                 },
                 onError = {
-                    launchSeriesBrowserSheet(seriesTarget, liveItems, emptyList())
+                    launchSeriesBrowserSheet(browseGroupId, seriesTarget, liveItems, emptyList())
                 }
             )
         }, onError = {
-            launchSeriesBrowserSheet(seriesTarget, emptyList(), emptyList())
+            launchSeriesBrowserSheet(browseGroupId, seriesTarget, emptyList(), emptyList())
         })
     }
 
     private fun launchSeriesBrowserSheet(
+        browseGroupId: String,
         seriesTarget: SeriesCustomizationTarget,
         liveItems: List<MediaItem>,
         tlItems: List<MediaItem>
     ) {
-        val seenKeys = HashSet<String>()
+        val isCombinedSeries = Rpf3CombineMode.isCombinedGroupId(browseGroupId) ||
+            seriesTarget.episodicFolderUri.isNotBlank()
+        val seenCompositeKeys = HashSet<String>()
         val targets = ArrayList<ItemCustomizationTarget>()
-        val keySpecs = ArrayList<RadioConfKeySpec>()
+        val keySpecsByFolder = HashMap<String, MutableList<RadioConfKeySpec>>()
+
+        fun addKeySpec(folderUri: String, key: String, title: String) {
+            keySpecsByFolder.getOrPut(folderUri) { ArrayList() }.add(RadioConfKeySpec(key, title))
+        }
 
         for (st in liveItems) {
+            val stExtras = st.mediaMetadata.extras
             val title = st.mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() } ?: st.mediaId
-            val key = st.mediaMetadata.extras?.getString(RadioConfIni.EXTRA_ENTRY_KEY)
+            val key = stExtras?.getString(RadioConfIni.EXTRA_ENTRY_KEY)
                 ?.takeIf { it.isNotBlank() }
                 ?: RadioConfIni.normalizeEntryKey(title)
-            if (key.isNotEmpty() && seenKeys.add(key)) {
-                keySpecs.add(RadioConfKeySpec(key, title))
+            val isEpSplit = title.endsWith(" (Episodic)", ignoreCase = true)
+            val routeToEp = isCombinedSeries && seriesTarget.episodicFolderUri.isNotBlank() &&
+                Rpf3CombineMode.resolveOwningOriginForEntryKey(key, isEpSplit) == Rpf3ContentOrigin.EPISODIC
+            val ownerFolderUri = stExtras?.getString(Rpf3CombineMode.EXTRA_OWNING_FOLDER_URI)
+                ?.takeIf { it.isNotBlank() }
+                ?: if (routeToEp) seriesTarget.episodicFolderUri else seriesTarget.folderUri
+            val ownerGroupId = stExtras?.getString(Rpf3CombineMode.EXTRA_OWNING_GROUP_ID)
+                ?.takeIf { it.isNotBlank() }
+                ?: if (routeToEp) seriesTarget.episodicGroupId.ifBlank { seriesTarget.groupId } else seriesTarget.groupId
+            val ownerSeriesId = stExtras?.getString(Rpf3CombineMode.EXTRA_OWNING_SERIES_ID)
+                ?.takeIf { it.isNotBlank() }
+                ?: if (routeToEp) seriesTarget.episodicSeriesId.ifBlank { "gen3_eflc" } else seriesTarget.seriesId
+            val ownerIconFolder = stExtras?.getString(Rpf3CombineMode.EXTRA_OWNING_ICON_FOLDER)
+                ?.takeIf { it.isNotBlank() }
+                ?: if (routeToEp) seriesTarget.episodicIconFolder else seriesTarget.iconFolder
+            val ownerConfUri = stExtras?.getString(Rpf3CombineMode.EXTRA_OWNING_RADIOCONF_URI)
+                ?.takeIf { it.isNotBlank() }
+                ?: if (routeToEp) seriesTarget.episodicRadioConfUri else seriesTarget.radioConfUri
+
+            if (key.isNotEmpty() && seenCompositeKeys.add("$ownerFolderUri|$key")) {
+                addKeySpec(ownerFolderUri, key, title)
                 targets.add(
                     ItemCustomizationTarget(
-                        groupId = seriesTarget.groupId,
-                        seriesId = seriesTarget.seriesId,
-                        folderUri = seriesTarget.folderUri,
+                        groupId = ownerGroupId,
+                        seriesId = ownerSeriesId,
+                        folderUri = ownerFolderUri,
                         seriesName = seriesTarget.currentDisplayName,
                         entryKey = key,
                         itemTitle = title,
                         itemKindLabel = "Radio Station",
                         currentIconUri = st.mediaMetadata.artworkUri,
                         fallbackIconRes = R.drawable.ic_revamped_radio_20,
-                        iconFolder = seriesTarget.iconFolder,
-                        radioConfUri = seriesTarget.radioConfUri,
-                        seriesSubEra = seriesTarget.seriesSubEra,
+                        iconFolder = ownerIconFolder,
+                        radioConfUri = ownerConfUri,
+                        seriesSubEra = stExtras?.getString("series_sub_era").orEmpty().ifBlank { seriesTarget.seriesSubEra },
                         seriesFormat = seriesTarget.seriesFormat,
                         mediaId = st.mediaId
                     )
@@ -511,13 +559,39 @@ class RevampedSettingsController(
             val isMix = id.startsWith(TracklistContract.STATION_PREFIX + TracklistContract.RPF9_MIX_STATION_PREFIX)
             if (!isTalkOrPod && !isMix) continue
 
-            val title = tl.mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() } ?: id
+            val rawTitle = tl.mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() } ?: id
             val key = extras?.getString(RadioConfIni.EXTRA_ENTRY_KEY)
                 ?.takeIf { it.isNotBlank() }
-                ?: RadioConfIni.normalizeEntryKey(id.substringAfterLast("::", title))
-            if (key.isNotEmpty() && seenKeys.add(key)) {
-                val isPod = extras?.getBoolean(TracklistContract.EXTRA_IS_PODCAST_EPISODE, false) == true ||
-                    id.startsWith(TracklistContract.PODCAST_SHOW_PREFIX)
+                ?: RadioConfIni.normalizeEntryKey(id.substringAfterLast("::", rawTitle))
+            val isPod = extras?.getBoolean(TracklistContract.EXTRA_IS_PODCAST_EPISODE, false) == true ||
+                id.startsWith(TracklistContract.PODCAST_SHOW_PREFIX)
+            val isEpisodicTalk = isCombinedSeries && !isPod && !isMix &&
+                key.startsWith("eflc_", ignoreCase = true)
+            // Tag episodic talk show rows clearly in Combined Mode (e.g. "Integrity 2.0 (Episodic)")
+            val displayTitle = if (isEpisodicTalk && !rawTitle.endsWith("(Episodic)", ignoreCase = true)) {
+                "$rawTitle (Episodic)"
+            } else {
+                rawTitle
+            }
+            val routeToEp = isCombinedSeries && seriesTarget.episodicFolderUri.isNotBlank() &&
+                Rpf3CombineMode.resolveOwningOriginForEntryKey(key, isEpisodicTalk) == Rpf3ContentOrigin.EPISODIC
+            val ownerFolderUri = extras?.getString(Rpf3CombineMode.EXTRA_OWNING_FOLDER_URI)
+                ?.takeIf { it.isNotBlank() }
+                ?: if (routeToEp) seriesTarget.episodicFolderUri else seriesTarget.folderUri
+            val ownerGroupId = extras?.getString(Rpf3CombineMode.EXTRA_OWNING_GROUP_ID)
+                ?.takeIf { it.isNotBlank() }
+                ?: if (routeToEp) seriesTarget.episodicGroupId.ifBlank { seriesTarget.groupId } else seriesTarget.groupId
+            val ownerSeriesId = extras?.getString(Rpf3CombineMode.EXTRA_OWNING_SERIES_ID)
+                ?.takeIf { it.isNotBlank() }
+                ?: if (routeToEp) seriesTarget.episodicSeriesId.ifBlank { "gen3_eflc" } else seriesTarget.seriesId
+            val ownerIconFolder = extras?.getString(Rpf3CombineMode.EXTRA_OWNING_ICON_FOLDER)
+                ?.takeIf { it.isNotBlank() }
+                ?: if (routeToEp) seriesTarget.episodicIconFolder else seriesTarget.iconFolder
+            val ownerConfUri = extras?.getString(Rpf3CombineMode.EXTRA_OWNING_RADIOCONF_URI)
+                ?.takeIf { it.isNotBlank() }
+                ?: if (routeToEp) seriesTarget.episodicRadioConfUri else seriesTarget.radioConfUri
+
+            if (key.isNotEmpty() && seenCompositeKeys.add("$ownerFolderUri|$key")) {
                 val kind = when {
                     isMix -> "Club Mix"
                     isPod -> "Podcast"
@@ -528,21 +602,21 @@ class RevampedSettingsController(
                     isPod -> R.drawable.ic_revamped_mic_20
                     else -> R.drawable.ic_revamped_radio_20
                 }
-                keySpecs.add(RadioConfKeySpec(key, title))
+                addKeySpec(ownerFolderUri, key, displayTitle)
                 targets.add(
                     ItemCustomizationTarget(
-                        groupId = seriesTarget.groupId,
-                        seriesId = seriesTarget.seriesId,
-                        folderUri = seriesTarget.folderUri,
+                        groupId = ownerGroupId,
+                        seriesId = ownerSeriesId,
+                        folderUri = ownerFolderUri,
                         seriesName = seriesTarget.currentDisplayName,
                         entryKey = key,
-                        itemTitle = title,
+                        itemTitle = displayTitle,
                         itemKindLabel = kind,
                         currentIconUri = tl.mediaMetadata.artworkUri,
                         fallbackIconRes = fallback,
-                        iconFolder = seriesTarget.iconFolder,
-                        radioConfUri = seriesTarget.radioConfUri,
-                        seriesSubEra = seriesTarget.seriesSubEra,
+                        iconFolder = ownerIconFolder,
+                        radioConfUri = ownerConfUri,
+                        seriesSubEra = if (routeToEp) "gen3_eflc" else seriesTarget.seriesSubEra,
                         seriesFormat = seriesTarget.seriesFormat,
                         mediaId = id
                     )
@@ -550,9 +624,15 @@ class RevampedSettingsController(
             }
         }
 
-        val enrichedTargets = targets.map { it.copy(fallbackKeySpecs = keySpecs) }
+        val enrichedTargets = targets.map { t ->
+            t.copy(fallbackKeySpecs = keySpecsByFolder[t.folderUri].orEmpty())
+        }
+        val baseKeySpecs = keySpecsByFolder[seriesTarget.folderUri].orEmpty()
         customizationSheet.showSeriesCatalogBrowser(
-            seriesTarget = seriesTarget.copy(fallbackKeySpecs = keySpecs),
+            seriesTarget = seriesTarget.copy(
+                fallbackKeySpecs = baseKeySpecs,
+                items = enrichedTargets
+            ),
             items = enrichedTargets,
             onAnyChanged = {
                 activity.lifecycleScope.launch {

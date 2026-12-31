@@ -96,13 +96,13 @@ class RevampedLibraryCardsAdapter(
                     seriesName = item.seriesName,
                     label = item.seriesName,
                     fallbackRes = R.drawable.ic_revamped_radio_20,
-                    maxDimPx = 0,
+                    maxDimPx = RevampedArtworkLoader.TARGET_TILE_DIM_PX,
                     seriesSubEra = item.seriesSubEra,
                     seriesFormat = item.seriesFormat,
-                    cornerRadiusDp = 10f,
-                    fullResolution = true
+                    cornerRadiusDp = 10f
                 )
             } else {
+                RevampedArtworkLoader.clearViewTag(binding.libraryCardLogo)
                 binding.libraryCardLogo.visibility = View.GONE
                 binding.libraryCardLogo.setImageDrawable(null)
             }
@@ -242,6 +242,24 @@ class RevampedFeedAdapter(
         }
     }
 
+    override fun onBindViewHolder(
+        holder: RecyclerView.ViewHolder,
+        position: Int,
+        payloads: MutableList<Any>
+    ) {
+        if (payloads.isNotEmpty() &&
+            holder is CardPairVH &&
+            payloads.all { it == PAYLOAD_ACTIVE_STATE }
+        ) {
+            val row = getItem(position) as? RevampedFeedRow.CardPair
+            if (row != null) {
+                holder.bindActiveStateOnly(row)
+                return
+            }
+        }
+        super.onBindViewHolder(holder, position, payloads)
+    }
+
     private class SimpleVH(view: View) : RecyclerView.ViewHolder(view)
 
     private class EyebrowVH(
@@ -367,9 +385,33 @@ class RevampedFeedAdapter(
                 binding.cardRightMiniEq.setAnimating(false)
             }
         }
+        fun bindActiveStateOnly(row: RevampedFeedRow.CardPair) {
+            leftCard = row.left
+            rightCard = row.right
+            bindSingleCardActiveState(
+                container = binding.cardLeft,
+                liveDot = binding.cardLeftLiveDot,
+                miniEq = binding.cardLeftMiniEq,
+                card = row.left
+            )
+            if (row.right != null) {
+                binding.cardRight.visibility = View.VISIBLE
+                bindSingleCardActiveState(
+                    container = binding.cardRight,
+                    liveDot = binding.cardRightLiveDot,
+                    miniEq = binding.cardRightMiniEq,
+                    card = row.right
+                )
+            } else {
+                binding.cardRight.visibility = View.INVISIBLE
+                binding.cardRightMiniEq.setAnimating(false)
+            }
+        }
     }
 
     companion object {
+        const val PAYLOAD_ACTIVE_STATE = "payload_active_state"
+
         private const val TYPE_EYEBROW = 1
         private const val TYPE_SERIES_HEADER = 2
         private const val TYPE_SECTION_HEADER = 3
@@ -377,6 +419,26 @@ class RevampedFeedAdapter(
         private const val TYPE_MORE_PILL = 5
         private const val TYPE_DIVIDER = 6
         private const val TYPE_EMPTY = 7
+
+        fun bindSingleCardActiveState(
+            container: LinearLayout,
+            liveDot: View,
+            miniEq: RevampedMiniEqView,
+            card: RevampedGridCard
+        ) {
+            container.setBackgroundResource(
+                if (card.isActive) R.drawable.bg_revamped_card_active else R.drawable.bg_revamped_card_idle
+            )
+            if (card.isActive) {
+                liveDot.visibility = View.GONE
+                miniEq.visibility = View.VISIBLE
+                miniEq.setAnimating(card.isPlaying)
+            } else {
+                miniEq.visibility = View.GONE
+                miniEq.setAnimating(false)
+                liveDot.visibility = if (card.showLiveDot) View.VISIBLE else View.GONE
+            }
+        }
 
         fun bindSingleCard(
             container: LinearLayout,
@@ -388,21 +450,9 @@ class RevampedFeedAdapter(
             card: RevampedGridCard,
             scope: CoroutineScope
         ) {
-            container.setBackgroundResource(
-                if (card.isActive) R.drawable.bg_revamped_card_active else R.drawable.bg_revamped_card_idle
-            )
+            bindSingleCardActiveState(container, liveDot, miniEq, card)
             titleView.text = card.title
             subtitleView.text = card.subtitle
-
-            if (card.isActive) {
-                liveDot.visibility = View.GONE
-                miniEq.visibility = View.VISIBLE
-                miniEq.setAnimating(card.isPlaying)
-            } else {
-                miniEq.visibility = View.GONE
-                miniEq.setAnimating(false)
-                liveDot.visibility = if (card.showLiveDot) View.VISIBLE else View.GONE
-            }
 
             RevampedArtworkLoader.bindStationOrShowIcon(
                 imageView = iconView,
@@ -411,11 +461,27 @@ class RevampedFeedAdapter(
                 seriesName = card.seriesName,
                 label = card.title,
                 fallbackRes = card.fallbackIconRes,
+                maxDimPx = RevampedArtworkLoader.TARGET_TILE_DIM_PX,
                 seriesSubEra = card.seriesSubEra,
                 seriesFormat = card.seriesFormat,
                 mediaId = card.mediaId,
                 cornerRadiusDp = 12f
             )
+        }
+
+        private fun isOnlyActiveStateChanged(oldCard: RevampedGridCard?, newCard: RevampedGridCard?): Boolean {
+            if (oldCard == null && newCard == null) return true
+            if (oldCard == null || newCard == null) return false
+            return oldCard.stableKey == newCard.stableKey &&
+                oldCard.title == newCard.title &&
+                oldCard.subtitle == newCard.subtitle &&
+                oldCard.seriesName == newCard.seriesName &&
+                oldCard.iconUri == newCard.iconUri &&
+                oldCard.fallbackIconRes == newCard.fallbackIconRes &&
+                oldCard.showLiveDot == newCard.showLiveDot &&
+                oldCard.seriesSubEra == newCard.seriesSubEra &&
+                oldCard.seriesFormat == newCard.seriesFormat &&
+                oldCard.mediaId == newCard.mediaId
         }
 
         private val DIFF = object : DiffUtil.ItemCallback<RevampedFeedRow>() {
@@ -424,6 +490,17 @@ class RevampedFeedAdapter(
 
             override fun areContentsTheSame(a: RevampedFeedRow, b: RevampedFeedRow): Boolean =
                 a == b
+
+            override fun getChangePayload(oldItem: RevampedFeedRow, newItem: RevampedFeedRow): Any? {
+                if (oldItem is RevampedFeedRow.CardPair && newItem is RevampedFeedRow.CardPair) {
+                    if (isOnlyActiveStateChanged(oldItem.left, newItem.left) &&
+                        isOnlyActiveStateChanged(oldItem.right, newItem.right)
+                    ) {
+                        return PAYLOAD_ACTIVE_STATE
+                    }
+                }
+                return null
+            }
         }
     }
 }

@@ -14,7 +14,6 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
-import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -131,7 +130,10 @@ class RevampedExpandedPlayerController(
     private var currentNowPlaying: MediaMetadata = NOTHING_PLAYING
     private var currentSessionExtras: Bundle? = null
     private var lastArtPopKey: String? = null
+    private var lastBoundTrackKey: String? = null
     private var hasBoundRealArtwork: Boolean = false
+    private var heroArtLoadJob: Job? = null
+    private var pullDragStartProgress = 1f
     private var seekTickerJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var telemetryJob: Job? = null
@@ -191,23 +193,17 @@ class RevampedExpandedPlayerController(
             systemRightInsetPx = sys.right
             systemBottomInsetPx = sys.bottom
             applyContentColumnInsets()
-            val waveLp = binding.expandedSilkWave.layoutParams
-            val targetWaveH = (92f * density).roundToInt() + sys.bottom
-            if (waveLp.height != targetWaveH) {
-                waveLp.height = targetWaveH
-                binding.expandedSilkWave.layoutParams = waveLp
-            }
             insets
         }
     }
 
     private fun applyContentColumnInsets() {
         val basePadH = (18f * density).roundToInt()
-        val basePadTop = (12f * density).roundToInt()
+        val basePadTop = (4f * density).roundToInt()
         val basePadBottom = if (isLyricsPanelOpen && isLyricsFullscreen) {
             (16f * density).roundToInt()
         } else {
-            (84f * density).roundToInt()
+            (24f * density).roundToInt()
         }
         binding.expandedContentColumn.updatePadding(
             left = basePadH + systemLeftInsetPx,
@@ -302,7 +298,7 @@ class RevampedExpandedPlayerController(
         val p = rawProgress.coerceIn(0f, 1f)
         expansionProgress = p
         val travel = effectiveTravelHeightPx()
-        binding.expandedPlayerRoot.translationY = (1f - p) * travel * 0.94f
+        binding.expandedPlayerRoot.translationY = (1f - p) * travel
         val scale = 0.975f + 0.025f * p
         binding.expandedPlayerRoot.scaleX = scale
         binding.expandedPlayerRoot.scaleY = scale
@@ -357,14 +353,13 @@ class RevampedExpandedPlayerController(
             if (hostContainer.visibility != View.VISIBLE) {
                 hostContainer.visibility = View.VISIBLE
             }
-            syncSilkWaveAndTicker()
+            syncPlaybackTickers()
             if (!wasOpen) {
                 animateArtworkPop()
                 onVisibilityChanged(true)
             }
         } else {
             isOpen = false
-            binding.expandedSilkWave.setPlaybackActive(false)
             seekTickerJob?.cancel()
             seekTickerJob = null
         }
@@ -394,67 +389,45 @@ class RevampedExpandedPlayerController(
         springAnim.start()
     }
 
-    @SuppressLint("ClickableViewAccessibility")
-    private fun setupSwipeDownGesture() {
-        var downRawY = 0f
-        var dragging = false
-        var startProgress = 1f
-        var velocityTracker: VelocityTracker? = null
-        val slopPx = 12f * density
+    private fun isTouchInsideView(view: View, ev: MotionEvent): Boolean {
+        if (view.visibility != View.VISIBLE || !view.isShown) return false
+        val loc = IntArray(2)
+        view.getLocationOnScreen(loc)
+        val x = ev.rawX
+        val y = ev.rawY
+        return x >= loc[0] && x <= loc[0] + view.width && y >= loc[1] && y <= loc[1] + view.height
+    }
 
-        val dragListener = View.OnTouchListener { _, event ->
-            if (isLyricsPanelOpen) return@OnTouchListener false
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    downRawY = event.rawY
-                    dragging = false
-                    startProgress = expansionProgress
-                    velocityTracker?.recycle()
-                    velocityTracker = VelocityTracker.obtain().apply { addMovement(event) }
-                    false
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    velocityTracker?.addMovement(event)
-                    val dy = event.rawY - downRawY
-                    if (!dragging && dy > slopPx) {
-                        dragging = true
-                        expansionSpring?.cancel()
-                    }
-                    if (dragging) {
-                        val travel = effectiveTravelHeightPx()
-                        val nextP = (startProgress - (dy / travel)).coerceIn(0f, 1f)
-                        applyExpansionVisuals(nextP)
-                        true
-                    } else {
-                        false
-                    }
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    val vt = velocityTracker
-                    var velY = 0f
-                    if (vt != null) {
-                        vt.addMovement(event)
-                        vt.computeCurrentVelocity(1000)
-                        velY = vt.yVelocity
-                        vt.recycle()
-                        velocityTracker = null
-                    }
-                    if (dragging) {
-                        dragging = false
-                        val shouldDismiss = velY > 750f * density || (velY >= -500f * density && expansionProgress < 0.72f)
-                        val velProg = (-velY / effectiveTravelHeightPx()).coerceIn(-6f, 6f)
-                        animateToProgress(if (shouldDismiss) 0f else 1f, velProg)
-                        true
-                    } else {
-                        false
-                    }
-                }
-                else -> false
+    private fun setupSwipeDownGesture() {
+        // Generous 48dp full-width top grab bar also collapses cleanly on tap
+        binding.expandedGrabBarHitbox.setOnClickListener { collapse() }
+
+        binding.expandedPlayerRoot.canStartPullDown = { ev ->
+            when {
+                // Always yield to horizontal drags on the Tracklist SeekBar
+                isTouchInsideView(binding.expandedSeekContainer, ev) -> false
+                // Yield to vertical scrolling inside the Lyrics list unless already at top
+                isLyricsPanelOpen && binding.lyricsRecyclerView.canScrollVertically(-1) -> false
+                else -> true
             }
         }
-        binding.expandedDragHeader.setOnTouchListener(dragListener)
-        binding.expandedArtCard.setOnTouchListener(dragListener)
-        binding.expandedContentColumn.setOnTouchListener(dragListener)
+        binding.expandedPlayerRoot.onPullStart = {
+            expansionSpring?.cancel()
+            pullDragStartProgress = expansionProgress
+        }
+        binding.expandedPlayerRoot.onPullMove = { dyPx ->
+            val travel = effectiveTravelHeightPx()
+            val nextP = (pullDragStartProgress - (dyPx / travel)).coerceIn(0f, 1f)
+            applyExpansionVisuals(nextP)
+        }
+        binding.expandedPlayerRoot.onPullEnd = { dyPx, velY ->
+            val travel = effectiveTravelHeightPx()
+            val draggedFrac = if (travel > 0f) dyPx / travel else 0f
+            val shouldDismiss = velY > 650f * density ||
+                (velY >= -500f * density && (draggedFrac >= 0.19f || expansionProgress < 0.81f))
+            val velProg = (-velY / travel).coerceIn(-6f, 6f)
+            animateToProgress(if (shouldDismiss) 0f else 1f, velProg)
+        }
     }
 
     fun expand() {
@@ -508,7 +481,8 @@ class RevampedExpandedPlayerController(
         sleepTimerJob = null
         telemetryJob?.cancel()
         telemetryJob = null
-        binding.expandedSilkWave.setPlaybackActive(false)
+        heroArtLoadJob?.cancel()
+        heroArtLoadJob = null
         binding.expandedAuroraBackground.pauseAnimation()
         seekTickerJob?.cancel()
         seekTickerJob = null
@@ -518,14 +492,13 @@ class RevampedExpandedPlayerController(
 
     fun onResume() {
         binding.expandedAuroraBackground.resumeAnimation()
-        syncSilkWaveAndTicker()
+        syncPlaybackTickers()
         if (isOpen) {
             syncLyricsForCurrentTrack()
         }
     }
 
     fun onPause() {
-        binding.expandedSilkWave.setPlaybackActive(false)
         binding.expandedAuroraBackground.pauseAnimation()
         seekTickerJob?.cancel()
         seekTickerJob = null
@@ -538,7 +511,7 @@ class RevampedExpandedPlayerController(
         binding.expandedAuroraBackground.setPlaybackActive(state.isPlaying)
         if (isOpen) {
             renderTransportState()
-            syncSilkWaveAndTicker()
+            syncPlaybackTickers()
         }
     }
 
@@ -546,7 +519,7 @@ class RevampedExpandedPlayerController(
         currentNowPlaying = metadata
         if (isOpen) {
             renderFullState()
-            syncSilkWaveAndTicker()
+            syncPlaybackTickers()
         }
     }
 
@@ -554,7 +527,7 @@ class RevampedExpandedPlayerController(
         currentSessionExtras = extras
         if (isOpen) {
             renderFullState()
-            syncSilkWaveAndTicker()
+            syncPlaybackTickers()
         }
     }
 
@@ -766,9 +739,17 @@ class RevampedExpandedPlayerController(
 
     private fun renderHeroArtwork(title: String, artist: String, isTalk: Boolean, isPod: Boolean) {
         val popKey = "${currentNowPlaying.mediaId}|$title|$artist"
+        val trackChanged = (popKey != lastBoundTrackKey)
         if (popKey != lastArtPopKey) {
             lastArtPopKey = popKey
             animateArtworkPop()
+        }
+        if (trackChanged) {
+            lastBoundTrackKey = popKey
+            // Cancel any in-flight artwork load from the previous song so stale art never overwrites
+            heroArtLoadJob?.cancel()
+            heroArtLoadJob = null
+            hasBoundRealArtwork = false
         }
 
         val isSong = currentNowPlaying.extras?.getBoolean("is_song", false) == true || currentNowPlaying.trackNumber == 1
@@ -847,17 +828,30 @@ class RevampedExpandedPlayerController(
                 binding.expandedHeroArt,
                 ColorStateList.valueOf(Color.parseColor("#E9D5FF"))
             )
+            val thumbPad = (10f * density).roundToInt()
+            binding.lyricsHeaderArt.setBackgroundResource(R.drawable.bg_revamped_icon_tile)
+            binding.lyricsHeaderArt.setPadding(thumbPad, thumbPad, thumbPad, thumbPad)
+            binding.lyricsHeaderArt.scaleType = ImageView.ScaleType.CENTER_INSIDE
+            binding.lyricsHeaderArt.setImageResource(
+                if (isPod || isTalk) R.drawable.ic_revamped_mic_20 else R.drawable.ic_revamped_music_note_20
+            )
+            ImageViewCompat.setImageTintList(
+                binding.lyricsHeaderArt,
+                ColorStateList.valueOf(Color.parseColor("#E9D5FF"))
+            )
         }
 
         val artUri = currentNowPlaying.artworkUri
         val cachedUriEntry = RevampedArtworkLoader.findCachedByUri(artUri)
         val cachedThemeBmp = if (cachedUriEntry == null && artUri != null) {
-            DynamicThemeManager.getCachedBitmap(artUri, 0)
+            DynamicThemeManager.getCachedBitmap(artUri, RevampedArtworkLoader.TARGET_HERO_DIM_PX)
+                ?: DynamicThemeManager.getCachedBitmap(artUri, 512)
         } else null
 
-        // Prefer full crisp 600x600 disk/memory cover for songs
-        if (isSong && !isTalk && albumArtEnabled && artist.isNotBlank() && title.isNotBlank()) {
+        // Prefer full crisp 600x600 disk/memory cover for music songs
+        if (isSong && !isTalk && !isPod && albumArtEnabled && artist.isNotBlank() && title.isNotBlank()) {
             val memArt = AlbumArtDownloader.getMemoryCachedAlbumArt(artist, title)
+                ?: RevampedArtworkLoader.getCached("song|${AlbumArtDownloader.cacheKey(artist, title)}")?.bitmap
             if (memArt != null && !memArt.isRecycled) {
                 applySquareCover(memArt)
                 return
@@ -865,24 +859,33 @@ class RevampedExpandedPlayerController(
             val reqTag = "hero|$popKey"
             binding.expandedHeroArt.tag = reqTag
             val metaBmp = currentNowPlaying.iconBitmap
+            // On track switch, ALWAYS replace previous song's cover immediately with new song meta,
+            // station icon fallback, or clean glyph so old album art NEVER stays stuck behind new title/lyrics.
             when {
                 metaBmp != null && !isPlaceholder -> applySmartBitmap(metaBmp)
                 cachedUriEntry != null -> applySmartBitmap(cachedUriEntry.bitmap, cachedUriEntry.analysis)
                 cachedThemeBmp != null -> applySmartBitmap(cachedThemeBmp)
-                !hasBoundRealArtwork -> applyFallbackGlyph()
+                trackChanged || !hasBoundRealArtwork -> applyFallbackGlyph()
             }
-            scope.launch(Dispatchers.IO) {
+            heroArtLoadJob?.cancel()
+            heroArtLoadJob = scope.launch(Dispatchers.IO) {
                 val diskBmp = AlbumArtDownloader.getCachedAlbumArt(context.applicationContext, artist, title)
                 if (diskBmp != null && !diskBmp.isRecycled) {
+                    RevampedArtworkLoader.putCached("song|${AlbumArtDownloader.cacheKey(artist, title)}", diskBmp)
                     withContext(Dispatchers.Main.immediate) {
                         if (binding.expandedHeroArt.tag == reqTag) {
                             applySquareCover(diskBmp)
                         }
                     }
                 } else if (artUri != null && cachedUriEntry == null && cachedThemeBmp == null) {
-                    val uriBmp = DynamicThemeManager.loadBitmap(context.applicationContext, artUri, 0)
+                    val uriBmp = RevampedArtworkLoader.decodeDownsampledBitmap(
+                        context.applicationContext,
+                        artUri,
+                        RevampedArtworkLoader.TARGET_HERO_DIM_PX
+                    )
                     if (uriBmp != null && !uriBmp.isRecycled) {
                         val analysis = RevampedArtworkLoader.analyzeBitmap(uriBmp)
+                        RevampedArtworkLoader.putCached("hero_uri|$artUri", uriBmp, analysis)
                         withContext(Dispatchers.Main.immediate) {
                             if (binding.expandedHeroArt.tag == reqTag) {
                                 applySmartBitmap(uriBmp, analysis)
@@ -894,6 +897,8 @@ class RevampedExpandedPlayerController(
             return
         }
 
+        // Talk Radio, Podcasts, and Live Radio non-song segments:
+        // Prefer real bitmap OR resolved show/station artworkUri (NEVER overwrite with grey placeholder).
         val metaBmp = currentNowPlaying.iconBitmap
         when {
             metaBmp != null && !isPlaceholder -> applySmartBitmap(metaBmp)
@@ -902,13 +907,19 @@ class RevampedExpandedPlayerController(
             artUri != null -> {
                 val reqTag = "hero_uri|$popKey"
                 binding.expandedHeroArt.tag = reqTag
-                if (!hasBoundRealArtwork) {
+                if (trackChanged || !hasBoundRealArtwork) {
                     applyFallbackGlyph()
                 }
-                scope.launch(Dispatchers.IO) {
-                    val uriBmp = DynamicThemeManager.loadBitmap(context.applicationContext, artUri, 0)
+                heroArtLoadJob?.cancel()
+                heroArtLoadJob = scope.launch(Dispatchers.IO) {
+                    val uriBmp = RevampedArtworkLoader.decodeDownsampledBitmap(
+                        context.applicationContext,
+                        artUri,
+                        RevampedArtworkLoader.TARGET_HERO_DIM_PX
+                    )
                     if (uriBmp != null && !uriBmp.isRecycled) {
                         val analysis = RevampedArtworkLoader.analyzeBitmap(uriBmp)
+                        RevampedArtworkLoader.putCached("hero_uri|$artUri", uriBmp, analysis)
                         withContext(Dispatchers.Main.immediate) {
                             if (binding.expandedHeroArt.tag == reqTag) {
                                 applySmartBitmap(uriBmp, analysis)
@@ -1017,9 +1028,7 @@ class RevampedExpandedPlayerController(
         }
     }
 
-    private fun syncSilkWaveAndTicker() {
-        val showWave = isOpen && currentPlaybackState.isPlaying && !(isLyricsPanelOpen && isLyricsFullscreen)
-        binding.expandedSilkWave.setPlaybackActive(showWave)
+    private fun syncPlaybackTickers() {
         val shouldTick = isOpen && isCurrentModeTracklist()
         if (shouldTick) {
             if (seekTickerJob?.isActive != true) {
@@ -1509,12 +1518,11 @@ class RevampedExpandedPlayerController(
     private fun applyLyricsFullscreenState() {
         val full = isLyricsPanelOpen && isLyricsFullscreen
         binding.expandedBottomControlsContainer.visibility = if (full) View.GONE else View.VISIBLE
-        binding.expandedSilkWave.visibility = if (full) View.GONE else View.VISIBLE
         binding.lyricsFullscreenBtn.setImageResource(
             if (full) R.drawable.ic_revamped_fullscreen_exit_24 else R.drawable.ic_revamped_fullscreen_24
         )
         applyContentColumnInsets()
-        syncSilkWaveAndTicker()
+        syncPlaybackTickers()
     }
 
     private fun toggleLyricsSyncBar() {
@@ -1760,16 +1768,19 @@ class RevampedExpandedPlayerController(
         val (isTalk, isPod) = resolveSpokenWordFlags()
         val browseId = when {
             mId.startsWith(TracklistContract.PODCAST_EPISODE_PREFIX) -> {
-                val parts = mId.removePrefix(TracklistContract.PODCAST_EPISODE_PREFIX).split("::", limit = 3)
-                if (parts.size >= 2) "${TracklistContract.PODCAST_SHOW_PREFIX}${parts[0]}::${parts[1]}" else null
+                TracklistContract.parsePodcastEpisodeMediaId(mId)?.let { (gid, cid, _) ->
+                    TracklistContract.buildPodcastShowBrowseId(gid, cid)
+                }
             }
             mId.startsWith(TracklistContract.TALK_EPISODE_PREFIX) -> {
-                val parts = mId.removePrefix(TracklistContract.TALK_EPISODE_PREFIX).split("::", limit = 3)
-                if (parts.size >= 2) "${TracklistContract.TALK_SHOW_PREFIX}${parts[0]}::${parts[1]}" else null
+                TracklistContract.parseTalkEpisodeMediaId(mId)?.let { (stId, showId, _) ->
+                    TracklistContract.buildTalkShowBrowseId(stId, showId)
+                }
             }
             mId.startsWith(TracklistContract.SONG_PREFIX) -> {
-                val stationId = mId.removePrefix(TracklistContract.SONG_PREFIX).substringBefore("::")
-                if (stationId.isNotBlank()) TracklistContract.STATION_PREFIX + stationId else null
+                TracklistContract.parseSongMediaId(mId)?.first?.let { stationId ->
+                    TracklistContract.STATION_PREFIX + stationId
+                }
             }
             else -> {
                 val stId = currentSessionExtras?.getString(TracklistContract.EXTRA_STATION_ID).orEmpty()

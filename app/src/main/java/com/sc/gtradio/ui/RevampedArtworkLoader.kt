@@ -1,8 +1,10 @@
 package com.sc.gtradio.ui
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Outline
 import android.net.Uri
@@ -25,8 +27,10 @@ import com.sc.gtradio.media.core.ArtworkFitMode
 import com.sc.gtradio.media.rpf9.Rpf9TtpfIconLoader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import kotlin.math.roundToInt
 
 /**
@@ -47,17 +51,92 @@ object RevampedArtworkLoader {
         val analysis: ArtworkEdgeAnalysis
     )
 
-    private val maxCacheBytes = minOf(
-        28 * 1024 * 1024,
-        (Runtime.getRuntime().maxMemory() / 10L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-    ).coerceAtLeast(6 * 1024 * 1024)
+    const val TARGET_TILE_DIM_PX = 256
+    const val TARGET_HERO_DIM_PX = 576
+
+    private val maxCacheBytes = (Runtime.getRuntime().maxMemory() / 8L)
+        .coerceIn(16L * 1024L * 1024L, 40L * 1024L * 1024L)
+        .toInt()
 
     private val cache = object : LruCache<String, CachedArtEntry>(maxCacheBytes) {
         override fun sizeOf(key: String, value: CachedArtEntry): Int =
             value.bitmap.allocationByteCount.coerceAtLeast(1)
     }
 
-    private val analysisByIdentity = object : LruCache<Int, ArtworkEdgeAnalysis>(64) {}
+    private val analysisByIdentity = object : LruCache<Int, ArtworkEdgeAnalysis>(128) {}
+
+    /**
+     * Clears the tag-lock and cancels any in-flight decode job attached to [imageView].
+     * Call before explicitly resetting or force-reloading a view after an in-app icon edit or
+     * when opening a brand-new Show Detail page.
+     */
+    fun clearViewTag(imageView: ImageView) {
+        (imageView.getTag(R.id.tag_bound_artwork_job) as? Job)?.cancel()
+        imageView.setTag(R.id.tag_bound_artwork_job, null)
+        imageView.setTag(R.id.tag_bound_artwork_key, null)
+        imageView.setTag(R.id.tag_bound_artwork_is_placeholder, null)
+    }
+
+    /**
+     * Strictly downsamples [uri] via `BitmapFactory.Options.inSampleSize` to target rendered
+     * bounds so heavy 2K/4K PNG icons never blow up RAM or stall the main thread.
+     */
+    fun decodeDownsampledBitmap(context: Context, uri: Uri, targetMaxDimPx: Int): Bitmap? {
+        val safeMax = targetMaxDimPx.coerceIn(96, 640)
+        return try {
+            val optsBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            if (uri.scheme.equals("file", ignoreCase = true)) {
+                val path = uri.path ?: return null
+                val f = File(path)
+                if (!f.isFile) return null
+                BitmapFactory.decodeFile(path, optsBounds)
+                if (optsBounds.outWidth <= 0 || optsBounds.outHeight <= 0) return null
+                var sample = computeInSampleSize(optsBounds.outWidth, optsBounds.outHeight, safeMax)
+                while (sample <= 32) {
+                    try {
+                        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                        return BitmapFactory.decodeFile(path, opts)
+                    } catch (_: OutOfMemoryError) {
+                        sample *= 2
+                    }
+                }
+                null
+            } else {
+                val cr = context.contentResolver
+                cr.openInputStream(uri)?.use { ins ->
+                    BitmapFactory.decodeStream(ins, null, optsBounds)
+                } ?: return null
+                if (optsBounds.outWidth <= 0 || optsBounds.outHeight <= 0) return null
+                var sample = computeInSampleSize(optsBounds.outWidth, optsBounds.outHeight, safeMax)
+                while (sample <= 32) {
+                    try {
+                        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                        return cr.openInputStream(uri)?.use { ins ->
+                            BitmapFactory.decodeStream(ins, null, opts)
+                        }
+                    } catch (_: OutOfMemoryError) {
+                        sample *= 2
+                    }
+                }
+                null
+            }
+        } catch (_: Throwable) {
+            DynamicThemeManager.loadBitmap(context, uri, safeMax)
+        }
+    }
+
+    internal fun computeInSampleSize(rawWidth: Int, rawHeight: Int, targetMaxDim: Int): Int {
+        if (rawWidth <= 0 || rawHeight <= 0 || targetMaxDim <= 0) return 1
+        var sample = 1
+        // Power-of-2 downsampling targeting <= ~1.25x targetMaxDim so 2K/4K PNGs decode directly to ~256px
+        while ((rawWidth / (sample * 2)) >= targetMaxDim || (rawHeight / (sample * 2)) >= targetMaxDim) {
+            if ((rawWidth / (sample * 2)) < (targetMaxDim / 2) && (rawHeight / (sample * 2)) < (targetMaxDim / 2)) {
+                break
+            }
+            sample *= 2
+        }
+        return sample.coerceAtLeast(1)
+    }
 
     fun getCached(key: String): CachedArtEntry? = synchronized(cache) {
         cache.get(key)?.takeIf { !it.bitmap.isRecycled }
@@ -259,7 +338,7 @@ object RevampedArtworkLoader {
         seriesName: String,
         label: String,
         @DrawableRes fallbackRes: Int,
-        maxDimPx: Int = 256,
+        maxDimPx: Int = TARGET_TILE_DIM_PX,
         isWideHeader: Boolean = false,
         backingContainer: View? = null,
         transparentBgRes: Int = R.drawable.bg_revamped_icon_tile,
@@ -267,7 +346,8 @@ object RevampedArtworkLoader {
         seriesFormat: String? = null,
         mediaId: String? = null,
         cornerRadiusDp: Float = 12f,
-        fullResolution: Boolean = true,
+        fullResolution: Boolean = false,
+        forceRebind: Boolean = false,
         onAnalysisReady: ((ArtworkEdgeAnalysis) -> Unit)? = null
     ) {
         val ctx = imageView.context.applicationContext
@@ -280,12 +360,41 @@ object RevampedArtworkLoader {
             seriesName = seriesName
         )
         val dynamicEnabled = DynamicThemeManager.isDynamicThemeEnabled(ctx)
-        // Custom user radioconf.ini icons render at full original sharpness (0 = no auto-downscale)
-        val decodeMaxDim = if (fullResolution && explicitUri != null) 0 else maxDimPx
+        // Strict downsampling target: ~256px for tiles/cards, ~576px for wide/hero art
+        val decodeMaxDim = when {
+            maxDimPx > 0 -> maxDimPx.coerceIn(128, 640)
+            fullResolution || isWideHeader -> TARGET_HERO_DIM_PX
+            else -> TARGET_TILE_DIM_PX
+        }
 
-        val tagKey = "icon|$seriesName|$isGen4|$dynamicEnabled|$label|${explicitUri?.toString().orEmpty()}|w=$isWideHeader"
+        val requestKey = "icon|$seriesName|$isGen4|$dynamicEnabled|$label|${explicitUri?.toString().orEmpty()}|w=$isWideHeader|d=$decodeMaxDim"
         val cacheKey = "icon|$seriesName|$isGen4|$dynamicEnabled|$label|${explicitUri?.toString().orEmpty()}|$decodeMaxDim"
-        imageView.tag = tagKey
+
+        // Tag lock: skip touching ImageView or spawning IO when identical non-placeholder art is already bound
+        if (!forceRebind &&
+            imageView.getTag(R.id.tag_bound_artwork_key) == requestKey &&
+            imageView.getTag(R.id.tag_bound_artwork_is_placeholder) == false &&
+            imageView.drawable != null
+        ) {
+            if (onAnalysisReady != null) {
+                getCached(cacheKey)?.let { onAnalysisReady(it.analysis) }
+            }
+            return
+        }
+
+        val previousKey = imageView.getTag(R.id.tag_bound_artwork_key) as? String
+        if (forceRebind || previousKey != requestKey) {
+            (imageView.getTag(R.id.tag_bound_artwork_job) as? Job)?.cancel()
+            imageView.setTag(R.id.tag_bound_artwork_job, null)
+        } else {
+            // Same requestKey is already in-flight on IO; avoid resetting placeholder or spawning duplicate IO
+            val inFlight = imageView.getTag(R.id.tag_bound_artwork_job) as? Job
+            if (inFlight != null && inFlight.isActive) {
+                return
+            }
+        }
+
+        imageView.setTag(R.id.tag_bound_artwork_key, requestKey)
         if (!isWideHeader && cornerRadiusDp > 0f) {
             applyRoundedCornerClip(imageView, cornerRadiusDp)
         } else {
@@ -293,6 +402,8 @@ object RevampedArtworkLoader {
         }
 
         fun applyEntry(entry: CachedArtEntry) {
+            imageView.setTag(R.id.tag_bound_artwork_is_placeholder, false)
+            imageView.setTag(R.id.tag_bound_artwork_job, null)
             applySmartFit(
                 imageView = imageView,
                 bitmap = entry.bitmap,
@@ -306,6 +417,7 @@ object RevampedArtworkLoader {
         }
 
         fun applyFallback() {
+            imageView.setTag(R.id.tag_bound_artwork_is_placeholder, true)
             if (backingContainer != null) {
                 backingContainer.setBackgroundResource(transparentBgRes)
                 imageView.background = null
@@ -318,16 +430,14 @@ object RevampedArtworkLoader {
             ImageViewCompat.setImageTintList(imageView, ColorStateList.valueOf(Color.parseColor("#E9D5FF")))
         }
 
+        // 1. Synchronous LruCache hit BEFORE ever setting a placeholder (zero purple flash)
         getCached(cacheKey)?.let {
             applyEntry(it)
             return
         }
 
-        // Strict 4-tier icon priority:
-        // 1. Active matched External Dynamic Theme (ONLY when Dynamic Theme is enabled)
-        // 2. Per-series radioconf.ini / explicit URI
-        // 3. Gen4 native ttdb_ui.ttpf cache (strictly gen4_rpf9 only)
-        // 4. Built-in default icon
+        // 2. Strict 4-tier synchronous RAM hit check before setting placeholder:
+        //    DynamicTheme (if enabled) -> radioconf.ini explicitUri -> Gen4 native cache -> default
         val quickDynamicUri = if (dynamicEnabled) {
             DynamicThemeManager.resolveCachedStationIconUriForSeries(ctx, seriesName, label)
         } else {
@@ -346,9 +456,13 @@ object RevampedArtworkLoader {
             } else {
                 null
             }
-        val quickDecodeDim = if (quickUri != null && quickUri == explicitUri && fullResolution) 0 else maxDimPx
         if (quickUri != null) {
-            DynamicThemeManager.getCachedBitmap(quickUri, quickDecodeDim)?.let { memBmp ->
+            findCachedByUri(quickUri)?.let { uriCached ->
+                putCached(cacheKey, uriCached.bitmap, uriCached.analysis)
+                applyEntry(uriCached)
+                return
+            }
+            DynamicThemeManager.getCachedBitmap(quickUri, decodeMaxDim)?.let { memBmp ->
                 val analysis = analyzeBitmap(memBmp)
                 val entry = CachedArtEntry(memBmp, analysis)
                 putCached(cacheKey, memBmp, analysis)
@@ -357,9 +471,10 @@ object RevampedArtworkLoader {
             }
         }
 
+        // 3. True RAM cache miss -> bind placeholder and decode downsampled bitmap on Dispatchers.IO
         applyFallback()
 
-        scope.launch(Dispatchers.IO) {
+        val job = scope.launch(Dispatchers.IO) {
             val resolvedDynamicUri = quickDynamicUri ?: if (dynamicEnabled) {
                 DynamicThemeManager.resolveStationIconUriForSeries(ctx, seriesName, label)
             } else {
@@ -378,19 +493,25 @@ object RevampedArtworkLoader {
                 } else {
                     null
                 }
-            val finalDecodeDim = if (resolvedUri != null && resolvedUri == explicitUri && fullResolution) 0 else maxDimPx
-            val loaded = resolvedUri?.let { DynamicThemeManager.loadBitmap(ctx, it, finalDecodeDim) }
+            val loaded = resolvedUri?.let { decodeDownsampledBitmap(ctx, it, decodeMaxDim) }
             if (loaded != null && !loaded.isRecycled) {
                 val analysis = analyzeBitmap(loaded)
                 val entry = CachedArtEntry(loaded, analysis)
                 putCached(cacheKey, loaded, analysis)
                 withContext(Dispatchers.Main.immediate) {
-                    if (imageView.tag == tagKey) {
+                    if (imageView.getTag(R.id.tag_bound_artwork_key) == requestKey) {
                         applyEntry(entry)
+                    }
+                }
+            } else {
+                withContext(Dispatchers.Main.immediate) {
+                    if (imageView.getTag(R.id.tag_bound_artwork_key) == requestKey) {
+                        imageView.setTag(R.id.tag_bound_artwork_job, null)
                     }
                 }
             }
         }
+        imageView.setTag(R.id.tag_bound_artwork_job, job)
     }
 
     fun bindSongAlbumArt(
@@ -402,20 +523,47 @@ object RevampedArtworkLoader {
         fallbackStationUri: Uri?,
         seriesName: String,
         stationName: String,
-        maxDimPx: Int = 256,
+        maxDimPx: Int = TARGET_TILE_DIM_PX,
         cornerRadiusDp: Float = 12f
     ) {
         applyRoundedCornerClip(imageView, cornerRadiusDp)
         if (skipAlbumArt || artist.isBlank() || songTitle.isBlank()) {
+            val skipKey = "song_skip"
+            if (imageView.getTag(R.id.tag_bound_artwork_key) == skipKey && imageView.drawable != null) {
+                return
+            }
+            (imageView.getTag(R.id.tag_bound_artwork_job) as? Job)?.cancel()
+            imageView.setTag(R.id.tag_bound_artwork_job, null)
+            imageView.setTag(R.id.tag_bound_artwork_key, skipKey)
+            imageView.setTag(R.id.tag_bound_artwork_is_placeholder, true)
             applyMusicNoteFallback(imageView)
             return
         }
 
         val ctx = imageView.context.applicationContext
         val artKey = "song|${AlbumArtDownloader.cacheKey(artist, songTitle)}"
-        imageView.tag = artKey
+
+        // Tag lock: already bound with real album art
+        if (imageView.getTag(R.id.tag_bound_artwork_key) == artKey &&
+            imageView.getTag(R.id.tag_bound_artwork_is_placeholder) == false &&
+            imageView.drawable != null
+        ) {
+            return
+        }
+
+        val prevKey = imageView.getTag(R.id.tag_bound_artwork_key) as? String
+        if (prevKey != artKey) {
+            (imageView.getTag(R.id.tag_bound_artwork_job) as? Job)?.cancel()
+            imageView.setTag(R.id.tag_bound_artwork_job, null)
+        } else {
+            val inFlight = imageView.getTag(R.id.tag_bound_artwork_job) as? Job
+            if (inFlight != null && inFlight.isActive) return
+        }
+        imageView.setTag(R.id.tag_bound_artwork_key, artKey)
 
         fun applySquareCover(bmp: Bitmap) {
+            imageView.setTag(R.id.tag_bound_artwork_is_placeholder, false)
+            imageView.setTag(R.id.tag_bound_artwork_job, null)
             imageView.background = null
             ImageViewCompat.setImageTintList(imageView, null)
             imageView.setPadding(0, 0, 0, 0)
@@ -423,6 +571,7 @@ object RevampedArtworkLoader {
             imageView.setImageBitmap(bmp)
         }
 
+        // Synchronous RAM hit before ever setting placeholder
         getCached(artKey)?.let {
             applySquareCover(it.bitmap)
             return
@@ -435,19 +584,27 @@ object RevampedArtworkLoader {
         }
 
         // Crisp music-note fallback while checking disk cache on Dispatchers.IO
+        imageView.setTag(R.id.tag_bound_artwork_is_placeholder, true)
         applyMusicNoteFallback(imageView)
 
-        scope.launch(Dispatchers.IO) {
+        val job = scope.launch(Dispatchers.IO) {
             val diskArt = AlbumArtDownloader.getCachedAlbumArt(ctx, artist, songTitle)
             if (diskArt != null && !diskArt.isRecycled) {
                 putCached(artKey, diskArt)
                 withContext(Dispatchers.Main.immediate) {
-                    if (imageView.tag == artKey) {
+                    if (imageView.getTag(R.id.tag_bound_artwork_key) == artKey) {
                         applySquareCover(diskArt)
+                    }
+                }
+            } else {
+                withContext(Dispatchers.Main.immediate) {
+                    if (imageView.getTag(R.id.tag_bound_artwork_key) == artKey) {
+                        imageView.setTag(R.id.tag_bound_artwork_job, null)
                     }
                 }
             }
         }
+        imageView.setTag(R.id.tag_bound_artwork_job, job)
     }
 
     private fun applyMusicNoteFallback(imageView: ImageView) {
@@ -462,6 +619,8 @@ object RevampedArtworkLoader {
 
     @SuppressLint("ClickableViewAccessibility")
     fun attachSpringPress(view: View, pressedScale: Float = 0.95f) {
+        if (view.getTag(R.id.tag_spring_press_attached) == pressedScale) return
+        view.setTag(R.id.tag_spring_press_attached, pressedScale)
         val downX = SpringAnimation(view, DynamicAnimation.SCALE_X, pressedScale).apply {
             spring.dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY
             spring.stiffness = 700f

@@ -1348,11 +1348,11 @@ class StationGroup private constructor(
                 val epSrc = if (slot.hasEpisodicSource) epByKey[slot.canonicalKey] else null
                 val primaryArch = baseSrc?.archive ?: epSrc?.archive ?: continue
 
-                val stMediaId = if (slot.isEpisodicSplitChannel) {
-                    "${virtualGroup.mediaId}::${slot.canonicalKey}::ep"
-                } else {
-                    "${virtualGroup.mediaId}::${slot.canonicalKey}"
-                }
+                val stMediaId = Rpf3CombineMode.buildCombinedStationMediaId(
+                    combinedGroupId = virtualGroup.mediaId,
+                    canonicalKey = slot.canonicalKey,
+                    isEpisodicSplitChannel = slot.isEpisodicSplitChannel
+                )
 
                 val baseConfIcon = baseSrc?.let {
                     baseGroup.resolveRadioConfIconUri(it.rawKey, slot.canonicalKey, it.title)
@@ -1481,6 +1481,16 @@ class StationGroup private constructor(
                 baseGroup.customDisplayName?.let { putString(RadioConfIni.EXTRA_CUSTOM_DISPLAY_NAME, it) }
                 virtualGroup.radioConfSeriesLogoUri?.let { putString(RadioConfIni.EXTRA_SERIES_LOGO_URI, it.toString()) }
                 putString(Rpf3CombineMode.EXTRA_OWNING_GROUP_ID, baseGroup.mediaItem.mediaId)
+                putString(Rpf3CombineMode.EXTRA_EPISODIC_OWNING_GROUP_ID, episodicGroup.mediaItem.mediaId)
+                putString(
+                    Rpf3CombineMode.EXTRA_EPISODIC_OWNING_SERIES_ID,
+                    episodicGroup.canonicalSeriesId.ifBlank { episodicGroup.computeCanonicalSeriesId() }
+                )
+                putString(Rpf3CombineMode.EXTRA_EPISODIC_OWNING_FOLDER_URI, episodicGroup.folderDoc.uri.toString())
+                putString(Rpf3CombineMode.EXTRA_EPISODIC_OWNING_ICON_FOLDER, episodicGroup.radioConfIconFolder)
+                episodicGroup.radioConfUri?.let {
+                    putString(Rpf3CombineMode.EXTRA_EPISODIC_OWNING_RADIOCONF_URI, it.toString())
+                }
             }
             val gMeta = MediaMetadata.Builder()
                 .setTitle(virtualGroup.groupName)
@@ -2555,7 +2565,8 @@ init {
         entryKey: String?,
         newEntryIconUri: String?,
         updatedRadioConfUri: String? = null,
-        updatedIconFolder: String? = null
+        updatedIconFolder: String? = null,
+        batchIconUpdates: Map<String, String>? = null
     ) {
         if (!updatedRadioConfUri.isNullOrBlank()) {
             radioConfUri = Uri.parse(updatedRadioConfUri)
@@ -2574,6 +2585,18 @@ init {
             if (normKey.isNotEmpty()) {
                 val cleanUri = newEntryIconUri?.trim()?.takeIf { it.isNotEmpty() }
                 if (cleanUri != null) {
+                    radioConfIconUris[normKey] = Uri.parse(cleanUri)
+                } else {
+                    radioConfIconUris.remove(normKey)
+                }
+            }
+        }
+        if (!batchIconUpdates.isNullOrEmpty()) {
+            for ((rawKey, rawUri) in batchIconUpdates) {
+                val normKey = RadioConfIni.normalizeEntryKey(rawKey)
+                if (normKey.isEmpty()) continue
+                val cleanUri = rawUri.trim()
+                if (cleanUri.isNotEmpty()) {
                     radioConfIconUris[normKey] = Uri.parse(cleanUri)
                 } else {
                     radioConfIconUris.remove(normKey)
@@ -3855,15 +3878,38 @@ init {
         return stationList.indexOfFirst { x -> x.mediaId == stationMediaId }
     }
 
+    @Volatile private var rpf9PrewarmInFlight: Boolean = false
+
     suspend fun prewarmGen3Archives(context: Context) {
         if (!isRpf7Group && !isRpf3Group && !isRpf9Group) return
         val startMs = SystemClock.uptimeMillis()
         if (isRpf9Group) {
             if (rpf9SeriesIndex != null) return
-            withContext(StationDispatchers.prewarmDispatcher) {
-                ensureRpf9SeriesIndex(context)
+            val shouldLog = synchronized(rpf9IndexingLock) {
+                if (rpf9SeriesIndex != null || rpf9PrewarmInFlight) {
+                    false
+                } else {
+                    rpf9PrewarmInFlight = true
+                    true
+                }
             }
-            GTRadioLogger.log("[SCAN] Pre-warmed RPF9 index for '$groupName' in ${SystemClock.uptimeMillis() - startMs}ms")
+            if (!shouldLog) {
+                // Another coroutine is already warming this RPF9 index; wait without duplicating work/logs
+                withContext(StationDispatchers.prewarmDispatcher) {
+                    ensureRpf9SeriesIndex(context)
+                }
+                return
+            }
+            try {
+                withContext(StationDispatchers.prewarmDispatcher) {
+                    ensureRpf9SeriesIndex(context)
+                }
+                GTRadioLogger.log("[SCAN] Pre-warmed RPF9 index for '$groupName' in ${SystemClock.uptimeMillis() - startMs}ms")
+            } finally {
+                synchronized(rpf9IndexingLock) {
+                    rpf9PrewarmInFlight = false
+                }
+            }
             return
         }
         if (isRpf7Group) {
@@ -3875,12 +3921,13 @@ init {
             val shared = listOfNotNull(rpf7AdvertsArchive, rpf7NewsArchive).distinct()
             val stations = rpf7StationArchives.values.distinct()
             val all = (shared + stations).distinct()
-            if (all.isEmpty()) return
+            val unindexed = all.filter { !it.isIndexed }
+            if (unindexed.isEmpty()) return
 
-            GTRadioLogger.log("[SCAN] Pre-warming ${all.size} RPF7 TOC(s) for '$groupName' (playback-priority gated)...")
+            GTRadioLogger.log("[SCAN] Pre-warming ${unindexed.size} RPF7 TOC(s) for '$groupName' (playback-priority gated)...")
             withContext(StationDispatchers.prewarmDispatcher) {
                 Rpf7MetadataRepository.ensureLoaded(context)
-                for (arch in all) {
+                for (arch in unindexed) {
                     if (!isActive) break
                     if (arch.isIndexed) continue
                     RadioTelemetryBridge.awaitPrewarmSlot(allowSettledPlayback = true)
@@ -3893,7 +3940,7 @@ init {
                     }
                 }
             }
-            GTRadioLogger.log("[SCAN] Pre-warmed ${all.size} RPF7 TOC(s) for '$groupName' in ${SystemClock.uptimeMillis() - startMs}ms")
+            GTRadioLogger.log("[SCAN] Pre-warmed ${unindexed.size} RPF7 TOC(s) for '$groupName' in ${SystemClock.uptimeMillis() - startMs}ms")
         } else if (isRpf3Group) {
             if (!Rpf3KeyManager.isUnlocked(context)) {
                 Rpf3KeyManager.ensureKeyLoaded(context)
@@ -3911,12 +3958,13 @@ init {
             val stations = (rpf3StationArchives.values +
                 rpf3CombinedSpecs.values.flatMap { listOfNotNull(it.baseStationArchive, it.episodicStationArchive, it.baseExtraTracksArchive, it.episodicExtraTracksArchive) }).distinct()
             val all = (shared + stations).distinct()
-            if (all.isEmpty()) return
+            val unindexed = all.filter { !it.isIndexed }
+            if (unindexed.isEmpty()) return
 
-            GTRadioLogger.log("[SCAN] Pre-warming ${all.size} RPF3 TOC(s) for '$groupName' (playback-priority gated)...")
+            GTRadioLogger.log("[SCAN] Pre-warming ${unindexed.size} RPF3 TOC(s) for '$groupName' (playback-priority gated)...")
             withContext(StationDispatchers.prewarmDispatcher) {
                 Rpf3MetadataRepository.ensureLoaded(context)
-                for (arch in all) {
+                for (arch in unindexed) {
                     if (!isActive) break
                     if (arch.isIndexed) continue
                     RadioTelemetryBridge.awaitPrewarmSlot(allowSettledPlayback = true)
@@ -3929,7 +3977,7 @@ init {
                     }
                 }
             }
-            GTRadioLogger.log("[SCAN] Pre-warmed ${all.size} RPF3 TOC(s) for '$groupName' in ${SystemClock.uptimeMillis() - startMs}ms")
+            GTRadioLogger.log("[SCAN] Pre-warmed ${unindexed.size} RPF3 TOC(s) for '$groupName' in ${SystemClock.uptimeMillis() - startMs}ms")
         }
     }
 

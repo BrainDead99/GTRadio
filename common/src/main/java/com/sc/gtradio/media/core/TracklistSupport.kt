@@ -112,6 +112,79 @@ object TracklistContract {
     const val EXTRA_STATION_GROUP_ID = "gtradio_station_group_id"
     const val EXTRA_SKIP_ALBUM_ART = "gtradio_skip_album_art"
 
+    fun buildSongMediaId(stationId: String, trackId: String): String =
+        "$SONG_PREFIX$stationId::$trackId"
+
+    /**
+     * Parses `tracklist_song::<stationId>::<trackId>` safely by splitting on the last `::` so
+     * even legacy IDs containing `::` remain backwards-safe while `::`-free IDs round-trip cleanly.
+     */
+    fun parseSongMediaId(mediaId: String?): Pair<String, String>? {
+        if (mediaId.isNullOrBlank() || !mediaId.startsWith(SONG_PREFIX)) return null
+        val payload = mediaId.removePrefix(SONG_PREFIX)
+        val sep = payload.lastIndexOf("::")
+        if (sep <= 0 || sep + 2 >= payload.length) return null
+        val stationId = payload.substring(0, sep)
+        val trackId = payload.substring(sep + 2)
+        return if (stationId.isNotBlank() && trackId.isNotBlank()) stationId to trackId else null
+    }
+
+    fun buildTalkShowBrowseId(stationId: String, showId: String): String =
+        "$TALK_SHOW_PREFIX$stationId::$showId"
+
+    fun parseTalkShowBrowseId(mediaId: String?): Pair<String, String>? {
+        if (mediaId.isNullOrBlank() || !mediaId.startsWith(TALK_SHOW_PREFIX)) return null
+        return parseTwoPartFromEnd(mediaId.removePrefix(TALK_SHOW_PREFIX))
+    }
+
+    fun buildTalkEpisodeMediaId(stationId: String, showId: String, audioKey: String): String =
+        "$TALK_EPISODE_PREFIX$stationId::$showId::$audioKey"
+
+    fun parseTalkEpisodeMediaId(mediaId: String?): Triple<String, String, String>? {
+        if (mediaId.isNullOrBlank() || !mediaId.startsWith(TALK_EPISODE_PREFIX)) return null
+        return parseThreePartFromEnd(mediaId.removePrefix(TALK_EPISODE_PREFIX))
+    }
+
+    fun buildPodcastShowBrowseId(groupId: String, channelId: String): String =
+        "$PODCAST_SHOW_PREFIX$groupId::$channelId"
+
+    fun parsePodcastShowBrowseId(mediaId: String?): Pair<String, String>? {
+        if (mediaId.isNullOrBlank() || !mediaId.startsWith(PODCAST_SHOW_PREFIX)) return null
+        return parseTwoPartFromEnd(mediaId.removePrefix(PODCAST_SHOW_PREFIX))
+    }
+
+    fun buildPodcastEpisodeMediaId(groupId: String, channelId: String, episodeKey: String): String =
+        "$PODCAST_EPISODE_PREFIX$groupId::$channelId::$episodeKey"
+
+    fun parsePodcastEpisodeMediaId(mediaId: String?): Triple<String, String, String>? {
+        if (mediaId.isNullOrBlank() || !mediaId.startsWith(PODCAST_EPISODE_PREFIX)) return null
+        return parseThreePartFromEnd(mediaId.removePrefix(PODCAST_EPISODE_PREFIX))
+    }
+
+    fun parseTwoPartFromEnd(payload: String): Pair<String, String>? {
+        val sep = payload.lastIndexOf("::")
+        if (sep <= 0 || sep + 2 >= payload.length) return null
+        val first = payload.substring(0, sep)
+        val second = payload.substring(sep + 2)
+        return if (first.isNotBlank() && second.isNotBlank()) first to second else null
+    }
+
+    fun parseThreePartFromEnd(payload: String): Triple<String, String, String>? {
+        val lastSep = payload.lastIndexOf("::")
+        if (lastSep <= 2 || lastSep + 2 >= payload.length) return null
+        val third = payload.substring(lastSep + 2)
+        val head = payload.substring(0, lastSep)
+        val prevSep = head.lastIndexOf("::")
+        if (prevSep <= 0 || prevSep + 2 >= head.length) return null
+        val first = head.substring(0, prevSep)
+        val second = head.substring(prevSep + 2)
+        return if (first.isNotBlank() && second.isNotBlank() && third.isNotBlank()) {
+            Triple(first, second, third)
+        } else {
+            null
+        }
+    }
+
     /**
      * Resolves `(isTalkEpisode, isPodcastEpisode)` cleanly across `Podcast -> Talk Radio -> Music`
      * transitions without letting stale `sessionExtras` / `playbackState.extras` override an

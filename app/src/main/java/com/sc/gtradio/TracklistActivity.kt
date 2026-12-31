@@ -530,10 +530,11 @@ class TracklistActivity : AppCompatActivity() {
                     id.startsWith(TracklistContract.TALK_SHOW_PREFIX) -> id
                     else -> TracklistContract.TALK_SHOW_PREFIX + id
                 }
-                currentStationId = fullSubId
+                val rawPayload = fullSubId
                     .removePrefix(TracklistContract.PODCAST_SHOW_PREFIX)
                     .removePrefix(TracklistContract.TALK_SHOW_PREFIX)
-                    .substringBefore("::")
+                currentStationId = TracklistContract.parseTwoPartFromEnd(rawPayload)?.first
+                    ?: rawPayload.substringBefore("::")
                 currentStationName = name
                 applyActionBarTitle(name ?: currentGroupName ?: getString(R.string.title_activity_tracklist))
                 currentSubscribedId = fullSubId
