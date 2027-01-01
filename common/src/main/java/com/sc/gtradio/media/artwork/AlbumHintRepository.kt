@@ -7,9 +7,11 @@ import com.sc.gtradio.common.GTRadioLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.BufferedReader
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.nio.ByteBuffer
@@ -762,7 +764,16 @@ object AlbumHintRepository {
         val fileLen = file.length()
         if (fileLen < 24L || fileLen > 32L * 1024L * 1024L) return null
         return try {
-            val allBytes = file.readBytes()
+            val allBytes = ByteArray(fileLen.toInt())
+            BufferedInputStream(FileInputStream(file), 65_536).use { bis ->
+                var off = 0
+                while (off < allBytes.size) {
+                    val n = bis.read(allBytes, off, allBytes.size - off)
+                    if (n <= 0) break
+                    off += n
+                }
+                if (off != allBytes.size) return null
+            }
             if (allBytes.size < 24) return null
             val r = FastBinaryReader(allBytes)
             if (r.readInt() != BINARY_CACHE_MAGIC) return null

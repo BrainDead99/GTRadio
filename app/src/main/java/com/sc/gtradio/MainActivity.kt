@@ -63,6 +63,8 @@ class MainActivity : AppCompatActivity() {
     private var isRevampedEntranceOverlayActive: Boolean = false
     private var isFullscreenThemeActive: Boolean = false
     private var isPearlChromeApplied: Boolean = false
+    private var hubFirstFrameReady: Boolean = false
+    private var onHubFirstFrameReadyListener: (() -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
@@ -161,6 +163,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    fun notifyHubFirstFrameReady() {
+        if (hubFirstFrameReady) return
+        hubFirstFrameReady = true
+        onHubFirstFrameReadyListener?.invoke()
+    }
+
+    fun isSplashOverlayShowing(): Boolean = isSplashOverlayActive
+
     private fun runAnimatedSplashOverlay(musicConnection: com.sc.gtradio.media.MusicServiceConnection) {
         isSplashOverlayActive = true
         syncChromeForActiveOverlays()
@@ -169,14 +179,23 @@ class MainActivity : AppCompatActivity() {
 
         var choreographyDone = false
         var serviceWarmupDone = musicConnection.isConnected.value == true
+        var hubReady = hubFirstFrameReady || appliedSkin != BuiltInSkin.REVAMPED
         var dismissed = false
 
         fun tryDismissSplash() {
-            if (dismissed || !choreographyDone || !serviceWarmupDone) return
+            if (dismissed || !choreographyDone || !serviceWarmupDone || !hubReady) return
             dismissed = true
+            onHubFirstFrameReadyListener = null
             binding.revampedSplashOverlay.fadeOutAndDismiss {
                 isSplashOverlayActive = false
                 syncChromeForActiveOverlays()
+            }
+        }
+
+        if (!hubReady) {
+            onHubFirstFrameReadyListener = {
+                hubReady = true
+                tryDismissSplash()
             }
         }
 
@@ -191,14 +210,16 @@ class MainActivity : AppCompatActivity() {
         }
         if (!serviceWarmupDone) {
             musicConnection.isConnected.observe(this, connObserver)
-            lifecycleScope.launch {
-                // Never block on a static screen if service startup is delayed
-                delay(1_550L)
-                if (!serviceWarmupDone) {
-                    serviceWarmupDone = true
-                    musicConnection.isConnected.removeObserver(connObserver)
-                    tryDismissSplash()
-                }
+        }
+
+        // Safety timeout so splash cross-fades cleanly even on first-launch cold scans
+        lifecycleScope.launch {
+            delay(4_500L)
+            if (!dismissed) {
+                serviceWarmupDone = true
+                hubReady = true
+                musicConnection.isConnected.removeObserver(connObserver)
+                tryDismissSplash()
             }
         }
 

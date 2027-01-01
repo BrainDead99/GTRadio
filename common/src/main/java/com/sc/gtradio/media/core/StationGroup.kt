@@ -803,7 +803,13 @@ class StationGroup private constructor(
                     val file = java.io.File(dirInfo.uri.path ?: return emptyArray())
                     val children = file.listFiles() ?: return emptyArray()
                     children.map { f ->
-                        SimpleFileInfo(Uri.fromFile(f), f.name, f.absolutePath, f.isDirectory)
+                        SimpleFileInfo(
+                            Uri.fromFile(f),
+                            f.name,
+                            f.absolutePath,
+                            f.isDirectory,
+                            if (f.isFile) f.length() else -1L
+                        )
                     }.toTypedArray()
                 }.getOrElse { emptyArray() }
             }
@@ -818,7 +824,8 @@ class StationGroup private constructor(
                     arrayOf(
                         android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                         android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                        android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE
+                        android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE,
+                        android.provider.DocumentsContract.Document.COLUMN_SIZE
                     ),
                     null,
                     null,
@@ -828,6 +835,7 @@ class StationGroup private constructor(
                         val docId = c.getString(0) ?: continue
                         val name = c.getString(1) ?: continue
                         val mime = c.getString(2)
+                        val size = if (!c.isNull(3)) c.getLong(3) else -1L
                         val docUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(
                             rootTreeDoc.uri,
                             docId
@@ -837,7 +845,8 @@ class StationGroup private constructor(
                                 docUri,
                                 name,
                                 docId,
-                                mime == android.provider.DocumentsContract.Document.MIME_TYPE_DIR
+                                mime == android.provider.DocumentsContract.Document.MIME_TYPE_DIR,
+                                size
                             )
                         )
                     }
@@ -1548,9 +1557,7 @@ init {
             } else {
 
             val simpleFiles = if (rpfScanFiles.isNotEmpty()) rpfScanFiles else try {
-                folderDoc.listFiles().map {
-                    SimpleFileInfo(it.uri, it.name ?: "", it.uri.lastPathSegment ?: "", it.isDirectory)
-                }.toTypedArray()
+                folderDoc.listSimpleFiles(context)
             } catch (_: Exception) {
                 emptyArray()
             }
@@ -2342,6 +2349,7 @@ init {
         rpf9StationHashes.putAll(rebuiltHashes)
 
         if (stationList.isNotEmpty()) {
+            isIndexing = false
             folderAutoLogoUri = findFolderLogoUri(allFiles)
             val groupMeta = MediaMetadata.Builder()
                 .setTitle(groupName)
@@ -2792,6 +2800,7 @@ init {
         } ?: return null
         return Rpf9ArchiveScanner.loadOrScan(ctx, source)?.also {
             rpf9SeriesIndex = it
+            isIndexing = false
         }
     }
 
@@ -2910,6 +2919,7 @@ init {
         }
 
         if (stationList.isNotEmpty()) {
+            isIndexing = false
             folderAutoLogoUri = findFolderLogoUri(allFiles)
             val groupMeta = MediaMetadata.Builder()
                 .setTitle(groupName)
@@ -3157,6 +3167,7 @@ init {
         }
 
         if (stationList.isNotEmpty()) {
+            isIndexing = false
             folderAutoLogoUri = findFolderLogoUri(allFiles)
             val groupMeta = MediaMetadata.Builder()
                 .setTitle(groupName)
@@ -3510,6 +3521,7 @@ init {
         }
 
         if (stationList.isNotEmpty()) {
+            isIndexing = false
             folderAutoLogoUri = findFolderLogoUri(allFiles)
             val groupMeta = MediaMetadata.Builder()
                 .setTitle(groupName)

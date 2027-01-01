@@ -17,6 +17,12 @@ import com.sc.gtradio.media.artwork.AlbumHintRepository
 import java.io.ByteArrayOutputStream
 import java.io.File
 
+data class LiveSyncTrackHint(
+    val title: String,
+    val artist: String = "",
+    val offsetMs: Long = 0L
+)
+
 interface RadioStation {
     val mediaId: String
     val mediaItem: MediaItem
@@ -48,6 +54,12 @@ interface RadioStation {
     val supportsNeighborPrewarm: Boolean get() = false
     suspend fun prewarmNeighborForFastSwitch() {}
     fun discardNeighborPrewarm() {}
+
+    /**
+     * Optional one-shot Sync-on-Tune hint passed when tapping a Home `Tune In Now` card showing
+     * a specific live song so discrete-track stations start directly on that track.
+     */
+    fun setPendingLiveSyncHint(hint: LiveSyncTrackHint?) {}
 }
 
 object StationDispatchers {

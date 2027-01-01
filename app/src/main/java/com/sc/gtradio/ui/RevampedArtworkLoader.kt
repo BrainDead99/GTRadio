@@ -30,7 +30,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import kotlin.math.roundToInt
 
 /**
@@ -53,6 +55,7 @@ object RevampedArtworkLoader {
 
     const val TARGET_TILE_DIM_PX = 256
     const val TARGET_HERO_DIM_PX = 576
+    private const val MAX_SAF_SINGLE_READ_BYTES = 16 * 1024 * 1024
 
     private val maxCacheBytes = (Runtime.getRuntime().maxMemory() / 8L)
         .coerceIn(16L * 1024L * 1024L, 40L * 1024L * 1024L)
@@ -78,48 +81,105 @@ object RevampedArtworkLoader {
     }
 
     /**
+     * Reads [ins] into a single [ByteArray] up to [maxBytes]. Returns `null` if the stream
+     * exceeds [maxBytes] or is empty so callers can gracefully fall back to streaming decode.
+     */
+    internal fun readBoundedBytes(ins: InputStream, maxBytes: Int = MAX_SAF_SINGLE_READ_BYTES): ByteArray? {
+        val baos = ByteArrayOutputStream(32 * 1024)
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val n = ins.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > maxBytes) return null
+            baos.write(buf, 0, n)
+        }
+        return if (total > 0) baos.toByteArray() else null
+    }
+
+    /**
      * Strictly downsamples [uri] via `BitmapFactory.Options.inSampleSize` to target rendered
      * bounds so heavy 2K/4K PNG icons never blow up RAM or stall the main thread.
+     *
+     * For SAF `content://` URIs, reads bounded bytes once (`<= 16 MB`) and decodes both bounds
+     * and scaled pixels from the same [ByteArray] so providers that fail on repeated opens
+     * never drop custom `radioconf.ini` icons.
      */
     fun decodeDownsampledBitmap(context: Context, uri: Uri, targetMaxDimPx: Int): Bitmap? {
         val safeMax = targetMaxDimPx.coerceIn(96, 640)
         return try {
             val optsBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            if (uri.scheme.equals("file", ignoreCase = true)) {
+            val decoded = if (uri.scheme.equals("file", ignoreCase = true)) {
                 val path = uri.path ?: return null
                 val f = File(path)
                 if (!f.isFile) return null
                 BitmapFactory.decodeFile(path, optsBounds)
-                if (optsBounds.outWidth <= 0 || optsBounds.outHeight <= 0) return null
-                var sample = computeInSampleSize(optsBounds.outWidth, optsBounds.outHeight, safeMax)
-                while (sample <= 32) {
-                    try {
-                        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                        return BitmapFactory.decodeFile(path, opts)
-                    } catch (_: OutOfMemoryError) {
-                        sample *= 2
+                if (optsBounds.outWidth <= 0 || optsBounds.outHeight <= 0) {
+                    null
+                } else {
+                    var sample = computeInSampleSize(optsBounds.outWidth, optsBounds.outHeight, safeMax)
+                    var bmp: Bitmap? = null
+                    while (sample <= 32 && bmp == null) {
+                        try {
+                            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                            bmp = BitmapFactory.decodeFile(path, opts)
+                            if (bmp == null) break
+                        } catch (_: OutOfMemoryError) {
+                            sample *= 2
+                        }
                     }
+                    bmp
                 }
-                null
             } else {
                 val cr = context.contentResolver
-                cr.openInputStream(uri)?.use { ins ->
-                    BitmapFactory.decodeStream(ins, null, optsBounds)
-                } ?: return null
-                if (optsBounds.outWidth <= 0 || optsBounds.outHeight <= 0) return null
-                var sample = computeInSampleSize(optsBounds.outWidth, optsBounds.outHeight, safeMax)
-                while (sample <= 32) {
-                    try {
-                        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                        return cr.openInputStream(uri)?.use { ins ->
-                            BitmapFactory.decodeStream(ins, null, opts)
+                val rawBytes = cr.openInputStream(uri)?.use { ins ->
+                    readBoundedBytes(ins, MAX_SAF_SINGLE_READ_BYTES)
+                }
+                if (rawBytes != null) {
+                    BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, optsBounds)
+                    if (optsBounds.outWidth <= 0 || optsBounds.outHeight <= 0) {
+                        null
+                    } else {
+                        var sample = computeInSampleSize(optsBounds.outWidth, optsBounds.outHeight, safeMax)
+                        var bmp: Bitmap? = null
+                        while (sample <= 32 && bmp == null) {
+                            try {
+                                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                                bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
+                                if (bmp == null) break
+                            } catch (_: OutOfMemoryError) {
+                                sample *= 2
+                            }
                         }
-                    } catch (_: OutOfMemoryError) {
-                        sample *= 2
+                        bmp
+                    }
+                } else {
+                    // > 16 MB stream fallback: reopen fresh stream for Pass 2
+                    cr.openInputStream(uri)?.use { ins ->
+                        BitmapFactory.decodeStream(ins, null, optsBounds)
+                    }
+                    if (optsBounds.outWidth <= 0 || optsBounds.outHeight <= 0) {
+                        null
+                    } else {
+                        var sample = computeInSampleSize(optsBounds.outWidth, optsBounds.outHeight, safeMax)
+                        var bmp: Bitmap? = null
+                        while (sample <= 32 && bmp == null) {
+                            try {
+                                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                                bmp = cr.openInputStream(uri)?.use { ins ->
+                                    BitmapFactory.decodeStream(ins, null, opts)
+                                }
+                                if (bmp == null) break
+                            } catch (_: OutOfMemoryError) {
+                                sample *= 2
+                            }
+                        }
+                        bmp
                     }
                 }
-                null
             }
+            decoded ?: DynamicThemeManager.loadBitmap(context, uri, safeMax)
         } catch (_: Throwable) {
             DynamicThemeManager.loadBitmap(context, uri, safeMax)
         }
@@ -506,6 +566,8 @@ object RevampedArtworkLoader {
             } else {
                 withContext(Dispatchers.Main.immediate) {
                     if (imageView.getTag(R.id.tag_bound_artwork_key) == requestKey) {
+                        // Never lock a tag on failed/null decode so future binds retry cleanly
+                        imageView.setTag(R.id.tag_bound_artwork_key, null)
                         imageView.setTag(R.id.tag_bound_artwork_job, null)
                     }
                 }
@@ -599,6 +661,8 @@ object RevampedArtworkLoader {
             } else {
                 withContext(Dispatchers.Main.immediate) {
                     if (imageView.getTag(R.id.tag_bound_artwork_key) == artKey) {
+                        // Never lock a tag on failed/null decode so future binds retry cleanly
+                        imageView.setTag(R.id.tag_bound_artwork_key, null)
                         imageView.setTag(R.id.tag_bound_artwork_job, null)
                     }
                 }

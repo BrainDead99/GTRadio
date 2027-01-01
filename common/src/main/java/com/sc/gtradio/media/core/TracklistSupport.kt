@@ -111,6 +111,9 @@ object TracklistContract {
     const val EXTRA_DURATION_MS = "duration_ms"
     const val EXTRA_STATION_GROUP_ID = "gtradio_station_group_id"
     const val EXTRA_SKIP_ALBUM_ART = "gtradio_skip_album_art"
+    const val EXTRA_SYNC_TRACK_TITLE = "gtradio_sync_track_title"
+    const val EXTRA_SYNC_TRACK_ARTIST = "gtradio_sync_track_artist"
+    const val EXTRA_SYNC_OFFSET_MS = "gtradio_sync_offset_ms"
 
     fun buildSongMediaId(stationId: String, trackId: String): String =
         "$SONG_PREFIX$stationId::$trackId"

@@ -122,8 +122,8 @@ class RevampedSplashView @JvmOverloads constructor(
     }
 
     /**
-     * Runs the full visible ~1.42 s staggered spring EQ bounce -> rippling arcs -> rising
-     * `GTRadio / REVAMPED` wordmark choreography before signaling completion.
+     * Runs the relaxed ~2.25 s staggered spring EQ bloom -> rippling arcs -> rising
+     * `GTRadio / REVAMPED` wordmark -> calm hold choreography before signaling completion.
      */
     fun startChoreography(onChoreographyFinished: () -> Unit) {
         if (hasStarted) return
@@ -131,16 +131,16 @@ class RevampedSplashView @JvmOverloads constructor(
         lastFrameMs = 0L
         frameTicker.start()
 
-        // Phase 1 (0..460ms): 5 EQ bars bounce in staggered spring rhythm and lock to 1.0x emblem proportions
-        val barStaggerMs = longArrayOf(0L, 65L, 130L, 195L, 260L)
-        val barLaunchVelocities = floatArrayOf(5.8f, 6.8f, 7.6f, 6.8f, 5.8f)
+        // Phase 1 (0..680ms): 5 EQ bars bloom in gentle staggered spring rhythm
+        val barStaggerMs = longArrayOf(0L, 95L, 190L, 285L, 380L)
+        val barLaunchVelocities = floatArrayOf(4.2f, 5.0f, 5.8f, 5.0f, 4.2f)
         for (i in 0 until 5) {
             scheduleAt(barStaggerMs[i]) {
                 val holder = FloatValueHolder(0.32f)
                 val spring = SpringAnimation(holder).apply {
                     spring = SpringForce(1.0f).apply {
-                        dampingRatio = 0.44f
-                        stiffness = 240f
+                        dampingRatio = 0.52f
+                        stiffness = 175f
                     }
                     setStartVelocity(barLaunchVelocities[i])
                     minimumVisibleChange = 0.005f
@@ -153,28 +153,28 @@ class RevampedSplashView @JvmOverloads constructor(
             }
         }
 
-        // Phase 2 (360..720ms): 3 radio broadcast arcs ripple outward sequentially (~90ms stagger)
-        val arcStaggerMs = longArrayOf(360L, 450L, 540L)
+        // Phase 2 (540..1080ms): 3 radio broadcast arcs ripple outward sequentially (~135ms stagger)
+        val arcStaggerMs = longArrayOf(540L, 675L, 810L)
         for (i in 0 until 3) {
             scheduleAt(arcStaggerMs[i]) {
                 val alphaHolder = FloatValueHolder(0f)
                 val alphaSpring = SpringAnimation(alphaHolder).apply {
                     spring = SpringForce(1f).apply {
                         dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY
-                        stiffness = 220f
+                        stiffness = 160f
                     }
                     minimumVisibleChange = 0.01f
                     addUpdateListener { _, value, _ ->
                         arcAlphas[i] = value.coerceIn(0f, 1f)
                     }
                 }
-                val radiusHolder = FloatValueHolder(-4.8f)
+                val radiusHolder = FloatValueHolder(-5.2f)
                 val radiusSpring = SpringAnimation(radiusHolder).apply {
                     spring = SpringForce(0f).apply {
-                        dampingRatio = 0.56f
-                        stiffness = 215f
+                        dampingRatio = 0.62f
+                        stiffness = 165f
                     }
-                    setStartVelocity(22f)
+                    setStartVelocity(16f)
                     minimumVisibleChange = 0.05f
                     addUpdateListener { _, value, _ ->
                         arcRadiusOffsets[i] = value
@@ -187,13 +187,13 @@ class RevampedSplashView @JvmOverloads constructor(
             }
         }
 
-        // Phase 3 (620..1180ms): GTRadio + REVAMPED glide upward and settle clearly below the emblem
-        scheduleAt(620L) {
+        // Phase 3 (960..1680ms): GTRadio + REVAMPED glide upward and settle clearly below the emblem
+        scheduleAt(960L) {
             val offsetHolder = FloatValueHolder(18f)
             val offsetSpring = SpringAnimation(offsetHolder).apply {
                 spring = SpringForce(0f).apply {
-                    dampingRatio = 0.72f
-                    stiffness = 200f
+                    dampingRatio = 0.78f
+                    stiffness = 145f
                 }
                 minimumVisibleChange = 0.1f
                 addUpdateListener { _, value, _ ->
@@ -204,7 +204,7 @@ class RevampedSplashView @JvmOverloads constructor(
             val alphaSpring = SpringAnimation(alphaHolder).apply {
                 spring = SpringForce(1f).apply {
                     dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY
-                    stiffness = 175f
+                    stiffness = 135f
                 }
                 minimumVisibleChange = 0.01f
                 addUpdateListener { _, value, _ ->
@@ -217,8 +217,8 @@ class RevampedSplashView @JvmOverloads constructor(
             alphaSpring.start()
         }
 
-        // Hold settled wordmark briefly so users always see the complete logo (~1.42s total)
-        scheduleAt(1420L) {
+        // Calm hold on settled wordmark so launch feels unhurried (~2.25s total)
+        scheduleAt(2250L) {
             onChoreographyFinished()
         }
     }
@@ -228,7 +228,7 @@ class RevampedSplashView @JvmOverloads constructor(
         isDismissing = true
         animate()
             .alpha(0f)
-            .setDuration(240L)
+            .setDuration(280L)
             .withEndAction {
                 cleanupAnimators()
                 visibility = GONE

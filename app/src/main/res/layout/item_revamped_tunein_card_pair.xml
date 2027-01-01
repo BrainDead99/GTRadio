@@ -33,7 +33,7 @@
             <FrameLayout
                 android:id="@+id/tuneInLeftArtContainer"
                 android:layout_width="match_parent"
-                android:layout_height="122dp"
+                android:layout_height="118dp"
                 android:background="@drawable/bg_revamped_icon_tile">
 
                 <ImageView
@@ -43,90 +43,47 @@
                     android:contentDescription="@null"
                     android:scaleType="fitCenter" />
 
-                <!-- Compact dark-glass 1-to-3 line On Air pill tucked at bottom-right -->
+                <!-- Uniform sleek 1-line translucent On Air pill pinned at bottom-right -->
                 <LinearLayout
                     android:id="@+id/tuneInLeftOnAirPill"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_gravity="bottom|end"
-                    android:layout_marginStart="28dp"
                     android:layout_marginEnd="8dp"
                     android:layout_marginBottom="8dp"
                     android:background="@drawable/bg_revamped_on_air_pill"
-                    android:orientation="vertical"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
                     android:paddingHorizontal="8dp"
-                    android:paddingVertical="4dp">
+                    android:paddingVertical="3.5dp">
 
-                    <LinearLayout
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal">
+                    <ImageView
+                        android:id="@+id/tuneInLeftSignalIcon"
+                        android:layout_width="11dp"
+                        android:layout_height="11dp"
+                        android:layout_marginEnd="4dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_revamped_radio_20"
+                        app:tint="#EC4899" />
 
-                        <ImageView
-                            android:id="@+id/tuneInLeftSignalIcon"
-                            android:layout_width="12dp"
-                            android:layout_height="12dp"
-                            android:layout_marginEnd="4dp"
-                            android:contentDescription="@null"
-                            android:src="@drawable/ic_revamped_radio_20"
-                            app:tint="#EC4899" />
-
-                        <com.sc.gtradio.ui.RevampedMiniEqView
-                            android:id="@+id/tuneInLeftMiniEq"
-                            android:layout_width="12dp"
-                            android:layout_height="11dp"
-                            android:layout_marginEnd="4dp"
-                            android:visibility="gone" />
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="On Air"
-                            android:textColor="#FFFFFF"
-                            android:textSize="10.5sp"
-                            android:textStyle="bold" />
-                    </LinearLayout>
+                    <com.sc.gtradio.ui.RevampedMiniEqView
+                        android:id="@+id/tuneInLeftMiniEq"
+                        android:layout_width="12dp"
+                        android:layout_height="11dp"
+                        android:layout_marginEnd="4dp"
+                        android:visibility="gone" />
 
                     <TextView
-                        android:id="@+id/tuneInLeftOnAirLine2"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="1dp"
-                        android:ellipsize="marquee"
-                        android:fadingEdge="horizontal"
-                        android:fadingEdgeLength="10dp"
-                        android:marqueeRepeatLimit="marquee_forever"
-                        android:maxWidth="116dp"
-                        android:requiresFadingEdge="horizontal"
-                        android:scrollHorizontally="true"
-                        android:singleLine="true"
+                        android:text="On Air"
                         android:textColor="#FFFFFF"
                         android:textSize="10.5sp"
-                        android:textStyle="bold"
-                        android:visibility="gone"
-                        tools:text="Song Title" />
-
-                    <TextView
-                        android:id="@+id/tuneInLeftOnAirLine3"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:ellipsize="marquee"
-                        android:fadingEdge="horizontal"
-                        android:fadingEdgeLength="10dp"
-                        android:marqueeRepeatLimit="marquee_forever"
-                        android:maxWidth="116dp"
-                        android:requiresFadingEdge="horizontal"
-                        android:scrollHorizontally="true"
-                        android:singleLine="true"
-                        android:textColor="#E9D5FF"
-                        android:textSize="9.5sp"
-                        android:visibility="gone"
-                        tools:text="Artist Name" />
+                        android:textStyle="bold" />
                 </LinearLayout>
             </FrameLayout>
 
-            <!-- Clean 3-line left-aligned footer -->
+            <!-- Fixed-height 3-line footer: Station Name / Live Song (or Genre) / Artist (or DJ) -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -151,23 +108,33 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:textColor="#7C3AED"
+                    android:ellipsize="marquee"
+                    android:fadingEdge="horizontal"
+                    android:fadingEdgeLength="10dp"
+                    android:marqueeRepeatLimit="marquee_forever"
+                    android:requiresFadingEdge="horizontal"
+                    android:scrollHorizontally="true"
+                    android:singleLine="true"
+                    android:textColor="#5B21B6"
                     android:textSize="12.5sp"
                     android:textStyle="bold"
-                    tools:text="DJ • Host Name" />
+                    tools:text="Now Playing Track" />
 
                 <TextView
                     android:id="@+id/tuneInLeftGenre"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:ellipsize="end"
-                    android:maxLines="1"
+                    android:ellipsize="marquee"
+                    android:fadingEdge="horizontal"
+                    android:fadingEdgeLength="10dp"
+                    android:marqueeRepeatLimit="marquee_forever"
+                    android:requiresFadingEdge="horizontal"
+                    android:scrollHorizontally="true"
+                    android:singleLine="true"
                     android:textColor="#6B7280"
                     android:textSize="12sp"
-                    tools:text="Pop • Dance-Pop" />
+                    tools:text="Artist Name" />
             </LinearLayout>
         </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
@@ -196,7 +163,7 @@
             <FrameLayout
                 android:id="@+id/tuneInRightArtContainer"
                 android:layout_width="match_parent"
-                android:layout_height="122dp"
+                android:layout_height="118dp"
                 android:background="@drawable/bg_revamped_icon_tile">
 
                 <ImageView
@@ -211,80 +178,37 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_gravity="bottom|end"
-                    android:layout_marginStart="28dp"
                     android:layout_marginEnd="8dp"
                     android:layout_marginBottom="8dp"
                     android:background="@drawable/bg_revamped_on_air_pill"
-                    android:orientation="vertical"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
                     android:paddingHorizontal="8dp"
-                    android:paddingVertical="4dp">
+                    android:paddingVertical="3.5dp">
 
-                    <LinearLayout
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal">
+                    <ImageView
+                        android:id="@+id/tuneInRightSignalIcon"
+                        android:layout_width="11dp"
+                        android:layout_height="11dp"
+                        android:layout_marginEnd="4dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_revamped_radio_20"
+                        app:tint="#EC4899" />
 
-                        <ImageView
-                            android:id="@+id/tuneInRightSignalIcon"
-                            android:layout_width="12dp"
-                            android:layout_height="12dp"
-                            android:layout_marginEnd="4dp"
-                            android:contentDescription="@null"
-                            android:src="@drawable/ic_revamped_radio_20"
-                            app:tint="#EC4899" />
-
-                        <com.sc.gtradio.ui.RevampedMiniEqView
-                            android:id="@+id/tuneInRightMiniEq"
-                            android:layout_width="12dp"
-                            android:layout_height="11dp"
-                            android:layout_marginEnd="4dp"
-                            android:visibility="gone" />
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="On Air"
-                            android:textColor="#FFFFFF"
-                            android:textSize="10.5sp"
-                            android:textStyle="bold" />
-                    </LinearLayout>
+                    <com.sc.gtradio.ui.RevampedMiniEqView
+                        android:id="@+id/tuneInRightMiniEq"
+                        android:layout_width="12dp"
+                        android:layout_height="11dp"
+                        android:layout_marginEnd="4dp"
+                        android:visibility="gone" />
 
                     <TextView
-                        android:id="@+id/tuneInRightOnAirLine2"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="1dp"
-                        android:ellipsize="marquee"
-                        android:fadingEdge="horizontal"
-                        android:fadingEdgeLength="10dp"
-                        android:marqueeRepeatLimit="marquee_forever"
-                        android:maxWidth="116dp"
-                        android:requiresFadingEdge="horizontal"
-                        android:scrollHorizontally="true"
-                        android:singleLine="true"
+                        android:text="On Air"
                         android:textColor="#FFFFFF"
                         android:textSize="10.5sp"
-                        android:textStyle="bold"
-                        android:visibility="gone"
-                        tools:text="Song Title" />
-
-                    <TextView
-                        android:id="@+id/tuneInRightOnAirLine3"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:ellipsize="marquee"
-                        android:fadingEdge="horizontal"
-                        android:fadingEdgeLength="10dp"
-                        android:marqueeRepeatLimit="marquee_forever"
-                        android:maxWidth="116dp"
-                        android:requiresFadingEdge="horizontal"
-                        android:scrollHorizontally="true"
-                        android:singleLine="true"
-                        android:textColor="#E9D5FF"
-                        android:textSize="9.5sp"
-                        android:visibility="gone"
-                        tools:text="Artist Name" />
+                        android:textStyle="bold" />
                 </LinearLayout>
             </FrameLayout>
 
@@ -312,23 +236,33 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:textColor="#7C3AED"
+                    android:ellipsize="marquee"
+                    android:fadingEdge="horizontal"
+                    android:fadingEdgeLength="10dp"
+                    android:marqueeRepeatLimit="marquee_forever"
+                    android:requiresFadingEdge="horizontal"
+                    android:scrollHorizontally="true"
+                    android:singleLine="true"
+                    android:textColor="#5B21B6"
                     android:textSize="12.5sp"
                     android:textStyle="bold"
-                    tools:text="Hosted • Live Mix" />
+                    tools:text="Now Playing Track" />
 
                 <TextView
                     android:id="@+id/tuneInRightGenre"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:ellipsize="end"
-                    android:maxLines="1"
+                    android:ellipsize="marquee"
+                    android:fadingEdge="horizontal"
+                    android:fadingEdgeLength="10dp"
+                    android:marqueeRepeatLimit="marquee_forever"
+                    android:requiresFadingEdge="horizontal"
+                    android:scrollHorizontally="true"
+                    android:singleLine="true"
                     android:textColor="#6B7280"
                     android:textSize="12sp"
-                    tools:text="House • Electronic" />
+                    tools:text="Artist Name" />
             </LinearLayout>
         </LinearLayout>
     </com.google.android.material.card.MaterialCardView>

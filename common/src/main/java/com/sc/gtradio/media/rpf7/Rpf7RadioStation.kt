@@ -1756,11 +1756,48 @@ data class Rpf7ClipRef(
         }
     }
 
+    @Volatile private var pendingSyncHint: LiveSyncTrackHint? = null
+
+    override fun setPendingLiveSyncHint(hint: LiveSyncTrackHint?) {
+        pendingSyncHint = hint
+    }
+
     private suspend fun resolvePlaybackForStart(
         emitMetadata: Boolean,
         isValid: () -> Boolean
     ): PreparedPlayback? {
         val isContinuousMix = isContinuousMixStation()
+        val syncHint = pendingSyncHint
+        pendingSyncHint = null
+        if (syncHint != null && !isContinuousMix) {
+            val matchedItem = getDiscreteSongItems().firstOrNull { item ->
+                val meta = resolveDiscreteTrackMeta(item)
+                RevampedHubLogic.matchesSyncTrackHint(
+                    candidateTitle = meta.title,
+                    candidateArtist = meta.artist,
+                    hintTitle = syncHint.title,
+                    hintArtist = syncHint.artist
+                )
+            }
+            if (matchedItem != null && !isMixItem(matchedItem) && isValid()) {
+                val uri = matchedItem.archive.materializeAudioUri(matchedItem.trackName)
+                if (uri != null && isValid()) {
+                    for (u in currentSegmentUris) unpinAudioUri(u)
+                    pinAudioUri(uri)
+                    currentSongItem = matchedItem
+                    lastSegment = RadioSegmentType.Song
+                    currentSegmentUris = listOf(uri)
+                    introItemCount = 0
+                    pendingBreakClips.clear()
+                    stagedBreakSegmentTypes.clear()
+                    plannedPreRollCue = null
+                    plannedOverlayCue = null
+                    val mainDur = getFileDurationMs(uri)
+                    val safeOffset = RevampedHubLogic.clampSyncOffsetMs(syncHint.offsetMs, mainDur)
+                    return PreparedPlayback(currentSegmentUris, 0, safeOffset, mainDur, null, null)
+                }
+            }
+        }
         val canResumeMix = isContinuousMix && savedMixAbsMs > 0L && continuousMixItem != null && lastStoppedTimeMs > 0L
         val canResumeTrack = !isContinuousMix && director.currentPhase != Gen3DirectorPhase.BREAK_BLOCK && lastStoppedTimeMs > 0L && areSegmentFilesValid(currentSegmentUris)
         if (canResumeMix) {

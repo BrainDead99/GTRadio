@@ -48,7 +48,7 @@ object FileUtils {
                 val file = java.io.File(this.uri.path ?: return emptyArray())
                 val children = file.listFiles() ?: return emptyArray()
                 children.map { f ->
-                    SimpleFileInfo(Uri.fromFile(f), f.name, f.absolutePath, f.isDirectory)
+                    SimpleFileInfo(Uri.fromFile(f), f.name, f.absolutePath, f.isDirectory, if (f.isFile) f.length() else -1L)
                 }.toTypedArray()
             }.getOrElse { emptyArray() }
         }
@@ -66,18 +66,28 @@ object FileUtils {
                     childrenUri, arrayOf(
                         DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                         DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                        DocumentsContract.Document.COLUMN_MIME_TYPE
+                        DocumentsContract.Document.COLUMN_MIME_TYPE,
+                        DocumentsContract.Document.COLUMN_SIZE
                     ), null, null, null
                 )
                 while (c != null && c.moveToNext()) {
-                    val documentId = c.getString(0)
-                    val name = c.getString(1)
+                    val documentId = c.getString(0) ?: continue
+                    val name = c.getString(1) ?: continue
                     val mime = c.getString(2)
+                    val size = if (!c.isNull(3)) c.getLong(3) else -1L
                     val documentUri = DocumentsContract.buildDocumentUriUsingTree(
                         this.uri,
                         documentId
                     )
-                    results.add(SimpleFileInfo(documentUri, name, documentId, mime == DocumentsContract.Document.MIME_TYPE_DIR))
+                    results.add(
+                        SimpleFileInfo(
+                            documentUri,
+                            name,
+                            documentId,
+                            mime == DocumentsContract.Document.MIME_TYPE_DIR,
+                            size
+                        )
+                    )
                 }
             } finally {
                 closeQuietly(c)
@@ -92,4 +102,10 @@ object FileUtils {
 /**
  * A class housing core and simplified file properties including uri, name, and document id
  */
-class SimpleFileInfo(val uri: Uri, val name: String, val id: String, val isDirectory: Boolean)
+class SimpleFileInfo(
+    val uri: Uri,
+    val name: String,
+    val id: String,
+    val isDirectory: Boolean,
+    val size: Long = -1L
+)

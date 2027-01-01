@@ -389,6 +389,10 @@ open class GTRadioMusicService : MediaLibraryService() {
             group.prewarmGen3Archives(applicationContext)
             if (group.rpf9SeriesIndex != null) {
                 warmedPrewarmGroupIds.add(gid)
+                if (group.isIndexing) {
+                    group.isIndexing = false
+                    scheduleNotifyRootChildrenChanged(alsoNotifyParentId = gid, delayMs = 30L)
+                }
             }
         } finally {
             inFlightPrewarmGroupIds.remove(gid)
@@ -1706,8 +1710,23 @@ open class GTRadioMusicService : MediaLibraryService() {
             }
         }
 
+        val syncTitle = extras?.getString(TracklistContract.EXTRA_SYNC_TRACK_TITLE)?.trim().orEmpty()
+        val syncHint = if (syncTitle.isNotEmpty()) {
+            LiveSyncTrackHint(
+                title = syncTitle,
+                artist = extras?.getString(TracklistContract.EXTRA_SYNC_TRACK_ARTIST)?.trim().orEmpty(),
+                offsetMs = extras?.getLong(TracklistContract.EXTRA_SYNC_OFFSET_MS, 0L) ?: 0L
+            )
+        } else {
+            null
+        }
+
         val group = getStationGroupContainingMedia(mediaId) ?: return
         withStationReadyOnMain(group, mediaId) { st ->
+            if (syncHint != null) {
+                st.discardNeighborPrewarm()
+            }
+            st.setPendingLiveSyncHint(syncHint)
             val stationIndex = group.getStationIndex(st.mediaId)
             startStationWithTuningNoise(group, st, stationIndex, trigger = "in_app")
         }

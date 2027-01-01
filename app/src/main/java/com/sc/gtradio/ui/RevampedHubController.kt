@@ -1,15 +1,21 @@
 package com.sc.gtradio.ui
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.ActivityOptions
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
+import android.view.ViewAnimationUtils
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
@@ -19,6 +25,7 @@ import androidx.core.view.updatePadding
 import androidx.core.widget.ImageViewCompat
 import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.SpringAnimation
+import androidx.interpolator.view.animation.FastOutSlowInInterpolator
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.preference.PreferenceManager
@@ -63,6 +70,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Calendar
 import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
@@ -99,6 +108,10 @@ class RevampedHubController(
     private var bottomSystemInsetPx = 0
     private var progressTickerJob: Job? = null
     private var onAirClockJob: Job? = null
+    private var headerAlternatorJob: Job? = null
+    private var isShowingBrandHeader: Boolean = false
+    private var isLaunchingSettings: Boolean = false
+    private var homeFirstFrameDispatched: Boolean = false
     private var pendingRenderJob: Job? = null
     private var miniPlayerArtJob: Job? = null
     private var lastMiniPlayerTrackKey: String? = null
@@ -123,6 +136,7 @@ class RevampedHubController(
     var onMiniPlayerDragEnd: ((Float) -> Unit)? = null
     var onCustomizeSeries: ((SeriesCustomizationTarget) -> Unit)? = null
     var onCustomizeItem: ((ItemCustomizationTarget) -> Unit)? = null
+    var onHomeFirstFrameBound: (() -> Unit)? = null
 
     private val libraryCardsAdapter = RevampedLibraryCardsAdapter(
         imageScope = scope,
@@ -213,7 +227,7 @@ class RevampedHubController(
     private fun setupHeaderAndTabs() {
         RevampedArtworkLoader.attachSpringPress(binding.hubSettingsBtn, 0.92f)
         binding.hubSettingsBtn.setOnClickListener {
-            context.startActivity(Intent(context, SettingsActivity::class.java))
+            launchSettingsWithCircularReveal()
         }
 
         RevampedArtworkLoader.attachSpringPress(binding.drillDownBackBtn, 0.92f)
@@ -463,10 +477,11 @@ class RevampedHubController(
                 existing != null && existing.knownStationCount >= 0 -> existing.knownStationCount
                 else -> reportedCount
             }
+            val effectiveIndexing = indexing && preservedCount <= 0 && existing?.liveStations.isNullOrEmpty()
 
             seriesMap[gid] = existing?.copy(
                 seriesName = title,
-                isIndexing = indexing,
+                isIndexing = effectiveIndexing,
                 logoUri = logoUri,
                 seriesSubEra = subEra.ifBlank { existing.seriesSubEra },
                 seriesFormat = format.ifBlank { existing.seriesFormat },
@@ -486,7 +501,7 @@ class RevampedHubController(
             ) ?: RevampedSeriesCatalog(
                 groupId = gid,
                 seriesName = title,
-                isIndexing = indexing,
+                isIndexing = effectiveIndexing,
                 logoUri = logoUri,
                 seriesSubEra = subEra,
                 seriesFormat = format,
@@ -573,6 +588,7 @@ class RevampedHubController(
                     val preservedStations = if (mapped.isNotEmpty() || !cur.isIndexing) mapped else cur.liveStations
                     val nextCount = if (preservedStations.isNotEmpty()) preservedStations.size else cur.knownStationCount
                     seriesMap[groupId] = cur.copy(
+                        isIndexing = if (preservedStations.isNotEmpty()) false else cur.isIndexing,
                         seriesSubEra = effectiveSubEra,
                         seriesFormat = effectiveFmt,
                         knownStationCount = nextCount,
@@ -795,10 +811,12 @@ class RevampedHubController(
         isResumed = true
         binding.hubAuroraBackground.resumeAnimation()
         binding.drillDownAuroraBackground.resumeAnimation()
+        resetSettingsRevealOnResume()
         if (activeTab == RevampedHubTab.HOME) {
             updateHeaderTitle(animate = false)
             refreshMarqueeStates(true)
         }
+        syncHeaderAlternator()
         syncProgressTicker()
         syncOnAirClockTicker()
     }
@@ -808,6 +826,8 @@ class RevampedHubController(
         binding.hubAuroraBackground.pauseAnimation()
         binding.drillDownAuroraBackground.pauseAnimation()
         refreshMarqueeStates(false)
+        headerAlternatorJob?.cancel()
+        headerAlternatorJob = null
         progressTickerJob?.cancel()
         progressTickerJob = null
         onAirClockJob?.cancel()
@@ -819,10 +839,193 @@ class RevampedHubController(
         pendingRenderJob = null
         miniPlayerArtJob?.cancel()
         miniPlayerArtJob = null
+        headerAlternatorJob?.cancel()
+        headerAlternatorJob = null
         progressTickerJob?.cancel()
         progressTickerJob = null
         onAirClockJob?.cancel()
         onAirClockJob = null
+    }
+
+    private fun launchSettingsWithCircularReveal() {
+        if (isLaunchingSettings) return
+        isLaunchingSettings = true
+
+        val interp = FastOutSlowInInterpolator()
+        val gear = binding.hubSettingsIcon
+        gear.animate().cancel()
+        gear.animate()
+            .rotation(120f)
+            .scaleX(0.90f)
+            .scaleY(0.90f)
+            .setDuration(130L)
+            .setInterpolator(interp)
+            .withEndAction {
+                gear.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(130L)
+                    .setInterpolator(interp)
+                    .start()
+            }
+            .start()
+
+        val overlay = binding.hubSettingsRevealOverlay
+        val root = binding.revampedHubRoot
+        val startIntent = Intent(context, SettingsActivity::class.java)
+
+        fun openSettingsNow() {
+            val activity = context as? Activity
+            if (activity != null) {
+                val opts = ActivityOptions.makeCustomAnimation(activity, android.R.anim.fade_in, 0)
+                activity.startActivity(startIntent, opts.toBundle())
+            } else {
+                context.startActivity(startIntent)
+            }
+        }
+
+        if (!overlay.isAttachedToWindow || root.width <= 0 || root.height <= 0) {
+            isLaunchingSettings = false
+            openSettingsNow()
+            return
+        }
+
+        val btnLoc = IntArray(2)
+        val rootLoc = IntArray(2)
+        binding.hubSettingsBtn.getLocationInWindow(btnLoc)
+        root.getLocationInWindow(rootLoc)
+        val cx = (btnLoc[0] - rootLoc[0]) + (binding.hubSettingsBtn.width / 2)
+        val cy = (btnLoc[1] - rootLoc[1]) + (binding.hubSettingsBtn.height / 2)
+        val startRadius = (binding.hubSettingsBtn.width * 0.45f).coerceAtLeast(16f * density)
+        val maxDx = max(cx, root.width - cx).toDouble()
+        val maxDy = max(cy, root.height - cy).toDouble()
+        val finalRadius = hypot(maxDx, maxDy).toFloat()
+
+        overlay.animate().cancel()
+        overlay.alpha = 1f
+        overlay.visibility = View.VISIBLE
+        val reveal = ViewAnimationUtils.createCircularReveal(overlay, cx, cy, startRadius, finalRadius).apply {
+            duration = 280L
+            interpolator = interp
+            addListener(object : AnimatorListenerAdapter() {
+                private var launched = false
+                override fun onAnimationEnd(animation: Animator) {
+                    if (launched) return
+                    launched = true
+                    openSettingsNow()
+                }
+            })
+        }
+        reveal.start()
+    }
+
+    private fun resetSettingsRevealOnResume() {
+        val overlay = binding.hubSettingsRevealOverlay
+        val gear = binding.hubSettingsIcon
+        val wasLaunching = isLaunchingSettings || overlay.visibility == View.VISIBLE || gear.rotation != 0f
+        isLaunchingSettings = false
+        if (!wasLaunching) return
+
+        val interp = FastOutSlowInInterpolator()
+        gear.animate().cancel()
+        gear.animate()
+            .rotation(0f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(240L)
+            .setInterpolator(interp)
+            .start()
+
+        if (overlay.visibility == View.VISIBLE) {
+            overlay.animate().cancel()
+            overlay.animate()
+                .alpha(0f)
+                .setDuration(220L)
+                .setInterpolator(interp)
+                .withEndAction {
+                    overlay.visibility = View.GONE
+                    overlay.alpha = 1f
+                }
+                .start()
+        }
+    }
+
+    private fun syncHeaderAlternator() {
+        val shouldAlternate = isResumed &&
+            activeTab == RevampedHubTab.HOME &&
+            binding.drillDownLayer.visibility != View.VISIBLE
+        if (!shouldAlternate) {
+            headerAlternatorJob?.cancel()
+            headerAlternatorJob = null
+            if (isShowingBrandHeader || binding.hubHeaderBrandStack.visibility == View.VISIBLE) {
+                isShowingBrandHeader = false
+                binding.hubHeaderBrandStack.animate().cancel()
+                binding.hubHeaderBrandStack.visibility = View.GONE
+                binding.hubHeaderBrandStack.alpha = 0f
+                binding.hubHeaderBrandStack.translationY = 0f
+                binding.hubHeaderTitle.animate().cancel()
+                binding.hubHeaderTitle.visibility = View.VISIBLE
+                binding.hubHeaderTitle.alpha = 1f
+                binding.hubHeaderTitle.translationY = 0f
+            }
+            return
+        }
+        if (headerAlternatorJob?.isActive == true) return
+        headerAlternatorJob = scope.launch {
+            while (isActive) {
+                val holdMs = if (isShowingBrandHeader) {
+                    RevampedHubLogic.HEADER_BRAND_DURATION_MS
+                } else {
+                    RevampedHubLogic.HEADER_GREETING_DURATION_MS
+                }
+                delay(holdMs)
+                if (!isResumed || activeTab != RevampedHubTab.HOME || binding.drillDownLayer.visibility == View.VISIBLE) {
+                    break
+                }
+                val showBrandNext = !isShowingBrandHeader
+                animateHeaderSlotSwap(showBrandNext)
+            }
+        }
+    }
+
+    private fun animateHeaderSlotSwap(showBrand: Boolean) {
+        isShowingBrandHeader = showBrand
+        val interp = FastOutSlowInInterpolator()
+        val shiftPx = 14f * density
+        val dur = RevampedHubLogic.HEADER_TRANSITION_MS
+
+        if (!showBrand) {
+            binding.hubHeaderTitle.text = RevampedHubLogic.greetingForHourOfDay(
+                Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+            )
+        }
+
+        val outgoing: View = if (showBrand) binding.hubHeaderTitle else binding.hubHeaderBrandStack
+        val incoming: View = if (showBrand) binding.hubHeaderBrandStack else binding.hubHeaderTitle
+
+        outgoing.animate().cancel()
+        incoming.animate().cancel()
+
+        outgoing.animate()
+            .alpha(0f)
+            .translationY(-shiftPx)
+            .setDuration(dur)
+            .setInterpolator(interp)
+            .withEndAction {
+                outgoing.visibility = View.GONE
+                outgoing.translationY = 0f
+            }
+            .start()
+
+        incoming.visibility = View.VISIBLE
+        incoming.alpha = 0f
+        incoming.translationY = shiftPx
+        incoming.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(dur)
+            .setInterpolator(interp)
+            .start()
     }
 
     private fun switchTab(tab: RevampedHubTab) {
@@ -833,6 +1036,7 @@ class RevampedHubController(
         activeTab = tab
 
         updateHeaderTitle(animate = true)
+        syncHeaderAlternator()
 
         // Material 3 directional horizontal slide synchronized with the spring-sliding tab capsule
         TransitionManager.endTransitions(binding.hubTabContentHost)
@@ -872,9 +1076,23 @@ class RevampedHubController(
             RevampedHubTab.RADIO -> context.getString(R.string.hub_tab_radio)
             RevampedHubTab.TRACKLIST -> context.getString(R.string.hub_tab_tracklist)
         }
+        if (activeTab != RevampedHubTab.HOME) {
+            isShowingBrandHeader = false
+            binding.hubHeaderBrandStack.animate().cancel()
+            binding.hubHeaderBrandStack.visibility = View.GONE
+            binding.hubHeaderBrandStack.alpha = 0f
+            binding.hubHeaderBrandStack.translationY = 0f
+            binding.hubHeaderTitle.visibility = View.VISIBLE
+            binding.hubHeaderTitle.translationY = 0f
+        } else if (isShowingBrandHeader) {
+            // Keep current brand display uninterrupted during Home tab redraws
+            binding.hubHeaderTitle.text = nextTitle
+            return
+        }
         if (binding.hubHeaderTitle.text.toString() == nextTitle) return
         if (!animate) {
             binding.hubHeaderTitle.text = nextTitle
+            binding.hubHeaderTitle.alpha = 1f
             return
         }
         binding.hubHeaderTitle.animate()
@@ -962,6 +1180,12 @@ class RevampedHubController(
         }
         renderFeaturedShows()
         syncOnAirClockTicker()
+        if (!homeFirstFrameDispatched && allSeries.isNotEmpty()) {
+            homeFirstFrameDispatched = true
+            binding.revampedHubRoot.post {
+                onHomeFirstFrameBound?.invoke()
+            }
+        }
     }
 
     /**
@@ -1170,18 +1394,14 @@ class RevampedHubController(
             artView: ImageView,
             signalIcon: ImageView,
             miniEq: RevampedMiniEqView,
+            titleView: TextView,
             line2View: TextView,
             line3View: TextView,
-            titleView: TextView,
-            hostView: TextView,
-            genreView: TextView,
             item: RevampedLiveStationItem?
         ) {
             if (item == null) {
                 card.visibility = View.INVISIBLE
                 miniEq.setAnimating(false)
-                line2View.visibility = View.GONE
-                line3View.visibility = View.GONE
                 line2View.isSelected = false
                 line3View.isSelected = false
                 return
@@ -1192,11 +1412,8 @@ class RevampedHubController(
             card.strokeWidth = ((if (isActive) 1.6f else 1f) * density).roundToInt().coerceAtLeast(1)
             card.setCardBackgroundColor(Color.parseColor(if (isActive) "#FBF8FF" else "#FAFFFFFF"))
 
-            titleView.text = item.stationName
-            hostView.text = RevampedHubLogic.formatHostLine(item.djHost, item.isTalkStation)
-            genreView.text = item.genre.ifBlank {
-                if (item.isTalkStation) "Talk Radio" else "Live Radio"
-            }
+            val (cleanStationName, _) = RevampedHubLogic.parseEpisodicStationTitle(item.stationName)
+            titleView.text = cleanStationName
 
             if (isActive) {
                 signalIcon.visibility = View.GONE
@@ -1208,47 +1425,34 @@ class RevampedHubController(
                 signalIcon.visibility = View.VISIBLE
             }
 
-            // Cap On Air pill maxWidth cleanly (~70% of artwork width) so it never spans edge-to-edge
-            fun applyPillMaxWidth(containerWidthPx: Int) {
-                if (containerWidthPx <= 0) return
-                val capPx = (containerWidthPx * 0.68f).roundToInt()
-                    .coerceIn((88f * density).roundToInt(), (128f * density).roundToInt())
-                if (line2View.maxWidth != capPx) line2View.maxWidth = capPx
-                if (line3View.maxWidth != capPx) line3View.maxWidth = capPx
-            }
-            if (artContainer.width > 0) {
-                applyPillMaxWidth(artContainer.width)
-            } else {
-                artContainer.post { applyPillMaxWidth(artContainer.width) }
-            }
-
+            // Footer Lines 2 & 3: Live Song/Show + Artist/Host (falling back cleanly to Genre + DJ/Host during breaks)
             val badge = resolveOnAirBadgeForStation(item, activeId)
+            val footerLine2: String
+            val footerLine3: String
             if (badge.isExpanded) {
-                if (line2View.text.toString() != badge.primaryLine) {
-                    line2View.text = badge.primaryLine
-                }
-                line2View.visibility = View.VISIBLE
-                line2View.isSelected = isResumed && activeTab == RevampedHubTab.HOME
-                activeMarqueeViews.add(line2View)
-
-                if (badge.secondaryLine.isNotBlank()) {
-                    if (line3View.text.toString() != badge.secondaryLine) {
-                        line3View.text = badge.secondaryLine
+                footerLine2 = badge.primaryLine
+                footerLine3 = badge.secondaryLine.ifBlank {
+                    item.djHost.ifBlank {
+                        item.genre.ifBlank { if (item.isTalkStation) "Talk Radio" else "Live Radio" }
                     }
-                    line3View.visibility = View.VISIBLE
-                    line3View.isSelected = isResumed && activeTab == RevampedHubTab.HOME
-                    activeMarqueeViews.add(line3View)
-                } else {
-                    line3View.visibility = View.GONE
-                    line3View.isSelected = false
                 }
             } else {
-                // Clean 1-line collapse during ads, DJ chatter, IDs, or breaks
-                line2View.visibility = View.GONE
-                line3View.visibility = View.GONE
-                line2View.isSelected = false
-                line3View.isSelected = false
+                footerLine2 = item.genre.ifBlank {
+                    if (item.isTalkStation) "Talk Radio" else "Live Radio"
+                }
+                footerLine3 = RevampedHubLogic.formatHostLine(item.djHost, item.isTalkStation)
             }
+            if (line2View.text.toString() != footerLine2) {
+                line2View.text = footerLine2
+            }
+            if (line3View.text.toString() != footerLine3) {
+                line3View.text = footerLine3
+            }
+            val allowMarquee = isResumed && activeTab == RevampedHubTab.HOME
+            line2View.isSelected = allowMarquee
+            line3View.isSelected = allowMarquee
+            activeMarqueeViews.add(line2View)
+            activeMarqueeViews.add(line3View)
 
             RevampedArtworkLoader.bindStationOrShowIcon(
                 imageView = artView,
@@ -1265,7 +1469,10 @@ class RevampedHubController(
                 mediaId = item.mediaId
             )
             RevampedArtworkLoader.attachSpringPress(card, 0.96f)
-            card.setOnClickListener { tuneLiveStation(item) }
+            card.setOnClickListener {
+                val tapBadge = resolveOnAirBadgeForStation(item, activeLiveStationId())
+                tuneLiveStation(item, tapBadge)
+            }
             card.setOnLongClickListener {
                 buildItemTargetForLiveStation(item)?.let { onCustomizeItem?.invoke(it) }
                 true
@@ -1278,8 +1485,6 @@ class RevampedHubController(
             rowBinding.tuneInLeftArt,
             rowBinding.tuneInLeftSignalIcon,
             rowBinding.tuneInLeftMiniEq,
-            rowBinding.tuneInLeftOnAirLine2,
-            rowBinding.tuneInLeftOnAirLine3,
             rowBinding.tuneInLeftTitle,
             rowBinding.tuneInLeftHost,
             rowBinding.tuneInLeftGenre,
@@ -1291,8 +1496,6 @@ class RevampedHubController(
             rowBinding.tuneInRightArt,
             rowBinding.tuneInRightSignalIcon,
             rowBinding.tuneInRightMiniEq,
-            rowBinding.tuneInRightOnAirLine2,
-            rowBinding.tuneInRightOnAirLine3,
             rowBinding.tuneInRightTitle,
             rowBinding.tuneInRightHost,
             rowBinding.tuneInRightGenre,
@@ -1460,20 +1663,12 @@ class RevampedHubController(
                 )
             )
             val preview = series.liveStations.take(6).map { st ->
-                RevampedGridCard(
-                    stableKey = "radio|${st.mediaId}",
-                    title = st.stationName,
-                    subtitle = st.subtitle,
-                    seriesName = st.seriesName,
-                    iconUri = st.iconUri,
-                    fallbackIconRes = if (st.isTalkStation) R.drawable.ic_revamped_mic_20 else R.drawable.ic_revamped_radio_20,
-                    showLiveDot = true,
+                buildRadioGridCard(
+                    stablePrefix = "radio",
+                    st = st,
+                    series = series,
                     isActive = activeId == st.mediaId,
-                    isPlaying = playing,
-                    payload = st,
-                    seriesSubEra = st.seriesSubEra.ifBlank { series.seriesSubEra },
-                    seriesFormat = st.seriesFormat.ifBlank { series.seriesFormat },
-                    mediaId = st.mediaId
+                    isPlaying = playing
                 )
             }
             appendPairs(rows, "radio_${series.groupId}", preview)
@@ -1516,20 +1711,12 @@ class RevampedHubController(
                 )
                 val primaryPool = series.musicStations.ifEmpty { series.clubMixes + series.ambientCollections }
                 val preview = primaryPool.take(6).map { st ->
-                    RevampedGridCard(
-                        stableKey = "tlm|${st.stationBrowseId}",
-                        title = st.stationName,
-                        subtitle = st.subtitle,
-                        seriesName = st.seriesName,
-                        iconUri = st.iconUri,
-                        fallbackIconRes = R.drawable.ic_revamped_music_note_20,
-                        showLiveDot = false,
+                    buildTracklistMusicGridCard(
+                        stablePrefix = "tlm",
+                        st = st,
+                        series = series,
                         isActive = activeStId == st.rawStationId,
-                        isPlaying = playing,
-                        payload = st,
-                        seriesSubEra = st.seriesSubEra.ifBlank { series.seriesSubEra },
-                        seriesFormat = st.seriesFormat.ifBlank { series.seriesFormat },
-                        mediaId = st.rawStationId
+                        isPlaying = playing
                     )
                 }
                 appendPairs(rows, "tlm_${series.groupId}", preview)
@@ -1566,24 +1753,12 @@ class RevampedHubController(
                     )
                 )
                 val preview = series.allShows.take(6).map { show ->
-                    RevampedGridCard(
-                        stableKey = "tls|${show.showBrowseId}",
-                        title = show.title,
-                        subtitle = RevampedHubLogic.formatShowCardSubtitle(
-                            isPodcast = show.isPodcast,
-                            networkLabel = show.networkLabel,
-                            episodeCount = show.episodeCount
-                        ),
-                        seriesName = show.seriesName,
-                        iconUri = show.iconUri,
-                        fallbackIconRes = if (show.isPodcast) R.drawable.ic_revamped_mic_20 else R.drawable.ic_revamped_radio_20,
-                        showLiveDot = false,
+                    buildShowGridCard(
+                        stablePrefix = "tls",
+                        show = show,
+                        series = series,
                         isActive = activeShowId == show.showBrowseId,
-                        isPlaying = playing,
-                        payload = show,
-                        seriesSubEra = show.seriesSubEra.ifBlank { series.seriesSubEra },
-                        seriesFormat = show.seriesFormat.ifBlank { series.seriesFormat },
-                        mediaId = show.showBrowseId
+                        isPlaying = playing
                     )
                 }
                 appendPairs(rows, "tls_${series.groupId}", preview)
@@ -1614,6 +1789,7 @@ class RevampedHubController(
                 anchorView = anchorView,
                 underlyingView = binding.hubMainLayer
             )
+            syncHeaderAlternator()
         }
         binding.drillDownRecycler.scrollToPosition(0)
     }
@@ -1624,12 +1800,131 @@ class RevampedHubController(
         RevampedMotionHelper.animateAnchoredClose(
             overlay = binding.drillDownLayer,
             underlyingView = binding.hubMainLayer
-        ) {}
+        ) {
+            syncHeaderAlternator()
+        }
+    }
+
+    private fun buildRadioGridCard(
+        stablePrefix: String,
+        st: RevampedLiveStationItem,
+        series: RevampedSeriesCatalog,
+        isActive: Boolean,
+        isPlaying: Boolean
+    ): RevampedGridCard {
+        val (cleanTitle, isEpisodic) = RevampedHubLogic.parseEpisodicStationTitle(st.stationName)
+        val genreLine = st.genre.ifBlank {
+            if (st.isTalkStation) "Talk Radio" else "Live Radio"
+        }
+        val hostLine = RevampedHubLogic.formatHostLine(st.djHost, st.isTalkStation)
+        return RevampedGridCard(
+            stableKey = "$stablePrefix|${st.mediaId}",
+            title = cleanTitle,
+            subtitle = genreLine,
+            metaLine = hostLine,
+            seriesName = st.seriesName,
+            iconUri = st.iconUri,
+            fallbackIconRes = if (st.isTalkStation) R.drawable.ic_revamped_mic_20 else R.drawable.ic_revamped_radio_20,
+            showLiveDot = false,
+            isEpisodic = isEpisodic,
+            activeBadgeText = "On Air",
+            isActive = isActive,
+            isPlaying = isPlaying,
+            payload = st,
+            seriesSubEra = st.seriesSubEra.ifBlank { series.seriesSubEra },
+            seriesFormat = st.seriesFormat.ifBlank { series.seriesFormat },
+            mediaId = st.mediaId
+        )
+    }
+
+    private fun buildTracklistMusicGridCard(
+        stablePrefix: String,
+        st: RevampedTracklistStationItem,
+        series: RevampedSeriesCatalog,
+        isActive: Boolean,
+        isPlaying: Boolean
+    ): RevampedGridCard {
+        val (cleanTitle, isEpisodic) = RevampedHubLogic.parseEpisodicStationTitle(st.stationName)
+        val genreLine = RevampedHubLogic.formatGenreTitleCase(st.genre).ifBlank {
+            when (st.sectionKind) {
+                "MIX" -> "Club Mix"
+                "AMBIENT" -> "Ambient"
+                else -> "Music"
+            }
+        }
+        val trackCountLine = if (st.trackCount > 0) {
+            if (st.trackCount == 1) "1 Track" else "${st.trackCount} Tracks"
+        } else {
+            st.subtitle
+        }
+        return RevampedGridCard(
+            stableKey = "$stablePrefix|${st.stationBrowseId}",
+            title = cleanTitle,
+            subtitle = genreLine,
+            metaLine = trackCountLine,
+            seriesName = st.seriesName,
+            iconUri = st.iconUri,
+            fallbackIconRes = R.drawable.ic_revamped_music_note_20,
+            showLiveDot = false,
+            isEpisodic = isEpisodic,
+            activeBadgeText = "Playing",
+            isActive = isActive,
+            isPlaying = isPlaying,
+            payload = st,
+            seriesSubEra = st.seriesSubEra.ifBlank { series.seriesSubEra },
+            seriesFormat = st.seriesFormat.ifBlank { series.seriesFormat },
+            mediaId = st.rawStationId
+        )
+    }
+
+    private fun buildShowGridCard(
+        stablePrefix: String,
+        show: RevampedShowItem,
+        series: RevampedSeriesCatalog,
+        isActive: Boolean,
+        isPlaying: Boolean,
+        includeRuntime: Boolean = show.totalDurationSec > 0
+    ): RevampedGridCard {
+        val (cleanTitle, isEpisodic) = RevampedHubLogic.parseEpisodicStationTitle(show.title)
+        val hostOrNetwork = if (show.host.isNotBlank()) {
+            RevampedHubLogic.formatHostLine(show.host, isTalkStation = true)
+        } else {
+            show.networkLabel.ifBlank {
+                if (show.isPodcast) "Podcast Series" else "Talk Radio"
+            }
+        }
+        val epMeta = RevampedHubLogic.formatShowCardSubtitle(
+            isPodcast = show.isPodcast,
+            networkLabel = show.networkLabel,
+            episodeCount = show.episodeCount,
+            totalDurationSec = show.totalDurationSec,
+            includeRuntime = includeRuntime
+        )
+        return RevampedGridCard(
+            stableKey = "$stablePrefix|${show.showBrowseId}",
+            title = cleanTitle,
+            subtitle = hostOrNetwork,
+            metaLine = epMeta,
+            seriesName = show.seriesName,
+            iconUri = show.iconUri,
+            fallbackIconRes = if (show.isPodcast) R.drawable.ic_revamped_mic_20 else R.drawable.ic_revamped_radio_20,
+            showLiveDot = false,
+            isEpisodic = isEpisodic,
+            activeBadgeText = "Playing",
+            isActive = isActive,
+            isPlaying = isPlaying,
+            payload = show,
+            seriesSubEra = show.seriesSubEra.ifBlank { series.seriesSubEra },
+            seriesFormat = show.seriesFormat.ifBlank { series.seriesFormat },
+            mediaId = show.showBrowseId
+        )
     }
 
     private fun renderDrillDown(groupId: String, mode: RevampedDrillDownMode) {
         val series = seriesMap[groupId] ?: return
-        binding.drillDownTitle.text = series.seriesName
+        val (cleanSeriesTitle, modeTag) = RevampedHubLogic.parseSeriesHeaderTitleAndTag(series.seriesName)
+        val tagPrefix = if (modeTag.isNotEmpty()) "$modeTag • " else ""
+        binding.drillDownTitle.text = cleanSeriesTitle
 
         val rows = ArrayList<RevampedFeedRow>()
         val playing = currentPlaybackState.isPlaying
@@ -1637,23 +1932,15 @@ class RevampedHubController(
         when (mode) {
             RevampedDrillDownMode.RADIO -> {
                 val count = series.liveStations.size
-                binding.drillDownSubtitle.text = "Live Radio • $count ${if (count == 1) "Station" else "Stations"}"
+                binding.drillDownSubtitle.text = "${tagPrefix}Live Radio • $count ${if (count == 1) "Station" else "Stations"}"
                 val activeId = activeLiveStationId()
                 val cards = series.liveStations.map { st ->
-                    RevampedGridCard(
-                        stableKey = "dd_r|${st.mediaId}",
-                        title = st.stationName,
-                        subtitle = st.subtitle,
-                        seriesName = st.seriesName,
-                        iconUri = st.iconUri,
-                        fallbackIconRes = if (st.isTalkStation) R.drawable.ic_revamped_mic_20 else R.drawable.ic_revamped_radio_20,
-                        showLiveDot = true,
+                    buildRadioGridCard(
+                        stablePrefix = "dd_r",
+                        st = st,
+                        series = series,
                         isActive = activeId == st.mediaId,
-                        isPlaying = playing,
-                        payload = st,
-                        seriesSubEra = st.seriesSubEra.ifBlank { series.seriesSubEra },
-                        seriesFormat = st.seriesFormat.ifBlank { series.seriesFormat },
-                        mediaId = st.mediaId
+                        isPlaying = playing
                     )
                 }
                 appendPairs(rows, "dd_radio_$groupId", cards)
@@ -1661,24 +1948,16 @@ class RevampedHubController(
 
             RevampedDrillDownMode.TRACKLIST_MUSIC -> {
                 val total = series.musicStations.size + series.clubMixes.size + series.ambientCollections.size
-                binding.drillDownSubtitle.text = "Tracklist • $total ${if (total == 1) "Station" else "Stations"}"
+                binding.drillDownSubtitle.text = "${tagPrefix}Tracklist • $total ${if (total == 1) "Station" else "Stations"}"
                 val activeStId = activeTracklistStationId()
                 if (series.musicStations.isNotEmpty()) {
                     val cards = series.musicStations.map { st ->
-                        RevampedGridCard(
-                            stableKey = "dd_m|${st.stationBrowseId}",
-                            title = st.stationName,
-                            subtitle = st.subtitle,
-                            seriesName = st.seriesName,
-                            iconUri = st.iconUri,
-                            fallbackIconRes = R.drawable.ic_revamped_music_note_20,
-                            showLiveDot = false,
+                        buildTracklistMusicGridCard(
+                            stablePrefix = "dd_m",
+                            st = st,
+                            series = series,
                             isActive = activeStId == st.rawStationId,
-                            isPlaying = playing,
-                            payload = st,
-                            seriesSubEra = st.seriesSubEra.ifBlank { series.seriesSubEra },
-                            seriesFormat = st.seriesFormat.ifBlank { series.seriesFormat },
-                            mediaId = st.rawStationId
+                            isPlaying = playing
                         )
                     }
                     appendPairs(rows, "dd_music_$groupId", cards)
@@ -1695,20 +1974,12 @@ class RevampedHubController(
                         )
                     )
                     val cards = series.clubMixes.map { st ->
-                        RevampedGridCard(
-                            stableKey = "dd_mix|${st.stationBrowseId}",
-                            title = st.stationName,
-                            subtitle = st.subtitle,
-                            seriesName = st.seriesName,
-                            iconUri = st.iconUri,
-                            fallbackIconRes = R.drawable.ic_revamped_music_note_20,
-                            showLiveDot = false,
+                        buildTracklistMusicGridCard(
+                            stablePrefix = "dd_mix",
+                            st = st,
+                            series = series,
                             isActive = activeStId == st.rawStationId,
-                            isPlaying = playing,
-                            payload = st,
-                            seriesSubEra = st.seriesSubEra.ifBlank { series.seriesSubEra },
-                            seriesFormat = st.seriesFormat.ifBlank { series.seriesFormat },
-                            mediaId = st.rawStationId
+                            isPlaying = playing
                         )
                     }
                     appendPairs(rows, "dd_mix_$groupId", cards)
@@ -1725,20 +1996,12 @@ class RevampedHubController(
                         )
                     )
                     val cards = series.ambientCollections.map { st ->
-                        RevampedGridCard(
-                            stableKey = "dd_amb|${st.stationBrowseId}",
-                            title = st.stationName,
-                            subtitle = st.subtitle,
-                            seriesName = st.seriesName,
-                            iconUri = st.iconUri,
-                            fallbackIconRes = R.drawable.ic_revamped_music_note_20,
-                            showLiveDot = false,
+                        buildTracklistMusicGridCard(
+                            stablePrefix = "dd_amb",
+                            st = st,
+                            series = series,
                             isActive = activeStId == st.rawStationId,
-                            isPlaying = playing,
-                            payload = st,
-                            seriesSubEra = st.seriesSubEra.ifBlank { series.seriesSubEra },
-                            seriesFormat = st.seriesFormat.ifBlank { series.seriesFormat },
-                            mediaId = st.rawStationId
+                            isPlaying = playing
                         )
                     }
                     appendPairs(rows, "dd_amb_$groupId", cards)
@@ -1752,7 +2015,7 @@ class RevampedHubController(
                     series.podcastShows.isNotEmpty() -> "Podcasts"
                     else -> "Talk Radio"
                 }
-                binding.drillDownSubtitle.text = "$label • $totalShows ${if (totalShows == 1) "Show" else "Shows"}"
+                binding.drillDownSubtitle.text = "$tagPrefix$label • $totalShows ${if (totalShows == 1) "Show" else "Shows"}"
                 val activeShowId = activeTracklistShowBrowseId()
 
                 if (series.talkShows.isNotEmpty()) {
@@ -1766,24 +2029,13 @@ class RevampedHubController(
                         )
                     )
                     val cards = series.talkShows.map { show ->
-                        RevampedGridCard(
-                            stableKey = "dd_talk|${show.showBrowseId}",
-                            title = show.title,
-                            subtitle = RevampedHubLogic.formatShowCardSubtitle(
-                                isPodcast = false,
-                                networkLabel = show.networkLabel,
-                                episodeCount = show.episodeCount
-                            ),
-                            seriesName = show.seriesName,
-                            iconUri = show.iconUri,
-                            fallbackIconRes = R.drawable.ic_revamped_radio_20,
-                            showLiveDot = false,
+                        buildShowGridCard(
+                            stablePrefix = "dd_talk",
+                            show = show,
+                            series = series,
                             isActive = activeShowId == show.showBrowseId,
                             isPlaying = playing,
-                            payload = show,
-                            seriesSubEra = show.seriesSubEra.ifBlank { series.seriesSubEra },
-                            seriesFormat = show.seriesFormat.ifBlank { series.seriesFormat },
-                            mediaId = show.showBrowseId
+                            includeRuntime = false
                         )
                     }
                     appendPairs(rows, "dd_talk_$groupId", cards)
@@ -1801,26 +2053,13 @@ class RevampedHubController(
                         )
                     )
                     val cards = series.podcastShows.map { show ->
-                        RevampedGridCard(
-                            stableKey = "dd_pod|${show.showBrowseId}",
-                            title = show.title,
-                            subtitle = RevampedHubLogic.formatShowCardSubtitle(
-                                isPodcast = true,
-                                networkLabel = show.networkLabel,
-                                episodeCount = show.episodeCount,
-                                totalDurationSec = show.totalDurationSec,
-                                includeRuntime = true
-                            ),
-                            seriesName = show.seriesName,
-                            iconUri = show.iconUri,
-                            fallbackIconRes = R.drawable.ic_revamped_mic_20,
-                            showLiveDot = false,
+                        buildShowGridCard(
+                            stablePrefix = "dd_pod",
+                            show = show,
+                            series = series,
                             isActive = activeShowId == show.showBrowseId,
                             isPlaying = playing,
-                            payload = show,
-                            seriesSubEra = show.seriesSubEra.ifBlank { series.seriesSubEra },
-                            seriesFormat = show.seriesFormat.ifBlank { series.seriesFormat },
-                            mediaId = show.showBrowseId
+                            includeRuntime = true
                         )
                     }
                     appendPairs(rows, "dd_pod_$groupId", cards)
@@ -2072,7 +2311,10 @@ class RevampedHubController(
         scheduleRenderVisibleSurfaces()
     }
 
-    private fun tuneLiveStation(station: RevampedLiveStationItem) {
+    private fun tuneLiveStation(
+        station: RevampedLiveStationItem,
+        syncBadge: LiveOnAirBadgeState? = null
+    ) {
         musicServiceConnection.sendCommand(
             "setActiveStationGroupId",
             Bundle().apply {
@@ -2085,6 +2327,11 @@ class RevampedHubController(
             Bundle().apply {
                 putString("stationGroupId", station.groupId)
                 putString("groupName", station.seriesName)
+                if (syncBadge != null && syncBadge.isExpanded) {
+                    putString(TracklistContract.EXTRA_SYNC_TRACK_TITLE, syncBadge.primaryLine)
+                    putString(TracklistContract.EXTRA_SYNC_TRACK_ARTIST, syncBadge.secondaryLine)
+                    putLong(TracklistContract.EXTRA_SYNC_OFFSET_MS, syncBadge.offsetMs)
+                }
             }
         )
     }

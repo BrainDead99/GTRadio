@@ -231,6 +231,10 @@ class SettingsActivity : AppCompatActivity(), PreferenceFragmentCompat.OnPrefere
             setTheme(skinTokens.settingsThemeOverlayRes)
         }
         super.onCreate(savedInstanceState)
+        if (appliedSkin == BuiltInSkin.REVAMPED && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, android.R.anim.fade_in, 0)
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, android.R.anim.fade_out)
+        }
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
         if (appliedSkin == BuiltInSkin.REVAMPED) {

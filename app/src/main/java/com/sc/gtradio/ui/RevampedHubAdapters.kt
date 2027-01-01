@@ -8,13 +8,14 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
-import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.widget.ImageViewCompat
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.card.MaterialCardView
 import com.sc.gtradio.R
+import kotlin.math.roundToInt
 import com.sc.gtradio.databinding.ItemRevampedFeedEyebrowBinding
 import com.sc.gtradio.databinding.ItemRevampedFeedMorePillBinding
 import com.sc.gtradio.databinding.ItemRevampedFeedSectionHeaderBinding
@@ -108,7 +109,8 @@ class RevampedLibraryCardsAdapter(
             }
             binding.libraryCardTitle.text = item.seriesName
             val count = item.displayStationCount
-            if (item.isIndexing) {
+            val stillIndexing = item.isIndexing && item.liveStations.isEmpty() && count <= 0
+            if (stillIndexing) {
                 binding.libraryCardSubtitle.text = "Indexing..."
                 binding.libraryCardIndexingSpinner.visibility = View.VISIBLE
             } else if (count < 0) {
@@ -339,8 +341,6 @@ class RevampedFeedAdapter(
         private var rightCard: RevampedGridCard? = null
 
         init {
-            RevampedArtworkLoader.applyRoundedCornerClip(binding.cardLeftIcon, 12f)
-            RevampedArtworkLoader.applyRoundedCornerClip(binding.cardRightIcon, 12f)
             RevampedArtworkLoader.attachSpringPress(binding.cardLeft, 0.96f)
             RevampedArtworkLoader.attachSpringPress(binding.cardRight, 0.96f)
             binding.cardLeft.setOnClickListener { v -> leftCard?.let { onCardClicked(it, v) } }
@@ -359,24 +359,32 @@ class RevampedFeedAdapter(
             leftCard = row.left
             rightCard = row.right
             bindSingleCard(
-                container = binding.cardLeft,
+                cardView = binding.cardLeft,
+                artContainer = binding.cardLeftArtContainer,
                 iconView = binding.cardLeftIcon,
+                episodicPill = binding.cardLeftEpisodicPill,
+                activePill = binding.cardLeftActivePill,
+                miniEq = binding.cardLeftMiniEq,
+                activeBadgeText = binding.cardLeftActiveBadgeText,
                 titleView = binding.cardLeftTitle,
                 subtitleView = binding.cardLeftSubtitle,
-                liveDot = binding.cardLeftLiveDot,
-                miniEq = binding.cardLeftMiniEq,
+                metaView = binding.cardLeftMeta,
                 card = row.left,
                 scope = imageScope
             )
             if (row.right != null) {
                 binding.cardRight.visibility = View.VISIBLE
                 bindSingleCard(
-                    container = binding.cardRight,
+                    cardView = binding.cardRight,
+                    artContainer = binding.cardRightArtContainer,
                     iconView = binding.cardRightIcon,
+                    episodicPill = binding.cardRightEpisodicPill,
+                    activePill = binding.cardRightActivePill,
+                    miniEq = binding.cardRightMiniEq,
+                    activeBadgeText = binding.cardRightActiveBadgeText,
                     titleView = binding.cardRightTitle,
                     subtitleView = binding.cardRightSubtitle,
-                    liveDot = binding.cardRightLiveDot,
-                    miniEq = binding.cardRightMiniEq,
+                    metaView = binding.cardRightMeta,
                     card = row.right,
                     scope = imageScope
                 )
@@ -385,21 +393,24 @@ class RevampedFeedAdapter(
                 binding.cardRightMiniEq.setAnimating(false)
             }
         }
+
         fun bindActiveStateOnly(row: RevampedFeedRow.CardPair) {
             leftCard = row.left
             rightCard = row.right
             bindSingleCardActiveState(
-                container = binding.cardLeft,
-                liveDot = binding.cardLeftLiveDot,
+                cardView = binding.cardLeft,
+                activePill = binding.cardLeftActivePill,
                 miniEq = binding.cardLeftMiniEq,
+                activeBadgeText = binding.cardLeftActiveBadgeText,
                 card = row.left
             )
             if (row.right != null) {
                 binding.cardRight.visibility = View.VISIBLE
                 bindSingleCardActiveState(
-                    container = binding.cardRight,
-                    liveDot = binding.cardRightLiveDot,
+                    cardView = binding.cardRight,
+                    activePill = binding.cardRightActivePill,
                     miniEq = binding.cardRightMiniEq,
+                    activeBadgeText = binding.cardRightActiveBadgeText,
                     card = row.right
                 )
             } else {
@@ -421,38 +432,47 @@ class RevampedFeedAdapter(
         private const val TYPE_EMPTY = 7
 
         fun bindSingleCardActiveState(
-            container: LinearLayout,
-            liveDot: View,
+            cardView: MaterialCardView,
+            activePill: View,
             miniEq: RevampedMiniEqView,
+            activeBadgeText: TextView,
             card: RevampedGridCard
         ) {
-            container.setBackgroundResource(
-                if (card.isActive) R.drawable.bg_revamped_card_active else R.drawable.bg_revamped_card_idle
-            )
+            val density = cardView.resources.displayMetrics.density
+            cardView.strokeColor = Color.parseColor(if (card.isActive) "#8B5CF6" else "#E9D5FF")
+            cardView.strokeWidth = ((if (card.isActive) 1.7f else 1f) * density).roundToInt().coerceAtLeast(1)
+            cardView.setCardBackgroundColor(Color.parseColor(if (card.isActive) "#FBF8FF" else "#FAFFFFFF"))
             if (card.isActive) {
-                liveDot.visibility = View.GONE
-                miniEq.visibility = View.VISIBLE
+                activePill.visibility = View.VISIBLE
+                activeBadgeText.text = card.activeBadgeText
                 miniEq.setAnimating(card.isPlaying)
             } else {
-                miniEq.visibility = View.GONE
+                activePill.visibility = View.GONE
                 miniEq.setAnimating(false)
-                liveDot.visibility = if (card.showLiveDot) View.VISIBLE else View.GONE
             }
         }
 
         fun bindSingleCard(
-            container: LinearLayout,
+            cardView: MaterialCardView,
+            artContainer: View,
             iconView: ImageView,
+            episodicPill: View,
+            activePill: View,
+            miniEq: RevampedMiniEqView,
+            activeBadgeText: TextView,
             titleView: TextView,
             subtitleView: TextView,
-            liveDot: View,
-            miniEq: RevampedMiniEqView,
+            metaView: TextView,
             card: RevampedGridCard,
             scope: CoroutineScope
         ) {
-            bindSingleCardActiveState(container, liveDot, miniEq, card)
+            bindSingleCardActiveState(cardView, activePill, miniEq, activeBadgeText, card)
             titleView.text = card.title
             subtitleView.text = card.subtitle
+            subtitleView.visibility = if (card.subtitle.isBlank()) View.GONE else View.VISIBLE
+            metaView.text = card.metaLine
+            metaView.visibility = if (card.metaLine.isBlank()) View.GONE else View.VISIBLE
+            episodicPill.visibility = if (card.isEpisodic) View.VISIBLE else View.GONE
 
             RevampedArtworkLoader.bindStationOrShowIcon(
                 imageView = iconView,
@@ -461,11 +481,12 @@ class RevampedFeedAdapter(
                 seriesName = card.seriesName,
                 label = card.title,
                 fallbackRes = card.fallbackIconRes,
-                maxDimPx = RevampedArtworkLoader.TARGET_TILE_DIM_PX,
+                maxDimPx = 320,
+                isWideHeader = true,
+                backingContainer = artContainer,
                 seriesSubEra = card.seriesSubEra,
                 seriesFormat = card.seriesFormat,
-                mediaId = card.mediaId,
-                cornerRadiusDp = 12f
+                mediaId = card.mediaId
             )
         }
 
@@ -475,10 +496,12 @@ class RevampedFeedAdapter(
             return oldCard.stableKey == newCard.stableKey &&
                 oldCard.title == newCard.title &&
                 oldCard.subtitle == newCard.subtitle &&
+                oldCard.metaLine == newCard.metaLine &&
                 oldCard.seriesName == newCard.seriesName &&
                 oldCard.iconUri == newCard.iconUri &&
                 oldCard.fallbackIconRes == newCard.fallbackIconRes &&
-                oldCard.showLiveDot == newCard.showLiveDot &&
+                oldCard.isEpisodic == newCard.isEpisodic &&
+                oldCard.activeBadgeText == newCard.activeBadgeText &&
                 oldCard.seriesSubEra == newCard.seriesSubEra &&
                 oldCard.seriesFormat == newCard.seriesFormat &&
                 oldCard.mediaId == newCard.mediaId

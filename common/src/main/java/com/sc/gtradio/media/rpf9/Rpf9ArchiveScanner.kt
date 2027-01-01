@@ -21,7 +21,13 @@ import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.Inflater
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
 
 /**
  * Unique clip identity across intact (Mode 1), modular `.rpf` (Mode 2), and loose `ADAT` (Mode 3) sources.
@@ -1642,6 +1648,7 @@ object Rpf9ArchiveScanner {
                 val tC = SystemClock.uptimeMillis()
                 var syntheticIdx = 1000
                 val groupHintToIdx = HashMap<String, Int>(128)
+                val tasks = ArrayList<Triple<Int, Rpf9PackFile, Int>>(source.packFiles.size)
                 for ((fileIdx, pf) in source.packFiles.withIndex()) {
                     val normPack = normalizeOptionalPackHint(pf.packName)
                     val logicalIdx = if (normPack != null) {
@@ -1655,35 +1662,97 @@ object Rpf9ArchiveScanner {
                         // Hex-named .rpf or flat loose ADAT with no meaningful folder/pack hint
                         syntheticIdx++
                     }
-                    try {
-                        context.contentResolver.openFileDescriptor(pf.uri, "r")?.use { pfd ->
-                            FileInputStream(pfd.fileDescriptor).use { pfis ->
-                                val pch = pfis.channel
-                                if (pf.kind == Rpf9EntryFileKind.LOOSE_ADAT) {
-                                    hopBytesRead += scanLooseAdatChannel(
-                                        channel = pch,
-                                        fileIndex = fileIdx,
-                                        logicalRpfIdx = logicalIdx,
-                                        streamedOut = streamedAdats,
-                                        bankOut = bankAdats
-                                    )
-                                } else {
-                                    hopBytesRead += scanSingleChannelFastHop(
-                                        channel = pch,
-                                        fileSize = pch.size(),
-                                        startOffset = 0L,
-                                        fileIndex = fileIdx,
-                                        fixedRpfIndex = logicalIdx,
-                                        parseAllBanks = true,
-                                        radioBankRpfIndices = emptySet(),
-                                        streamedOut = streamedAdats,
-                                        bankOut = bankAdats
-                                    )
+                    tasks.add(Triple(fileIdx, pf, logicalIdx))
+                }
+
+                // Parallelize loose ADAT / modular header reads across a bounded 5-worker IO pool
+                // so 2,000+ loose ADAT SAF opens finish ~4-5x faster without exceeding Android FD limits.
+                val workerCount = if (source.sourceMode == Rpf9SourceMode.LOOSE_ADAT || tasks.size >= 8) 5 else 1
+                if (workerCount > 1 && tasks.size > 1) {
+                    val totalBytesAtomic = AtomicLong(0L)
+                    @OptIn(ExperimentalCoroutinesApi::class)
+                    val scanPool = Dispatchers.IO.limitedParallelism(workerCount)
+                    val chunkSize = ((tasks.size + workerCount * 4 - 1) / (workerCount * 4)).coerceAtLeast(1)
+                    val perChunkResults = runBlocking {
+                        tasks.chunked(chunkSize).map { chunk ->
+                            async(scanPool) {
+                                val localStreamed = ArrayList<Rpf9AdatParser.AdatSummary>(chunk.size)
+                                val localBanks = ArrayList<Rpf9AdatParser.AdatSummary>(4)
+                                var localBytes = 0L
+                                for ((fileIdx, pf, logicalIdx) in chunk) {
+                                    try {
+                                        context.contentResolver.openFileDescriptor(pf.uri, "r")?.use { pfd ->
+                                            FileInputStream(pfd.fileDescriptor).use { pfis ->
+                                                val pch = pfis.channel
+                                                localBytes += if (pf.kind == Rpf9EntryFileKind.LOOSE_ADAT) {
+                                                    scanLooseAdatChannel(
+                                                        channel = pch,
+                                                        fileIndex = fileIdx,
+                                                        logicalRpfIdx = logicalIdx,
+                                                        streamedOut = localStreamed,
+                                                        bankOut = localBanks
+                                                    )
+                                                } else {
+                                                    scanSingleChannelFastHop(
+                                                        channel = pch,
+                                                        fileSize = pch.size(),
+                                                        startOffset = 0L,
+                                                        fileIndex = fileIdx,
+                                                        fixedRpfIndex = logicalIdx,
+                                                        parseAllBanks = true,
+                                                        radioBankRpfIndices = emptySet(),
+                                                        streamedOut = localStreamed,
+                                                        bankOut = localBanks
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    } catch (e: Exception) {
+                                        GTRadioLogger.log("[RPF9] Skipping unreadable audio file idx=$fileIdx ('${pf.packName}')", e)
+                                    }
+                                }
+                                totalBytesAtomic.addAndGet(localBytes)
+                                localStreamed to localBanks
+                            }
+                        }.awaitAll()
+                    }
+                    hopBytesRead += totalBytesAtomic.get()
+                    for ((chunkStreamed, chunkBanks) in perChunkResults) {
+                        streamedAdats.addAll(chunkStreamed)
+                        bankAdats.addAll(chunkBanks)
+                    }
+                } else {
+                    for ((fileIdx, pf, logicalIdx) in tasks) {
+                        try {
+                            context.contentResolver.openFileDescriptor(pf.uri, "r")?.use { pfd ->
+                                FileInputStream(pfd.fileDescriptor).use { pfis ->
+                                    val pch = pfis.channel
+                                    if (pf.kind == Rpf9EntryFileKind.LOOSE_ADAT) {
+                                        hopBytesRead += scanLooseAdatChannel(
+                                            channel = pch,
+                                            fileIndex = fileIdx,
+                                            logicalRpfIdx = logicalIdx,
+                                            streamedOut = streamedAdats,
+                                            bankOut = bankAdats
+                                        )
+                                    } else {
+                                        hopBytesRead += scanSingleChannelFastHop(
+                                            channel = pch,
+                                            fileSize = pch.size(),
+                                            startOffset = 0L,
+                                            fileIndex = fileIdx,
+                                            fixedRpfIndex = logicalIdx,
+                                            parseAllBanks = true,
+                                            radioBankRpfIndices = emptySet(),
+                                            streamedOut = streamedAdats,
+                                            bankOut = bankAdats
+                                        )
+                                    }
                                 }
                             }
+                        } catch (e: Exception) {
+                            GTRadioLogger.log("[RPF9] Skipping unreadable audio file idx=$fileIdx ('${pf.packName}')", e)
                         }
-                    } catch (e: Exception) {
-                        GTRadioLogger.log("[RPF9] Skipping unreadable audio file idx=$fileIdx ('${pf.packName}')", e)
                     }
                 }
                 stepCMs = SystemClock.uptimeMillis() - tC

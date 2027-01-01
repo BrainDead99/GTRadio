@@ -151,6 +151,7 @@ class GroupList : Fragment() {
                         showLoadingOverlay(false)
                         binding.textviewNogroups.visibility = View.VISIBLE
                         binding.sadFaceIcon.visibility = View.VISIBLE
+                        (activity as? MainActivity)?.notifyHubFirstFrameReady()
                     }
                 } else {
                     isFolderScanPending = false
@@ -178,8 +179,14 @@ class GroupList : Fragment() {
                         hubRoot.visibility = View.VISIBLE
                         if (!revampedHubRevealed) {
                             revampedHubRevealed = true
-                            hubRoot.alpha = 0f
-                            hubRoot.animate().alpha(1f).setDuration(220L).start()
+                            val splashCovering = (activity as? MainActivity)?.isSplashOverlayShowing() == true
+                            if (splashCovering) {
+                                // Stage 2 splash cross-fades directly into the loaded Hub with zero white gap
+                                hubRoot.alpha = 1f
+                            } else {
+                                hubRoot.alpha = 0f
+                                hubRoot.animate().alpha(1f).setDuration(220L).start()
+                            }
                         }
                     }
                     revampedHubController?.onRootGroupsUpdated(children)
@@ -187,6 +194,7 @@ class GroupList : Fragment() {
                 } else {
                     binding.revampedHub.revampedHubRoot.visibility = View.GONE
                     binding.stationList.visibility = View.VISIBLE
+                    (activity as? MainActivity)?.notifyHubFirstFrameReady()
                 }
             }
             listAdapter.submitList(children)
@@ -358,12 +366,18 @@ class GroupList : Fragment() {
         val b = _binding ?: return
         b.welcomeOverlay.visibility = if (show) View.VISIBLE else View.GONE
         syncRevampedChromeMode()
+        if (show) {
+            (activity as? MainActivity)?.notifyHubFirstFrameReady()
+        }
     }
 
     private fun showRadarScannerOverlay(show: Boolean) {
         val b = _binding ?: return
         b.revampedScannerOverlay.visibility = if (show) View.VISIBLE else View.GONE
         syncRevampedChromeMode()
+        if (show) {
+            (activity as? MainActivity)?.notifyHubFirstFrameReady()
+        }
     }
 
     private fun syncRevampedChromeMode() {
@@ -525,6 +539,9 @@ class GroupList : Fragment() {
 
                 controller.onOpenMusicStationDetail = { station, anchor ->
                     detailController.openStationDetail(station, anchor)
+                }
+                controller.onHomeFirstFrameBound = {
+                    (activity as? MainActivity)?.notifyHubFirstFrameReady()
                 }
                 controller.onOpenShowDetail = { show, anchor ->
                     detailController.openShowDetail(show, anchor)

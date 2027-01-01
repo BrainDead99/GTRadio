@@ -16,9 +16,11 @@ import com.sc.gtradio.common.DynamicThemeManager
 import com.sc.gtradio.common.GTRadioLogger
 import com.sc.gtradio.media.GTRadioPlayer
 import com.sc.gtradio.media.SeriesEra
+import com.sc.gtradio.media.core.LiveSyncTrackHint
 import com.sc.gtradio.media.core.RadioSegmentType
 import com.sc.gtradio.media.core.RadioStation
 import com.sc.gtradio.media.core.RadioTelemetryBridge
+import com.sc.gtradio.media.core.RevampedHubLogic
 import com.sc.gtradio.media.core.StationDispatchers
 import com.sc.gtradio.media.core.TalkEpisodeInfo
 import com.sc.gtradio.media.core.TalkShowInfo
@@ -106,7 +108,12 @@ class Rpf9RadioStation(
     private var pendingTakeOver: PreparedTakeOver? = null
     @Volatile private var prewarmedNeighborSnapshot: PreparedTakeOver? = null
     @Volatile private var prewarmedAtElapsedMs: Long = 0L
+    @Volatile private var pendingSyncHint: LiveSyncTrackHint? = null
     private val liveTimeline = Rpf9LiveTimeline()
+
+    override fun setPendingLiveSyncHint(hint: LiveSyncTrackHint?) {
+        pendingSyncHint = hint
+    }
 
     private data class Rpf9QueuedStep(
         val stepId: Long,
@@ -402,7 +409,36 @@ class Rpf9RadioStation(
     }
 
     private fun resolveLiveRadioStep(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Rpf9BroadcastStep? {
+        val syncHint = pendingSyncHint
+        pendingSyncHint = null
         val nowWallMs = System.currentTimeMillis()
+        if (syncHint != null && !stationEntry.isContinuousMix && !stationEntry.isTalkStation) {
+            val matchedClip = stationEntry.trackLists
+                .asSequence()
+                .filter {
+                    it.category == Rpf9RelParser.TrackCategory.MUSIC ||
+                        it.category == Rpf9RelParser.TrackCategory.MUSIC_NIGHT
+                }
+                .flatMap { it.clips.asSequence() }
+                .firstOrNull { clip ->
+                    val meta = Rpf9MetadataRepository.resolveClipMeta(seriesIndex, clip, stationTitle)
+                    RevampedHubLogic.matchesSyncTrackHint(
+                        candidateTitle = meta.title,
+                        candidateArtist = meta.artist,
+                        hintTitle = syncHint.title,
+                        hintArtist = syncHint.artist
+                    )
+                }
+            if (matchedClip != null) {
+                val safeOffset = RevampedHubLogic.clampSyncOffsetMs(syncHint.offsetMs, matchedClip.durationMs)
+                return Rpf9BroadcastStep(
+                    clip = matchedClip,
+                    segmentType = RadioSegmentType.Song,
+                    startOffsetMs = safeOffset,
+                    cueLabel = "SYNC_TUNE"
+                )
+            }
+        }
         if (stationEntry.isContinuousMix) {
             return director.nextStep(isInitialTuneIn = true, nowMs = nowWallMs)
         }

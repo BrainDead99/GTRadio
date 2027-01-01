@@ -2193,11 +2193,48 @@ private val RPF3_INTRO_ALIASES = mapOf(
         }
     }
 
+    @Volatile private var pendingSyncHint: LiveSyncTrackHint? = null
+
+    override fun setPendingLiveSyncHint(hint: LiveSyncTrackHint?) {
+        pendingSyncHint = hint
+    }
+
     private suspend fun resolvePlaybackForStart(
         emitMetadata: Boolean,
         isValid: () -> Boolean
     ): PreparedPlayback? {
         val isPureMix = isPureContinuousMixStation()
+        val syncHint = pendingSyncHint
+        pendingSyncHint = null
+        if (syncHint != null && !isPureMix) {
+            val matchedItem = getDiscreteSongItems().firstOrNull { item ->
+                val meta = Rpf3MetadataRepository.getTrackMeta(context, item.trackName, stationTitle)
+                RevampedHubLogic.matchesSyncTrackHint(
+                    candidateTitle = meta?.title ?: item.trackName,
+                    candidateArtist = meta?.artist ?: stationTitle,
+                    hintTitle = syncHint.title,
+                    hintArtist = syncHint.artist
+                )
+            }
+            if (matchedItem != null && !isMixItem(matchedItem) && isValid()) {
+                val uri = matchedItem.archive.materializeAudioUri(matchedItem.trackName)
+                if (uri != null && isValid()) {
+                    for (u in currentSegmentUris) unpinAudioUri(u)
+                    pinAudioUri(uri)
+                    currentSongItem = matchedItem
+                    lastSegment = RadioSegmentType.Song
+                    currentSegmentUris = listOf(uri)
+                    introItemCount = 0
+                    pendingBreakClips.clear()
+                    stagedBreakSegmentTypes.clear()
+                    plannedPreRollCue = null
+                    plannedOverlayCue = null
+                    val mainDur = getFileDurationMs(uri)
+                    val safeOffset = RevampedHubLogic.clampSyncOffsetMs(syncHint.offsetMs, mainDur)
+                    return PreparedPlayback(currentSegmentUris, 0, safeOffset, mainDur, null, null)
+                }
+            }
+        }
         if (allSongItems.isEmpty() || (!isPureMix && director.songQueue.isEmpty())) {
             GTRadioLogger.w("Rpf3RadioStation[$stationTitle]: songQueue is empty; skipping start")
             return null

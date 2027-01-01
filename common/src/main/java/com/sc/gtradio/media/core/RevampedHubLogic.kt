@@ -20,7 +20,8 @@ data class LiveOnAirTrackSlot(
 data class LiveOnAirBadgeState(
     val isLiveProgramContent: Boolean,
     val primaryLine: String = "",
-    val secondaryLine: String = ""
+    val secondaryLine: String = "",
+    val offsetMs: Long = 0L
 ) {
     val isExpanded: Boolean
         get() = isLiveProgramContent && primaryLine.isNotBlank()
@@ -42,6 +43,87 @@ object RevampedHubLogic {
     const val SKIN_VALUE_REVAMPED = "revamped"
     const val SKIN_VALUE_MODERN_HEAD_UNIT = "modern_head_unit"
     const val SKIN_VALUE_CLASSIC = "classic"
+
+    const val HEADER_GREETING_DURATION_MS = 6_500L
+    const val HEADER_BRAND_DURATION_MS = 5_500L
+    const val HEADER_TRANSITION_MS = 450L
+
+    private val EPISODIC_SUFFIX_REGEX = Regex("""\s*\(episodic\)\s*$""", RegexOption.IGNORE_CASE)
+    private val SERIES_MODE_TAG_REGEX = Regex("""\s*\((complete|unified|smart\s+split)\)\s*$""", RegexOption.IGNORE_CASE)
+    private val SYNC_NON_ALNUM_REGEX = Regex("""[^a-z0-9]+""")
+
+    /**
+     * Strips trailing `(Episodic)` suffixes from Smart-Split station/show titles so the clean
+     * display name fits cleanly on tall 2-column cards while returning `isEpisodic = true` for
+     * the top-left `EPISODIC` corner pill.
+     */
+    fun parseEpisodicStationTitle(rawTitle: String): Pair<String, Boolean> {
+        val trimmed = rawTitle.trim()
+        if (trimmed.isEmpty()) return "" to false
+        val isEpisodic = EPISODIC_SUFFIX_REGEX.containsMatchIn(trimmed)
+        val clean = if (isEpisodic) {
+            EPISODIC_SUFFIX_REGEX.replace(trimmed, "").trim()
+        } else {
+            trimmed
+        }
+        return (clean.ifEmpty { trimmed }) to isEpisodic
+    }
+
+    /**
+     * Extracts trailing series mode tags like `(Complete)` or `(Unified)` out of a Series
+     * Drill-Down title so the header line never clips and the tag displays cleanly in the subtitle.
+     */
+    fun parseSeriesHeaderTitleAndTag(rawTitle: String): Pair<String, String> {
+        val trimmed = rawTitle.trim()
+        if (trimmed.isEmpty()) return "" to ""
+        val match = SERIES_MODE_TAG_REGEX.find(trimmed) ?: return trimmed to ""
+        val tagRaw = match.groupValues.getOrNull(1)?.trim().orEmpty()
+        val cleanTitle = trimmed.substring(0, match.range.first).trim().ifEmpty { trimmed }
+        val formattedTag = formatGenreTitleCase(tagRaw)
+        return cleanTitle to formattedTag
+    }
+
+    private fun normalizeSyncToken(raw: String?): String {
+        val s = raw?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
+        if (s.isEmpty()) return ""
+        return SYNC_NON_ALNUM_REGEX.replace(s, "")
+    }
+
+    /**
+     * Matches a live station's discrete track against a `Tune In Now` Sync-on-Tune hint.
+     */
+    fun matchesSyncTrackHint(
+        candidateTitle: String?,
+        candidateArtist: String?,
+        hintTitle: String?,
+        hintArtist: String?
+    ): Boolean {
+        val normHintTitle = normalizeSyncToken(hintTitle)
+        if (normHintTitle.isEmpty()) return false
+        val normCandTitle = normalizeSyncToken(candidateTitle)
+        if (normCandTitle.isEmpty()) return false
+        val titleMatches = normCandTitle == normHintTitle ||
+            (normHintTitle.length >= 4 && normCandTitle.contains(normHintTitle)) ||
+            (normCandTitle.length >= 4 && normHintTitle.contains(normCandTitle))
+        if (!titleMatches) return false
+
+        val normHintArtist = normalizeSyncToken(hintArtist)
+        val normCandArtist = normalizeSyncToken(candidateArtist)
+        if (normHintArtist.isEmpty() || normCandArtist.isEmpty()) return true
+        return normCandArtist == normHintArtist ||
+            normCandArtist.contains(normHintArtist) ||
+            normHintArtist.contains(normCandArtist)
+    }
+
+    /**
+     * Clamps a Sync-on-Tune playback offset safely within [trackDurationMs] so a tapped live
+     * card never starts at the final seconds of a track or beyond its duration.
+     */
+    fun clampSyncOffsetMs(requestedOffsetMs: Long, trackDurationMs: Long): Long {
+        if (requestedOffsetMs < 1_000L || trackDurationMs <= 20_000L) return 0L
+        val maxSafe = (trackDurationMs - 15_000L).coerceAtLeast(0L)
+        return requestedOffsetMs.coerceAtMost(maxSafe)
+    }
 
     fun resolveSkinPrefValue(rawPref: String?): String {
         return when (rawPref) {
@@ -375,10 +457,12 @@ object RevampedHubLogic {
         if (chosen.title.isBlank()) {
             return LiveOnAirBadgeState(isLiveProgramContent = false)
         }
+        val offsetMs = posInBlock.coerceIn(0L, (programMs - 15_000L).coerceAtLeast(0L))
         return LiveOnAirBadgeState(
             isLiveProgramContent = true,
             primaryLine = chosen.title.trim(),
-            secondaryLine = chosen.artistOrHost.trim()
+            secondaryLine = chosen.artistOrHost.trim(),
+            offsetMs = offsetMs
         )
     }
 

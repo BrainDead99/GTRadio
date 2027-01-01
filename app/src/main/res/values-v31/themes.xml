@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.GTRadio.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#FFFFFF</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_logo</item>
+        <item name="android:windowSplashScreenBrandingImage">@drawable/ic_splash_branding_wordmark</item>
+        <item name="postSplashScreenTheme">@style/Theme.GTRadio.NoActionBar</item>
+    </style>
+</resources>
