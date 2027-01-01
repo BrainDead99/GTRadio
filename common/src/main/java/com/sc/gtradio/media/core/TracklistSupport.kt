@@ -309,4 +309,162 @@ object TracklistContract {
             "Guests: $clean"
         }
     }
+
+    fun cycleRepeatMode(current: Int): Int = when (current) {
+        REPEAT_MODE_NONE -> REPEAT_MODE_ALL
+        REPEAT_MODE_ALL -> REPEAT_MODE_ONE
+        else -> REPEAT_MODE_NONE
+    }
+
+    fun toPlayerRepeatMode(tracklistRepeatMode: Int): Int = when (tracklistRepeatMode) {
+        REPEAT_MODE_ONE -> androidx.media3.common.Player.REPEAT_MODE_ONE
+        REPEAT_MODE_ALL -> androidx.media3.common.Player.REPEAT_MODE_ALL
+        else -> androidx.media3.common.Player.REPEAT_MODE_OFF
+    }
+
+    fun fromPlayerRepeatMode(playerRepeatMode: Int): Int = when (playerRepeatMode) {
+        androidx.media3.common.Player.REPEAT_MODE_ONE -> REPEAT_MODE_ONE
+        androidx.media3.common.Player.REPEAT_MODE_ALL -> REPEAT_MODE_ALL
+        else -> REPEAT_MODE_NONE
+    }
+}
+
+sealed class TracklistQueueDecision {
+    data class RepeatCurrent(val index: Int) : TracklistQueueDecision()
+    data class AdvanceTo(val index: Int) : TracklistQueueDecision()
+    object StopQueue : TracklistQueueDecision()
+}
+
+/**
+ * Pure, JVM-testable Tracklist queue & repeat state resolver shared by music tracks, venue
+ * collections, Talk Radio episodes, and Podcasts.
+ */
+object TracklistRepeatController {
+
+    fun resolveOnTrackEnded(
+        repeatMode: Int,
+        currentIndex: Int,
+        itemCount: Int,
+        shuffleEnabled: Boolean,
+        playedIndices: MutableList<Int>,
+        randomPicker: (List<Int>) -> Int = { candidates -> candidates.random() }
+    ): TracklistQueueDecision {
+        if (itemCount <= 0) return TracklistQueueDecision.StopQueue
+        val safeIdx = currentIndex.coerceIn(0, itemCount - 1)
+
+        return when (repeatMode) {
+            TracklistContract.REPEAT_MODE_ONE -> TracklistQueueDecision.RepeatCurrent(safeIdx)
+            TracklistContract.REPEAT_MODE_ALL -> {
+                val nextIdx = resolveNextIndex(
+                    currentIndex = safeIdx,
+                    itemCount = itemCount,
+                    loopAll = true,
+                    shuffleEnabled = shuffleEnabled,
+                    playedIndices = playedIndices,
+                    randomPicker = randomPicker
+                )
+                if (nextIdx != null) {
+                    TracklistQueueDecision.AdvanceTo(nextIdx)
+                } else {
+                    TracklistQueueDecision.StopQueue
+                }
+            }
+            else -> {
+                val nextIdx = resolveNextIndex(
+                    currentIndex = safeIdx,
+                    itemCount = itemCount,
+                    loopAll = false,
+                    shuffleEnabled = shuffleEnabled,
+                    playedIndices = playedIndices,
+                    randomPicker = randomPicker
+                )
+                if (nextIdx != null) {
+                    TracklistQueueDecision.AdvanceTo(nextIdx)
+                } else {
+                    TracklistQueueDecision.StopQueue
+                }
+            }
+        }
+    }
+
+    /**
+     * Resolves a manual Next skip while preserving the active [repeatMode].
+     */
+    fun resolveOnManualNext(
+        repeatMode: Int,
+        currentIndex: Int,
+        itemCount: Int,
+        shuffleEnabled: Boolean,
+        playedIndices: MutableList<Int>,
+        randomPicker: (List<Int>) -> Int = { candidates -> candidates.random() }
+    ): Int? {
+        if (itemCount <= 0) return null
+        val safeIdx = currentIndex.coerceIn(0, itemCount - 1)
+        val loopAll = (repeatMode == TracklistContract.REPEAT_MODE_ALL)
+        return resolveNextIndex(
+            currentIndex = safeIdx,
+            itemCount = itemCount,
+            loopAll = loopAll,
+            shuffleEnabled = shuffleEnabled,
+            playedIndices = playedIndices,
+            randomPicker = randomPicker
+        )
+    }
+
+    /**
+     * Resolves a manual Previous skip while preserving the active [repeatMode].
+     * Returns `null` when the caller should seek the current track back to `00:00`.
+     */
+    fun resolveOnManualPrevious(
+        repeatMode: Int,
+        currentIndex: Int,
+        itemCount: Int,
+        positionMs: Long,
+        shuffleEnabled: Boolean,
+        playedIndices: MutableList<Int>
+    ): Int? {
+        if (itemCount <= 0) return null
+        if (positionMs > 3_000L) return null
+        val safeIdx = currentIndex.coerceIn(0, itemCount - 1)
+        if (shuffleEnabled && playedIndices.size > 1) {
+            playedIndices.removeAt(playedIndices.lastIndex)
+            return playedIndices.removeAt(playedIndices.lastIndex).coerceIn(0, itemCount - 1)
+        }
+        return when {
+            safeIdx - 1 >= 0 -> safeIdx - 1
+            repeatMode == TracklistContract.REPEAT_MODE_ALL -> itemCount - 1
+            else -> 0
+        }
+    }
+
+    private fun resolveNextIndex(
+        currentIndex: Int,
+        itemCount: Int,
+        loopAll: Boolean,
+        shuffleEnabled: Boolean,
+        playedIndices: MutableList<Int>,
+        randomPicker: (List<Int>) -> Int
+    ): Int? {
+        if (itemCount <= 0) return null
+        if (shuffleEnabled) {
+            val unplayed = (0 until itemCount).filter { it !in playedIndices }
+            if (unplayed.isNotEmpty()) {
+                return randomPicker(unplayed)
+            }
+            if (loopAll) {
+                playedIndices.clear()
+                playedIndices.add(currentIndex)
+                val eligible = (0 until itemCount).filter { it != currentIndex }
+                    .ifEmpty { (0 until itemCount).toList() }
+                return randomPicker(eligible)
+            }
+            return null
+        }
+        val next = currentIndex + 1
+        return when {
+            next < itemCount -> next
+            loopAll -> 0
+            else -> null
+        }
+    }
 }

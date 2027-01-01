@@ -3226,8 +3226,6 @@ data class Rpf7ClipRef(
                     onMetadataReady(title, artist, album, 2023)
                     player.playCleanQueue(listOf(uri), listOf(dur)) {
                         if (token == cleanPlayGeneration.get()) {
-                            activeCleanMixPollerJob?.cancel()
-                            activeCleanMixPollerJob = null
                             onTrackFinished()
                         }
                     }

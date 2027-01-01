@@ -63,17 +63,24 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 class GroupList : Fragment() {
+    companion object {
+        @Volatile
+        private var cachedProcessPermUri: String? = null
+        @Volatile
+        private var cachedProcessPermValid: Boolean = false
+    }
+
     private var _binding: FragmentGrouplistBinding? = null
     private var musicServiceConnection: MusicServiceConnection? = null
     private var isFolderScanPending = false
     private var isRadarScannerActive = false
     private var hasReceivedNonEmptyOrFinished = false
     private var isRootSubscribed = false
-    private var cachedValidPermissionUri: String? = null
-    private var cachedValidPermissionResult = false
     private var lastSubmittedChildrenSig: String? = null
     private var lastHandledManualRescanSeq: Long = 0L
     private var scannerDismissJob: Job? = null
+    private var permissionVerifyJob: Job? = null
+    private var playbackCoalesceJob: Job? = null
     private var revampedHubController: RevampedHubController? = null
     private var revampedDetailController: RevampedDetailPagesController? = null
     private var revampedExpandedPlayerController: RevampedExpandedPlayerController? = null
@@ -258,7 +265,8 @@ class GroupList : Fragment() {
                 activity?.contentResolver?.takePersistableUriPermission(result, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
         }
-        cachedValidPermissionUri = null
+        cachedProcessPermUri = null
+        cachedProcessPermValid = false
         cb?.invoke()
     }
 
@@ -280,6 +288,9 @@ class GroupList : Fragment() {
                 GTRadioLogger.log("GroupList: takePersistableUriPermission error", e)
             }
         }
+        cachedProcessPermUri = result.toString()
+        cachedProcessPermValid = true
+        RevampedHubController.invalidateSessionCache()
         isFolderScanPending = true
         hasReceivedNonEmptyOrFinished = false
         startRadarScannerForScan()
@@ -319,6 +330,10 @@ class GroupList : Fragment() {
         val b = _binding ?: return
         scannerDismissJob?.cancel()
         scannerDismissJob = null
+        permissionVerifyJob?.cancel()
+        permissionVerifyJob = null
+        playbackCoalesceJob?.cancel()
+        playbackCoalesceJob = null
         isRadarScannerActive = true
         b.revampedScannerOverlay.alpha = 1f
         b.revampedScannerOverlay.resetForNewScan()
@@ -353,6 +368,10 @@ class GroupList : Fragment() {
     private fun dismissRadarScannerImmediate() {
         scannerDismissJob?.cancel()
         scannerDismissJob = null
+        permissionVerifyJob?.cancel()
+        permissionVerifyJob = null
+        playbackCoalesceJob?.cancel()
+        playbackCoalesceJob = null
         isRadarScannerActive = false
         _binding?.revampedScannerOverlay?.apply {
             animate().cancel()
@@ -367,7 +386,7 @@ class GroupList : Fragment() {
         b.welcomeOverlay.visibility = if (show) View.VISIBLE else View.GONE
         syncRevampedChromeMode()
         if (show) {
-            (activity as? MainActivity)?.notifyHubFirstFrameReady()
+            (activity as? MainActivity)?.dismissSplashForWelcome()
         }
     }
 
@@ -414,19 +433,42 @@ class GroupList : Fragment() {
         val sharedPref = PreferenceManager.getDefaultSharedPreferences(ctx)
         val radioUri = sharedPref.getString(getString(R.string.radio_folders_uri_key), "")
         if (radioUri.isNullOrEmpty()) {
-            cachedValidPermissionUri = null
-            cachedValidPermissionResult = false
+            cachedProcessPermUri = null
+            cachedProcessPermValid = false
             return false
         }
-        if (!forceRefresh && cachedValidPermissionUri == radioUri && cachedValidPermissionResult) {
-            return true
+        if (!forceRefresh && cachedProcessPermUri == radioUri) {
+            return cachedProcessPermValid
         }
-        val valid = activity?.contentResolver?.persistedUriPermissions?.any { x ->
-            x.uri == Uri.parse(radioUri) && x.isReadPermission
-        } == true
-        cachedValidPermissionUri = radioUri
-        cachedValidPermissionResult = valid
-        return valid
+        // Avoid synchronous system_server persistedUriPermissions Binder IPC on the Main thread
+        // during ActivityThread$H msg 159 resume; validate off-main and update only if revoked.
+        scheduleAsyncPermissionCheck(ctx, radioUri)
+        return if (cachedProcessPermUri == radioUri) cachedProcessPermValid else true
+    }
+
+    private fun scheduleAsyncPermissionCheck(appCtx: Context, radioUri: String) {
+        val lifecycleOwner = runCatching { viewLifecycleOwner }.getOrNull() ?: return
+        if (permissionVerifyJob?.isActive == true && cachedProcessPermUri == radioUri) return
+        permissionVerifyJob?.cancel()
+        permissionVerifyJob = lifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
+            val valid = try {
+                appCtx.contentResolver.persistedUriPermissions.any { x ->
+                    x.uri == Uri.parse(radioUri) && x.isReadPermission
+                }
+            } catch (_: Throwable) {
+                false
+            }
+            val changed = (cachedProcessPermUri != radioUri || cachedProcessPermValid != valid)
+            cachedProcessPermUri = radioUri
+            cachedProcessPermValid = valid
+            if (changed && !valid) {
+                withContext(Dispatchers.Main.immediate) {
+                    if (_binding != null && isAdded) {
+                        updateLibrarySelectedComponents()
+                    }
+                }
+            }
+        }
     }
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
@@ -620,10 +662,23 @@ class GroupList : Fragment() {
                 revampedDetailController = detailController
                 revampedExpandedPlayerController = expandedController
 
-                fun pushPlaybackToDetail() {
+                // Restore hydrated Hub immediately on activity recreation/resume to prevent white flash
+                if (controller.hasHydratedSeries() && hasValidLibraryPermission()) {
+                    binding.revampedHub.revampedHubRoot.visibility = View.VISIBLE
+                    binding.revampedHub.revampedHubRoot.alpha = 1f
+                    revampedHubRevealed = true
+                    (activity as? MainActivity)?.notifyHubFirstFrameReady()
+                }
+
+                fun dispatchPlaybackSnapshot() {
                     val state = conn.playbackState.value ?: EMPTY_PLAYBACK_STATE
                     val meta = conn.nowPlaying.value ?: NOTHING_PLAYING
-                    val shuffle = conn.sessionExtras.value?.getBoolean(TracklistContract.EXTRA_SHUFFLE_ENABLED, false) == true
+                    val extras = conn.sessionExtras.value
+                    val shuffle = extras?.getBoolean(TracklistContract.EXTRA_SHUFFLE_ENABLED, false) == true
+                    controller.onPlaybackSnapshotUpdated(state, meta, extras)
+                    expandedController.onPlaybackStateUpdated(state)
+                    expandedController.onNowPlayingUpdated(meta)
+                    expandedController.onSessionExtrasUpdated(extras)
                     detailController.onPlaybackUpdated(
                         state = state,
                         nowPlaying = meta,
@@ -632,21 +687,18 @@ class GroupList : Fragment() {
                     )
                 }
 
-                conn.playbackState.observe(viewLifecycleOwner) { state ->
-                    controller.onPlaybackStateUpdated(state)
-                    expandedController.onPlaybackStateUpdated(state)
-                    pushPlaybackToDetail()
+                fun schedulePlaybackSnapshot() {
+                    if (playbackCoalesceJob?.isActive == true) return
+                    playbackCoalesceJob = viewLifecycleOwner.lifecycleScope.launch(Dispatchers.Main) {
+                        if (_binding != null && isAdded) {
+                            dispatchPlaybackSnapshot()
+                        }
+                    }
                 }
-                conn.nowPlaying.observe(viewLifecycleOwner) { meta ->
-                    controller.onNowPlayingUpdated(meta)
-                    expandedController.onNowPlayingUpdated(meta)
-                    pushPlaybackToDetail()
-                }
-                conn.sessionExtras.observe(viewLifecycleOwner) { extras ->
-                    controller.onSessionExtrasUpdated(extras)
-                    expandedController.onSessionExtrasUpdated(extras)
-                    pushPlaybackToDetail()
-                }
+
+                conn.playbackState.observe(viewLifecycleOwner) { schedulePlaybackSnapshot() }
+                conn.nowPlaying.observe(viewLifecycleOwner) { schedulePlaybackSnapshot() }
+                conn.sessionExtras.observe(viewLifecycleOwner) { schedulePlaybackSnapshot() }
             }
             requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, revampedBackCallback)
             binding.revampedHub.drillDownLayer.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
@@ -664,6 +716,7 @@ class GroupList : Fragment() {
                         if (_binding == null || !isAdded) return@collect
                         if (seq > lastHandledManualRescanSeq && hasValidLibraryPermission()) {
                             lastHandledManualRescanSeq = seq
+                            RevampedHubController.invalidateSessionCache()
                             isFolderScanPending = true
                             hasReceivedNonEmptyOrFinished = false
                             startRadarScannerForScan()
@@ -731,6 +784,7 @@ class GroupList : Fragment() {
         revampedExpandedPlayerController?.onResume()
         if (RadioTelemetryBridge.manualRescanSequence.value > lastHandledManualRescanSeq && hasValidLibraryPermission(forceRefresh = true)) {
             lastHandledManualRescanSeq = RadioTelemetryBridge.manualRescanSequence.value
+            RevampedHubController.invalidateSessionCache()
             isFolderScanPending = true
             hasReceivedNonEmptyOrFinished = false
             lastSubmittedChildrenSig = null
@@ -824,6 +878,10 @@ class GroupList : Fragment() {
         super.onDestroyView()
         scannerDismissJob?.cancel()
         scannerDismissJob = null
+        permissionVerifyJob?.cancel()
+        permissionVerifyJob = null
+        playbackCoalesceJob?.cancel()
+        playbackCoalesceJob = null
         revampedHubController?.destroy()
         revampedHubController = null
         revampedDetailController = null

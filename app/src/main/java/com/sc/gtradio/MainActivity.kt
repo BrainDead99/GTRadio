@@ -115,9 +115,10 @@ class MainActivity : AppCompatActivity() {
         defaultWindowBackground = window.decorView.background
         defaultRootBackground = binding.root.background
 
-        applySkinChromeTokens()
         if (appliedSkin == BuiltInSkin.REVAMPED) {
             applyPearlEdgeToEdgeChrome()
+        } else {
+            applySkinChromeTokens()
         }
 
         ViewCompat.setOnApplyWindowInsetsListener(binding.root) { _, insets ->
@@ -171,6 +172,22 @@ class MainActivity : AppCompatActivity() {
 
     fun isSplashOverlayShowing(): Boolean = isSplashOverlayActive
 
+    /**
+     * Immediately hides and tears down Stage 2 splash when the first-run Welcome legal notice
+     * card is displayed so splash graphics never ghost behind or over the Welcome screen.
+     */
+    fun dismissSplashForWelcome() {
+        onHubFirstFrameReadyListener = null
+        hubFirstFrameReady = true
+        if (!::binding.isInitialized) return
+        val wasActive = isSplashOverlayActive || binding.revampedSplashOverlay.visibility != View.GONE
+        isSplashOverlayActive = false
+        binding.revampedSplashOverlay.dismissImmediately()
+        if (wasActive) {
+            syncChromeForActiveOverlays()
+        }
+    }
+
     private fun runAnimatedSplashOverlay(musicConnection: com.sc.gtradio.media.MusicServiceConnection) {
         isSplashOverlayActive = true
         syncChromeForActiveOverlays()
@@ -183,7 +200,7 @@ class MainActivity : AppCompatActivity() {
         var dismissed = false
 
         fun tryDismissSplash() {
-            if (dismissed || !choreographyDone || !serviceWarmupDone || !hubReady) return
+            if (dismissed || !isSplashOverlayActive || !choreographyDone || !serviceWarmupDone || !hubReady) return
             dismissed = true
             onHubFirstFrameReadyListener = null
             binding.revampedSplashOverlay.fadeOutAndDismiss {

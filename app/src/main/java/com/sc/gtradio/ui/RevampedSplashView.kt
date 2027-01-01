@@ -226,15 +226,38 @@ class RevampedSplashView @JvmOverloads constructor(
     fun fadeOutAndDismiss(onDismissed: () -> Unit) {
         if (isDismissing) return
         isDismissing = true
+        var finished = false
+        fun completeOnce() {
+            if (finished) return
+            finished = true
+            cleanupAnimators()
+            alpha = 0f
+            visibility = GONE
+            onDismissed()
+        }
         animate()
             .alpha(0f)
             .setDuration(280L)
-            .withEndAction {
-                cleanupAnimators()
-                visibility = GONE
-                onDismissed()
-            }
+            .setListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    animate().setListener(null)
+                    completeOnce()
+                }
+
+                override fun onAnimationCancel(animation: android.animation.Animator) {
+                    animate().setListener(null)
+                    completeOnce()
+                }
+            })
             .start()
+    }
+
+    fun dismissImmediately() {
+        isDismissing = true
+        animate().setListener(null).cancel()
+        cleanupAnimators()
+        alpha = 0f
+        visibility = GONE
     }
 
     private fun scheduleAt(delayMs: Long, block: () -> Unit) {

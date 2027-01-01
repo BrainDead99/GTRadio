@@ -66,7 +66,7 @@ object AlbumHintRepository {
     private const val MAX_NORM_CACHE_SIZE = 4096
     private const val BINARY_CACHE_FILE_NAME = "album_hints_cache.bin"
     internal const val BINARY_CACHE_MAGIC = 0x41484243 // "AHBC"
-    internal const val BINARY_CACHE_VERSION = 2
+    internal const val BINARY_CACHE_VERSION = 3
     private val MISS_SENTINEL = Any()
 
     @Volatile
@@ -542,18 +542,27 @@ object AlbumHintRepository {
             0L
         }
         val sb = StringBuilder(256)
-        sb.append("v=").append(versionCode)
+        sb.append("cv=").append(BINARY_CACHE_VERSION).append("|v=").append(versionCode)
+        val buf = ByteArray(8192)
         for (filename in KNOWN_HINT_FILES) {
-            val size = try {
-                appCtx.assets.openFd(filename).use { it.length }
-            } catch (_: Throwable) {
-                try {
-                    appCtx.assets.open(filename).use { it.available().toLong() }
-                } catch (_: Throwable) {
-                    -1L
+            val sig = try {
+                appCtx.assets.open(filename).use { ins ->
+                    var total = 0L
+                    var hash = -0x340d631b7bdddcdbL // FNV-1a 64-bit offset basis
+                    while (true) {
+                        val n = ins.read(buf)
+                        if (n <= 0) break
+                        total += n.toLong()
+                        for (i in 0 until n) {
+                            hash = (hash xor (buf[i].toLong() and 0xFFL)) * 0x100000001b3L
+                        }
+                    }
+                    "$total:${java.lang.Long.toHexString(hash)}"
                 }
+            } catch (_: Throwable) {
+                "-1"
             }
-            sb.append('|').append(filename).append(':').append(size)
+            sb.append('|').append(filename).append(':').append(sig)
         }
         return sb.toString()
     }

@@ -143,45 +143,11 @@ class Rpf9RadioStation(
     }
 
     private val cleanMusicClips: List<Rpf9ClipEntry> by lazy {
-        if (stationEntry.isTalkStation) {
-            emptyList()
-        } else if (stationEntry.unmixedTracklistClips.isNotEmpty()) {
-            // Smart unmixed *_hidden upgrade in Tracklist Mode (live Radio Mode still plays continuous mix!)
-            val dedup = LinkedHashMap<Rpf9FileOffsetKey, Rpf9ClipEntry>()
-            for (c in stationEntry.unmixedTracklistClips) {
-                dedup.putIfAbsent(c.locationKey, c)
-            }
-            dedup.values.toList()
-        } else if (stationEntry.isContinuousMix) {
-            // Graceful fallback to continuous mix clip when *_hidden packs are absent
-            val mixClip = stationEntry.trackLists.flatMap { it.clips }.maxByOrNull { it.durationMs }
-            if (mixClip != null) listOf(mixClip) else emptyList()
-        } else {
-            val dedup = LinkedHashMap<Rpf9FileOffsetKey, Rpf9ClipEntry>()
-            for (tl in stationEntry.trackLists) {
-                if (tl.category == Rpf9RelParser.TrackCategory.MUSIC ||
-                    tl.category == Rpf9RelParser.TrackCategory.MUSIC_NIGHT
-                ) {
-                    for (c in tl.clips) {
-                        dedup.putIfAbsent(c.locationKey, c)
-                    }
-                }
-            }
-            dedup.values.toList()
-        }
+        extractCleanMusicClips(stationEntry)
     }
 
     private val cleanTracklistItems: List<TracklistTrack> by lazy {
-        cleanMusicClips.map { clip ->
-            val meta = Rpf9MetadataRepository.resolveClipMeta(seriesIndex, clip, stationTitle)
-            TracklistTrack(
-                id = clip.clipTrackId(),
-                title = meta.title,
-                artist = meta.artist,
-                stationName = stationTitle,
-                maxYear = Rpf9MetadataRepository.ERA_MAX_YEAR
-            )
-        }.sortedWith(compareBy<TracklistTrack>({ it.title.lowercase(Locale.ROOT) }, { it.artist.lowercase(Locale.ROOT) }))
+        buildCleanTracksForEntry(seriesIndex, stationEntry, stationTitle)
     }
 
     private val cleanClipById: Map<String, Rpf9ClipEntry> by lazy {
@@ -204,42 +170,8 @@ class Rpf9RadioStation(
     }
 
     private val resolvedTalkShows: List<TalkShowInfo> by lazy {
-        if (!stationEntry.isTalkStation || stationEntry.talkShows.isEmpty()) {
-            emptyList()
-        } else {
-            val stKey = getTalkStationKey()
-            stationEntry.talkShows.map { show ->
-                val repoShowId = TalkShowRepository.rpf9TalkShowIdFromDynamicId(show.showId)
-                val repoShow = repoShowId?.let { TalkShowRepository.getCachedShowById(it) }
-                val eps = show.episodes.map { ep ->
-                    val partCount = ep.parts.size
-                    val partsLabel = if (partCount == 1) "1 part" else "$partCount parts"
-                    TalkEpisodeInfo(
-                        showId = show.showId,
-                        order = ep.episodeNumber,
-                        audioKey = talkEpisodeKey(ep.trackListHash),
-                        episodeTitle = "Episode ${ep.episodeNumber}",
-                        guests = "",
-                        durationSec = ((ep.totalDurationMs + 500L) / 1000L).toInt(),
-                        description = partsLabel
-                    )
-                }
-                TalkShowInfo(
-                    seriesKey = TALK_SERIES_KEY,
-                    stationKey = stKey,
-                    showId = show.showId,
-                    showTitle = show.showTitle,
-                    host = repoShow?.host.orEmpty(),
-                    stationLabel = stationTitle,
-                    description = repoShow?.description.orEmpty(),
-                    episodes = eps
-                )
-            }
-        }
+        buildTalkShowsForEntry(stationEntry, stationTitle)
     }
-
-    private fun talkEpisodeKey(trackListHash: Int): String =
-        String.format(Locale.ROOT, "tl_%08x", trackListHash)
 
     override var adsEnabled: Boolean = adsEnabled
         set(value) {
@@ -1393,6 +1325,101 @@ class Rpf9RadioStation(
 
     companion object {
         private const val TALK_SERIES_KEY = "gen4_rpf9"
+
+        internal fun talkEpisodeKey(trackListHash: Int): String =
+            String.format(Locale.ROOT, "tl_%08x", trackListHash)
+
+        internal fun extractCleanMusicClips(stationEntry: Rpf9StationEntry): List<Rpf9ClipEntry> {
+            return if (stationEntry.isTalkStation) {
+                emptyList()
+            } else if (stationEntry.unmixedTracklistClips.isNotEmpty()) {
+                val dedup = LinkedHashMap<Rpf9FileOffsetKey, Rpf9ClipEntry>()
+                for (c in stationEntry.unmixedTracklistClips) {
+                    dedup.putIfAbsent(c.locationKey, c)
+                }
+                dedup.values.toList()
+            } else if (stationEntry.isContinuousMix) {
+                val mixClip = stationEntry.trackLists.flatMap { it.clips }.maxByOrNull { it.durationMs }
+                if (mixClip != null) listOf(mixClip) else emptyList()
+            } else {
+                val dedup = LinkedHashMap<Rpf9FileOffsetKey, Rpf9ClipEntry>()
+                for (tl in stationEntry.trackLists) {
+                    if (tl.category == Rpf9RelParser.TrackCategory.MUSIC ||
+                        tl.category == Rpf9RelParser.TrackCategory.MUSIC_NIGHT
+                    ) {
+                        for (c in tl.clips) {
+                            dedup.putIfAbsent(c.locationKey, c)
+                        }
+                    }
+                }
+                dedup.values.toList()
+            }
+        }
+
+        /**
+         * Builds a Gen4 station's clean Tracklist items directly from [Rpf9SeriesIndex] without
+         * instantiating a full [Rpf9RadioStation] (eliminating 24x redundant station creations
+         * during catalog builds and Home refreshes).
+         */
+        internal fun buildCleanTracksForEntry(
+            seriesIndex: Rpf9SeriesIndex,
+            stationEntry: Rpf9StationEntry,
+            stationTitle: String
+        ): List<TracklistTrack> {
+            return extractCleanMusicClips(stationEntry).map { clip ->
+                val meta = Rpf9MetadataRepository.resolveClipMeta(seriesIndex, clip, stationTitle)
+                TracklistTrack(
+                    id = clip.clipTrackId(),
+                    title = meta.title,
+                    artist = meta.artist,
+                    stationName = stationTitle,
+                    maxYear = Rpf9MetadataRepository.ERA_MAX_YEAR
+                )
+            }.sortedWith(
+                compareBy<TracklistTrack>({ it.title.lowercase(Locale.ROOT) }, { it.artist.lowercase(Locale.ROOT) })
+            )
+        }
+
+        /**
+         * Builds a Gen4 talk station's show/episode metadata directly from [Rpf9StationEntry]
+         * without instantiating [Rpf9RadioStation].
+         */
+        internal fun buildTalkShowsForEntry(
+            stationEntry: Rpf9StationEntry,
+            stationTitle: String
+        ): List<TalkShowInfo> {
+            if (!stationEntry.isTalkStation || stationEntry.talkShows.isEmpty()) {
+                return emptyList()
+            }
+            val stKey = String.format(Locale.ROOT, "%08x", stationEntry.stationHash)
+            return stationEntry.talkShows.map { show ->
+                val repoShowId = TalkShowRepository.rpf9TalkShowIdFromDynamicId(show.showId)
+                val repoShow = repoShowId?.let { TalkShowRepository.getCachedShowById(it) }
+                val eps = show.episodes.map { ep ->
+                    val partCount = ep.parts.size
+                    val partsLabel = if (partCount == 1) "1 part" else "$partCount parts"
+                    TalkEpisodeInfo(
+                        showId = show.showId,
+                        order = ep.episodeNumber,
+                        audioKey = talkEpisodeKey(ep.trackListHash),
+                        episodeTitle = "Episode ${ep.episodeNumber}",
+                        guests = "",
+                        durationSec = ((ep.totalDurationMs + 500L) / 1000L).toInt(),
+                        description = partsLabel
+                    )
+                }
+                TalkShowInfo(
+                    seriesKey = TALK_SERIES_KEY,
+                    stationKey = stKey,
+                    showId = show.showId,
+                    showTitle = show.showTitle,
+                    host = repoShow?.host.orEmpty(),
+                    stationLabel = stationTitle,
+                    description = repoShow?.description.orEmpty(),
+                    episodes = eps
+                )
+            }
+        }
         private const val DJ_DUCK_GAIN = 0.45f
         private const val DJ_DUCK_RAMP_MS = 220L
         private const val MIX_POLL_INTERVAL_MS = 500L

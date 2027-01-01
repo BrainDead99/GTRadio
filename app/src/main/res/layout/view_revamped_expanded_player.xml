@@ -148,9 +148,12 @@
                     android:id="@+id/expandedArtCard"
                     android:layout_width="0dp"
                     android:layout_height="0dp"
+                    android:elevation="0dp"
+                    android:outlineAmbientShadowColor="@android:color/transparent"
+                    android:outlineSpotShadowColor="@android:color/transparent"
                     app:cardBackgroundColor="#240A4E"
                     app:cardCornerRadius="24dp"
-                    app:cardElevation="14dp"
+                    app:cardElevation="0dp"
                     app:layout_constraintDimensionRatio="1:1"
                     app:layout_constraintEnd_toEndOf="parent"
                     app:layout_constraintStart_toStartOf="parent"
@@ -712,8 +715,11 @@
                     android:layout_height="68dp"
                     android:clickable="true"
                     android:contentDescription="@string/hub_content_desc_play_pause"
-                    android:elevation="10dp"
-                    android:focusable="true">
+                    android:elevation="0dp"
+                    android:focusable="true"
+                    android:outlineAmbientShadowColor="@android:color/transparent"
+                    android:outlineSpotShadowColor="@android:color/transparent"
+                    android:stateListAnimator="@null">
 
                     <ImageView
                         android:id="@+id/expandedPlayPauseIcon"

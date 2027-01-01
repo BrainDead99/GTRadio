@@ -303,6 +303,49 @@ object RevampedHubLogic {
         return if (g.isNotEmpty()) "$g • $countLabel" else countLabel
     }
 
+    /**
+     * Formats the Tracklist Music series header count strictly from [musicStationCount]
+     * (excluding virtual ambient/venue/mix collections). Falls back to a `Collection(s)` label
+     * only if a series contains virtual collections with zero music stations.
+     */
+    fun formatTracklistMusicStationCountLabel(
+        musicStationCount: Int,
+        collectionCount: Int = 0
+    ): String {
+        val safeStations = musicStationCount.coerceAtLeast(0)
+        val safeCollections = collectionCount.coerceAtLeast(0)
+        return when {
+            safeStations > 0 -> if (safeStations == 1) "1 Station" else "$safeStations Stations"
+            safeCollections > 0 -> if (safeCollections == 1) "1 Collection" else "$safeCollections Collections"
+            else -> "0 Stations"
+        }
+    }
+
+    /**
+     * Formats the Tracklist Music Series Drill-Down subtitle keeping music stations strictly
+     * separate from virtual club mix / ambient / venue collections.
+     */
+    fun formatTracklistMusicDrillDownSubtitle(
+        tagPrefix: String,
+        musicStationCount: Int,
+        collectionCount: Int
+    ): String {
+        val safeStations = musicStationCount.coerceAtLeast(0)
+        val safeCollections = collectionCount.coerceAtLeast(0)
+        val parts = ArrayList<String>(3)
+        parts.add("${tagPrefix}Tracklist")
+        if (safeStations > 0) {
+            parts.add(if (safeStations == 1) "1 Station" else "$safeStations Stations")
+        }
+        if (safeCollections > 0) {
+            parts.add(if (safeCollections == 1) "1 Collection" else "$safeCollections Collections")
+        }
+        if (safeStations == 0 && safeCollections == 0) {
+            parts.add("0 Stations")
+        }
+        return parts.joinToString(" • ")
+    }
+
     fun formatShowCardSubtitle(
         isPodcast: Boolean,
         networkLabel: String?,

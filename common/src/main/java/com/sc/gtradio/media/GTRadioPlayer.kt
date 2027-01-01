@@ -36,8 +36,11 @@ class GTRadioPlayer(val exoPlayer: ExoPlayer) : ForwardingPlayer(exoPlayer) {
     var radioPlaybackState: RadioState = RadioState.NONE
     var isTracklistMode: Boolean = false
     private var cleanTrackListener: Player.Listener? = null
+    private var cleanQueueGeneration: Long = 0L
     private var cleanSegmentDurationsMs: List<Long> = emptyList()
     var onCleanQueuePrepared: ((totalDurationMs: Long) -> Unit)? = null
+    var tracklistRepeatMode: Int = Player.REPEAT_MODE_OFF
+        private set
 
     var nextEnabled = false
     var previousEnabled = false
@@ -48,6 +51,7 @@ class GTRadioPlayer(val exoPlayer: ExoPlayer) : ForwardingPlayer(exoPlayer) {
     var onTransportPlay: (() -> Unit)? = null
     var onTransportPause: (() -> Unit)? = null
     var onTransportStop: (() -> Unit)? = null
+    var onTransportSetRepeatMode: ((Int) -> Unit)? = null
 
     private var isDispatchingTransport = false
     private val playerListeners = CopyOnWriteArraySet<Player.Listener>()
@@ -421,6 +425,7 @@ class GTRadioPlayer(val exoPlayer: ExoPlayer) : ForwardingPlayer(exoPlayer) {
         resetMusicDuckGain()
         resetStationTrimGain()
         setSwitchFadeGainImmediate(if (keepFadeMuted) 0f else 1.0f)
+        cleanQueueGeneration++
         cleanTrackListener?.let {
             exoPlayer.removeListener(it)
             cleanTrackListener = null
@@ -438,6 +443,42 @@ class GTRadioPlayer(val exoPlayer: ExoPlayer) : ForwardingPlayer(exoPlayer) {
         }
         if (exoPlayer.mediaItemCount > 0) {
             exoPlayer.clearMediaItems()
+        }
+    }
+
+    fun syncTracklistRepeatMode(playerRepeatMode: Int) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { syncTracklistRepeatMode(playerRepeatMode) }
+            return
+        }
+        if (tracklistRepeatMode == playerRepeatMode) return
+        tracklistRepeatMode = playerRepeatMode
+        if (isTracklistMode) {
+            for (l in playerListeners) {
+                l.onRepeatModeChanged(playerRepeatMode)
+            }
+        }
+    }
+
+    override fun getRepeatMode(): Int {
+        return if (isTracklistMode) tracklistRepeatMode else super.getRepeatMode()
+    }
+
+    override fun setRepeatMode(repeatMode: Int) {
+        if (!isTracklistMode) {
+            super.setRepeatMode(repeatMode)
+            return
+        }
+        val cb = onTransportSetRepeatMode
+        if (cb != null && !isDispatchingTransport) {
+            isDispatchingTransport = true
+            try {
+                cb.invoke(repeatMode)
+            } finally {
+                isDispatchingTransport = false
+            }
+        } else {
+            syncTracklistRepeatMode(repeatMode)
         }
     }
 
@@ -932,8 +973,63 @@ class GTRadioPlayer(val exoPlayer: ExoPlayer) : ForwardingPlayer(exoPlayer) {
         exoPlayer.seekTo(timeline.windowCount - 1, 0L)
     }
 
+    private fun clearCleanQueueForReplacement() {
+        cleanQueueGeneration++
+        cleanTrackListener?.let {
+            exoPlayer.removeListener(it)
+            cleanTrackListener = null
+        }
+        cleanSegmentDurationsMs = emptyList()
+        setTransitionLoading(true)
+        if (exoPlayer.playbackState != Player.STATE_IDLE) {
+            exoPlayer.stop()
+        }
+        exoPlayer.clearMediaItems()
+    }
+
+    private fun attachCleanEndedListener(expectedGen: Long, onEnded: () -> Unit) {
+        cleanTrackListener?.let {
+            exoPlayer.removeListener(it)
+            cleanTrackListener = null
+        }
+        val listener = object : Player.Listener {
+            private var handled = false
+            private var sawNonEndedState = (exoPlayer.playbackState != Player.STATE_ENDED)
+
+            override fun onPlaybackStateChanged(state: Int) {
+                if (expectedGen != cleanQueueGeneration) {
+                    exoPlayer.removeListener(this)
+                    if (cleanTrackListener === this) {
+                        cleanTrackListener = null
+                    }
+                    return
+                }
+                if (state == Player.STATE_BUFFERING || state == Player.STATE_READY) {
+                    sawNonEndedState = true
+                }
+                if (state == Player.STATE_ENDED && !handled && sawNonEndedState) {
+                    handled = true
+                    exoPlayer.removeListener(this)
+                    if (cleanTrackListener === this) {
+                        cleanTrackListener = null
+                    }
+                    // Defer off ExoPlayer's ListenerSet.flushEvents() stack to avoid re-entrant
+                    // stop/prepare/seek races that drop subsequent Repeat completions after Play #2.
+                    mainHandler.post {
+                        if (expectedGen == cleanQueueGeneration) {
+                            onEnded()
+                        }
+                    }
+                }
+            }
+        }
+        cleanTrackListener = listener
+        exoPlayer.addListener(listener)
+    }
+
     fun playCleanQueue(uris: List<Uri>, segmentDurationsMs: List<Long> = emptyList(), onEnded: () -> Unit) {
-        stopCleanQueue()
+        clearCleanQueueForReplacement()
+        val myGen = ++cleanQueueGeneration
         cleanSegmentDurationsMs = segmentDurationsMs
         isTracklistMode = true
         notifyAvailableCommandsChanged()
@@ -942,7 +1038,6 @@ class GTRadioPlayer(val exoPlayer: ExoPlayer) : ForwardingPlayer(exoPlayer) {
         previousEnabled = true
         exoPlayer.repeatMode = Player.REPEAT_MODE_OFF
         setStreamMuted(false)
-        exoPlayer.clearMediaItems()
         val itemMeta = activeSessionMetadata
         for (uri in uris) {
             val itemBuilder = MediaItem.Builder().setUri(uri)
@@ -961,18 +1056,7 @@ class GTRadioPlayer(val exoPlayer: ExoPlayer) : ForwardingPlayer(exoPlayer) {
             }
         }
 
-        cleanTrackListener = object : Player.Listener {
-            private var handled = false
-            override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_ENDED && !handled) {
-                    handled = true
-                    exoPlayer.removeListener(this)
-                    cleanTrackListener = null
-                    onEnded()
-                }
-            }
-        }
-        exoPlayer.addListener(cleanTrackListener!!)
+        attachCleanEndedListener(myGen, onEnded)
         exoPlayer.prepare()
         playInternal()
         notifyPlaybackStateChanged()
@@ -983,7 +1067,8 @@ class GTRadioPlayer(val exoPlayer: ExoPlayer) : ForwardingPlayer(exoPlayer) {
         expectedDurationMs: Long = 0L,
         onEnded: () -> Unit
     ) {
-        stopCleanQueue()
+        clearCleanQueueForReplacement()
+        val myGen = ++cleanQueueGeneration
         cleanSegmentDurationsMs = if (expectedDurationMs > 0L) listOf(expectedDurationMs) else emptyList()
         isTracklistMode = true
         notifyAvailableCommandsChanged()
@@ -999,27 +1084,56 @@ class GTRadioPlayer(val exoPlayer: ExoPlayer) : ForwardingPlayer(exoPlayer) {
             onCleanQueuePrepared?.invoke(expectedDurationMs)
         }
 
-        cleanTrackListener = object : Player.Listener {
-            private var handled = false
-            override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_ENDED && !handled) {
-                    handled = true
-                    exoPlayer.removeListener(this)
-                    cleanTrackListener = null
-                    onEnded()
-                }
-            }
-        }
-        exoPlayer.addListener(cleanTrackListener!!)
+        attachCleanEndedListener(myGen, onEnded)
         exoPlayer.prepare()
         playInternal()
         notifyPlaybackStateChanged()
     }
 
-    fun stopCleanQueue() {
+    /**
+     * Zero-teardown Repeat One restart for the currently loaded Tracklist queue (single URI,
+     * multi-segment queue, or `ClippingMediaSource`). Seeks cleanly to window 0 / `00:00`
+     * without emitting `STATE_IDLE` or dropping Android 16 foreground service state.
+     *
+     * Returns `false` if the underlying player has no seekable loaded item so callers can
+     * transparently fall back to a full track reload.
+     */
+    fun restartCurrentCleanQueue(onEnded: () -> Unit): Boolean {
+        if (!isTracklistMode || exoPlayer.mediaItemCount <= 0 || !exoPlayer.isCurrentMediaItemSeekable) {
+            return false
+        }
+        val myGen = ++cleanQueueGeneration
         cleanTrackListener?.let {
             exoPlayer.removeListener(it)
             cleanTrackListener = null
+        }
+        radioPlaybackState = RadioState.PLAYING
+        exoPlayer.repeatMode = Player.REPEAT_MODE_OFF
+        setStreamMuted(false)
+        exoPlayer.seekTo(0, 0L)
+        if (exoPlayer.playbackState == Player.STATE_IDLE) {
+            exoPlayer.prepare()
+        }
+        attachCleanEndedListener(myGen, onEnded)
+        playInternal()
+        RadioTelemetryBridge.setSongClockRunning(isRunning = true, explicitPosMs = 0L)
+        notifyPlaybackStateChanged()
+        return true
+    }
+
+    fun stopCleanQueue(preserveTransition: Boolean = false) {
+        cleanQueueGeneration++
+        cleanTrackListener?.let {
+            exoPlayer.removeListener(it)
+            cleanTrackListener = null
+        }
+        if (preserveTransition || isTransitionLoading) {
+            setTransitionLoading(true)
+            if (exoPlayer.playbackState != Player.STATE_IDLE) {
+                exoPlayer.stop()
+            }
+            exoPlayer.clearMediaItems()
+            return
         }
         cleanSegmentDurationsMs = emptyList()
         isTracklistMode = false

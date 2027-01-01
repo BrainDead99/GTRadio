@@ -101,11 +101,9 @@ class RevampedExpandedPlayerController(
     private val onExpansionProgressChanged: (Float) -> Unit = {}
 ) {
     private val density = context.resources.displayMetrics.density
-    private val binding: ViewRevampedExpandedPlayerBinding = ViewRevampedExpandedPlayerBinding.inflate(
-        LayoutInflater.from(context),
-        hostContainer,
-        true
-    )
+    private var _binding: ViewRevampedExpandedPlayerBinding? = null
+    private val binding: ViewRevampedExpandedPlayerBinding
+        get() = ensureInflated()
 
     private val playPauseBgDrawable = GradientDrawable(
         GradientDrawable.Orientation.TL_BR,
@@ -169,35 +167,52 @@ class RevampedExpandedPlayerController(
 
     init {
         hostContainer.visibility = View.GONE
-        binding.expandedAuroraBackground.setAuroraMode(AuroraMode.AMBIENT_CONTINUOUS)
-        binding.expandedAuroraBackground.setExpandedEmphasis(true)
-        binding.expandedAuroraBackground.setStaticMode(false)
-        binding.expandedPlayPauseBtn.background = playPauseBgDrawable
-        binding.expandedTrackTitle.isSelected = true
-        binding.expandedTrackSubtitle.isSelected = true
-        binding.expandedArtCard.clipToOutline = true
-        RevampedArtworkLoader.applyRoundedCornerClip(binding.expandedHeroArt, 24f)
-        RevampedArtworkLoader.applyRoundedCornerClip(binding.lyricsHeaderArt, 12f)
+        setupHostInsets()
+    }
 
-        setupInsets()
+    private fun ensureInflated(): ViewRevampedExpandedPlayerBinding {
+        _binding?.let { return it }
+        val b = ViewRevampedExpandedPlayerBinding.inflate(
+            LayoutInflater.from(context),
+            hostContainer,
+            true
+        )
+        _binding = b
+        b.expandedAuroraBackground.setAuroraMode(AuroraMode.AMBIENT_CONTINUOUS)
+        b.expandedAuroraBackground.setExpandedEmphasis(true)
+        b.expandedAuroraBackground.setStaticMode(false)
+        b.expandedAuroraBackground.setPlaybackActive(currentPlaybackState.isPlaying)
+        b.expandedPlayPauseBtn.background = playPauseBgDrawable
+        b.expandedTrackTitle.isSelected = true
+        b.expandedTrackSubtitle.isSelected = true
+        b.expandedArtCard.clipToOutline = true
+        RevampedArtworkLoader.applyRoundedCornerClip(b.expandedHeroArt, 24f)
+        RevampedArtworkLoader.applyRoundedCornerClip(b.lyricsHeaderArt, 12f)
+
+        applyContentColumnInsets()
         setupControls()
         setupLyricsUi()
         setupSwipeDownGesture()
+        ViewCompat.requestApplyInsets(hostContainer)
+        return b
     }
 
-    private fun setupInsets() {
-        ViewCompat.setOnApplyWindowInsetsListener(binding.expandedPlayerRoot) { _, insets ->
+    private fun setupHostInsets() {
+        ViewCompat.setOnApplyWindowInsetsListener(hostContainer) { _, insets ->
             val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             systemLeftInsetPx = sys.left
             systemTopInsetPx = sys.top
             systemRightInsetPx = sys.right
             systemBottomInsetPx = sys.bottom
-            applyContentColumnInsets()
+            if (_binding != null) {
+                applyContentColumnInsets()
+            }
             insets
         }
     }
 
     private fun applyContentColumnInsets() {
+        val b = _binding ?: return
         val basePadH = (18f * density).roundToInt()
         val basePadTop = (4f * density).roundToInt()
         val basePadBottom = if (isLyricsPanelOpen && isLyricsFullscreen) {
@@ -205,7 +220,7 @@ class RevampedExpandedPlayerController(
         } else {
             (24f * density).roundToInt()
         }
-        binding.expandedContentColumn.updatePadding(
+        b.expandedContentColumn.updatePadding(
             left = basePadH + systemLeftInsetPx,
             top = basePadTop + systemTopInsetPx,
             right = basePadH + systemRightInsetPx,
@@ -483,7 +498,7 @@ class RevampedExpandedPlayerController(
         telemetryJob = null
         heroArtLoadJob?.cancel()
         heroArtLoadJob = null
-        binding.expandedAuroraBackground.pauseAnimation()
+        _binding?.expandedAuroraBackground?.pauseAnimation()
         seekTickerJob?.cancel()
         seekTickerJob = null
         lyricsSyncTickerJob?.cancel()
@@ -491,7 +506,7 @@ class RevampedExpandedPlayerController(
     }
 
     fun onResume() {
-        binding.expandedAuroraBackground.resumeAnimation()
+        _binding?.expandedAuroraBackground?.resumeAnimation()
         syncPlaybackTickers()
         if (isOpen) {
             syncLyricsForCurrentTrack()
@@ -499,7 +514,7 @@ class RevampedExpandedPlayerController(
     }
 
     fun onPause() {
-        binding.expandedAuroraBackground.pauseAnimation()
+        _binding?.expandedAuroraBackground?.pauseAnimation()
         seekTickerJob?.cancel()
         seekTickerJob = null
         lyricsSyncTickerJob?.cancel()
@@ -508,7 +523,7 @@ class RevampedExpandedPlayerController(
 
     fun onPlaybackStateUpdated(state: GTRadioPlaybackState) {
         currentPlaybackState = state
-        binding.expandedAuroraBackground.setPlaybackActive(state.isPlaying)
+        _binding?.expandedAuroraBackground?.setPlaybackActive(state.isPlaying)
         if (isOpen) {
             renderTransportState()
             syncPlaybackTickers()
@@ -680,13 +695,14 @@ class RevampedExpandedPlayerController(
     }
 
     private fun renderSleepTimerUi(state: SleepTimerState) {
+        val b = _binding ?: return
         val (isTalk, isPod) = resolveSpokenWordFlags()
         val isSpoken = isTalk || isPod
         if (state.isActive) {
-            binding.expandedSleepTimerPill.visibility = View.VISIBLE
-            binding.expandedSleepTimerPill.text = "Sleep • ${state.formattedBadge(isSpoken)}"
+            b.expandedSleepTimerPill.visibility = View.VISIBLE
+            b.expandedSleepTimerPill.text = "Sleep • ${state.formattedBadge(isSpoken)}"
         } else {
-            binding.expandedSleepTimerPill.visibility = View.GONE
+            b.expandedSleepTimerPill.visibility = View.GONE
         }
         activeDspSheetBinding?.let { bindSleepTimerInSheet(it, state) }
     }

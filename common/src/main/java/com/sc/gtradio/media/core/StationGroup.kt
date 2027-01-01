@@ -2332,6 +2332,7 @@ init {
         source: Rpf9ArchiveSource,
         index: Rpf9SeriesIndex
     ) {
+        val previousArchiveId = rpf9SeriesIndex?.archiveId?.takeIf { it.isNotBlank() }
         isRpf9Group = true
         generation = 4
         seriesSubEra = "gen4_rpf9"
@@ -2347,6 +2348,15 @@ init {
 
         // Extract-once native RPF9 texture icons (and optional user icons/ overrides) off the main thread
         Rpf9TtpfIconLoader.extractOrLoadIcons(context, index.archiveId, allFiles, index, folderDoc)
+        if (previousArchiveId != null && previousArchiveId != index.archiveId) {
+            runCatching {
+                val oldDir = java.io.File(context.applicationContext.filesDir, "rpf9_icons_$previousArchiveId")
+                if (oldDir.isDirectory) {
+                    oldDir.deleteRecursively()
+                    GTRadioLogger.log("[RPF9-ICON] Pruned replaced archive icon cache: rpf9_icons_$previousArchiveId")
+                }
+            }
+        }
 
         val dynamicThemeEnabled = DynamicThemeManager.isDynamicThemeEnabled(context)
         val themePack = DynamicThemeManager.getCachedThemeForSeries(groupName)

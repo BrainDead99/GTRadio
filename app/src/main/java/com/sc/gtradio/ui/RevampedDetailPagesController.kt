@@ -55,16 +55,10 @@ class RevampedDetailPagesController(
 ) {
     private val density = context.resources.displayMetrics.density
 
-    private val stationBinding = ViewRevampedStationDetailBinding.inflate(
-        LayoutInflater.from(context),
-        detailHost,
-        false
-    )
-    private val showBinding = ViewRevampedShowDetailBinding.inflate(
-        LayoutInflater.from(context),
-        detailHost,
-        false
-    )
+    private var _stationBinding: ViewRevampedStationDetailBinding? = null
+    private var _showBinding: ViewRevampedShowDetailBinding? = null
+    private val stationBinding: ViewRevampedStationDetailBinding get() = ensureStationInflated()
+    private val showBinding: ViewRevampedShowDetailBinding get() = ensureShowInflated()
 
     private var activeDetailKind: DetailKind = DetailKind.NONE
     private var activeStation: RevampedTracklistStationItem? = null
@@ -75,6 +69,9 @@ class RevampedDetailPagesController(
     private var currentPlaybackState: GTRadioPlaybackState = EMPTY_PLAYBACK_STATE
     private var currentNowPlaying: MediaMetadata = NOTHING_PLAYING
     private var currentShuffleEnabled = false
+    private var leftInsetPx = 0
+    private var topInsetPx = 0
+    private var rightInsetPx = 0
     private var bottomInsetPx = 0
     private var isMiniPlayerShown = false
     private var lastArtworkRefreshSig: String? = null
@@ -124,86 +121,115 @@ class RevampedDetailPagesController(
 
     init {
         detailHost.visibility = View.GONE
-        detailHost.addView(stationBinding.root)
-        detailHost.addView(showBinding.root)
-        stationBinding.root.visibility = View.GONE
-        showBinding.root.visibility = View.GONE
-
-        stationBinding.stationDetailAurora.setAuroraMode(AuroraMode.AMBIENT_CONTINUOUS)
-        stationBinding.stationDetailAurora.setStaticMode(false)
-        showBinding.showDetailAurora.setAuroraMode(AuroraMode.AMBIENT_CONTINUOUS)
-        showBinding.showDetailAurora.setStaticMode(false)
-        RevampedArtworkLoader.applyRoundedCornerClip(stationBinding.stationDetailLogo, 16f)
-        RevampedArtworkLoader.applyRoundedCornerClip(showBinding.showHeroArt, 24f)
-
         setupInsets()
-        setupStationDetail()
-        setupShowDetail()
+    }
+
+    private fun ensureStationInflated(): ViewRevampedStationDetailBinding {
+        _stationBinding?.let { return it }
+        val b = ViewRevampedStationDetailBinding.inflate(LayoutInflater.from(context), detailHost, false)
+        _stationBinding = b
+        detailHost.addView(b.root)
+        b.root.visibility = View.GONE
+        b.stationDetailAurora.setAuroraMode(AuroraMode.AMBIENT_CONTINUOUS)
+        b.stationDetailAurora.setStaticMode(false)
+        b.stationDetailAurora.setPlaybackActive(currentPlaybackState.isPlaying)
+        RevampedArtworkLoader.applyRoundedCornerClip(b.stationDetailLogo, 16f)
+        setupStationDetail(b)
+        applyStationInsets(b)
+        syncBottomPadding()
+        return b
+    }
+
+    private fun ensureShowInflated(): ViewRevampedShowDetailBinding {
+        _showBinding?.let { return it }
+        val b = ViewRevampedShowDetailBinding.inflate(LayoutInflater.from(context), detailHost, false)
+        _showBinding = b
+        detailHost.addView(b.root)
+        b.root.visibility = View.GONE
+        b.showDetailAurora.setAuroraMode(AuroraMode.AMBIENT_CONTINUOUS)
+        b.showDetailAurora.setStaticMode(false)
+        b.showDetailAurora.setPlaybackActive(currentPlaybackState.isPlaying)
+        RevampedArtworkLoader.applyRoundedCornerClip(b.showHeroArt, 24f)
+        setupShowDetail(b)
+        applyShowInsets(b)
+        syncBottomPadding()
+        return b
     }
 
     fun onResume() {
-        stationBinding.stationDetailAurora.resumeAnimation()
-        showBinding.showDetailAurora.resumeAnimation()
+        _stationBinding?.stationDetailAurora?.resumeAnimation()
+        _showBinding?.showDetailAurora?.resumeAnimation()
     }
 
     fun onPause() {
-        stationBinding.stationDetailAurora.pauseAnimation()
-        showBinding.showDetailAurora.pauseAnimation()
+        _stationBinding?.stationDetailAurora?.pauseAnimation()
+        _showBinding?.showDetailAurora?.pauseAnimation()
+    }
+
+    private fun applyStationInsets(b: ViewRevampedStationDetailBinding) {
+        val padH = (20f * density).roundToInt()
+        val padTop = (14f * density).roundToInt()
+        b.stationDetailHeader.updatePadding(
+            left = padH + leftInsetPx,
+            top = padTop + topInsetPx,
+            right = padH + rightInsetPx,
+            bottom = padTop
+        )
+    }
+
+    private fun applyShowInsets(b: ViewRevampedShowDetailBinding) {
+        val padH = (20f * density).roundToInt()
+        val padTop = (14f * density).roundToInt()
+        val backLp = b.showDetailBackBtn.layoutParams as? FrameLayout.LayoutParams
+        if (backLp != null) {
+            backLp.leftMargin = padH + leftInsetPx
+            backLp.topMargin = padTop + topInsetPx
+            b.showDetailBackBtn.layoutParams = backLp
+        }
+        val editLp = b.showDetailEditBtn.layoutParams as? FrameLayout.LayoutParams
+        if (editLp != null) {
+            editLp.rightMargin = padH + rightInsetPx
+            editLp.topMargin = padTop + topInsetPx
+            b.showDetailEditBtn.layoutParams = editLp
+        }
+        val heroLp = b.showHeroBanner.layoutParams
+        val targetHeroH = (272f * density).roundToInt() + topInsetPx
+        if (heroLp.height != targetHeroH) {
+            heroLp.height = targetHeroH
+            b.showHeroBanner.layoutParams = heroLp
+        }
+        b.showDetailBody.updatePadding(
+            left = padH + leftInsetPx,
+            right = padH + rightInsetPx
+        )
     }
 
     private fun setupInsets() {
-        val padH = (20f * density).roundToInt()
-        val padTop = (14f * density).roundToInt()
-
         ViewCompat.setOnApplyWindowInsetsListener(detailHost) { _, insets ->
             val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            leftInsetPx = sys.left
+            topInsetPx = sys.top
+            rightInsetPx = sys.right
             bottomInsetPx = sys.bottom
-            stationBinding.stationDetailHeader.updatePadding(
-                left = padH + sys.left,
-                top = padTop + sys.top,
-                right = padH + sys.right,
-                bottom = padTop
-            )
-            // Position floating Back & Edit buttons safely below statusBars inset while Hero Banner bleeds edge-to-edge
-            val backLp = showBinding.showDetailBackBtn.layoutParams as? FrameLayout.LayoutParams
-            if (backLp != null) {
-                backLp.leftMargin = padH + sys.left
-                backLp.topMargin = padTop + sys.top
-                showBinding.showDetailBackBtn.layoutParams = backLp
-            }
-            val editLp = showBinding.showDetailEditBtn.layoutParams as? FrameLayout.LayoutParams
-            if (editLp != null) {
-                editLp.rightMargin = padH + sys.right
-                editLp.topMargin = padTop + sys.top
-                showBinding.showDetailEditBtn.layoutParams = editLp
-            }
-            val heroLp = showBinding.showHeroBanner.layoutParams
-            val targetHeroH = (272f * density).roundToInt() + sys.top
-            if (heroLp.height != targetHeroH) {
-                heroLp.height = targetHeroH
-                showBinding.showHeroBanner.layoutParams = heroLp
-            }
-            showBinding.showDetailBody.updatePadding(
-                left = padH + sys.left,
-                right = padH + sys.right
-            )
+            _stationBinding?.let { applyStationInsets(it) }
+            _showBinding?.let { applyShowInsets(it) }
             syncBottomPadding()
             insets
         }
     }
 
-    private fun setupStationDetail() {
-        RevampedArtworkLoader.attachSpringPress(stationBinding.stationDetailBackBtn, 0.90f)
-        RevampedArtworkLoader.attachSpringPress(stationBinding.stationDetailEditBtn, 0.90f)
-        RevampedArtworkLoader.attachSpringPress(stationBinding.stationDetailPlayAllBtn, 0.95f)
-        RevampedArtworkLoader.attachSpringPress(stationBinding.stationDetailShuffleBtn, 0.95f)
+    private fun setupStationDetail(b: ViewRevampedStationDetailBinding) {
+        RevampedArtworkLoader.attachSpringPress(b.stationDetailBackBtn, 0.90f)
+        RevampedArtworkLoader.attachSpringPress(b.stationDetailEditBtn, 0.90f)
+        RevampedArtworkLoader.attachSpringPress(b.stationDetailPlayAllBtn, 0.95f)
+        RevampedArtworkLoader.attachSpringPress(b.stationDetailShuffleBtn, 0.95f)
 
-        stationBinding.stationDetailBackBtn.setOnClickListener { closeDetail() }
-        stationBinding.stationDetailEditBtn.setOnClickListener {
+        b.stationDetailBackBtn.setOnClickListener { closeDetail() }
+        b.stationDetailEditBtn.setOnClickListener {
             activeStation?.let { onCustomizeStation?.invoke(it) }
         }
 
-        stationBinding.stationDetailPlayAllBtn.setOnClickListener {
+        b.stationDetailPlayAllBtn.setOnClickListener {
             val first = loadedSongs.firstOrNull() ?: return@setOnClickListener
             if (currentShuffleEnabled) {
                 musicServiceConnection.transportControls.sendCustomAction(TracklistContract.ACTION_TOGGLE_SHUFFLE, null)
@@ -211,7 +237,7 @@ class RevampedDetailPagesController(
             musicServiceConnection.transportControls.playFromMediaId(first.mediaId, null)
         }
 
-        stationBinding.stationDetailShuffleBtn.setOnClickListener {
+        b.stationDetailShuffleBtn.setOnClickListener {
             if (loadedSongs.isEmpty()) return@setOnClickListener
             if (!currentShuffleEnabled) {
                 musicServiceConnection.transportControls.sendCustomAction(TracklistContract.ACTION_TOGGLE_SHUFFLE, null)
@@ -220,24 +246,24 @@ class RevampedDetailPagesController(
             musicServiceConnection.transportControls.playFromMediaId(pick.mediaId, null)
         }
 
-        stationBinding.stationDetailRecycler.apply {
+        b.stationDetailRecycler.apply {
             layoutManager = LinearLayoutManager(context)
             adapter = songsAdapter
             (itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
         }
     }
 
-    private fun setupShowDetail() {
-        RevampedArtworkLoader.attachSpringPress(showBinding.showDetailBackBtn, 0.90f)
-        RevampedArtworkLoader.attachSpringPress(showBinding.showDetailEditBtn, 0.90f)
-        RevampedArtworkLoader.attachSpringPress(showBinding.showHeroPlayCta, 0.95f)
+    private fun setupShowDetail(b: ViewRevampedShowDetailBinding) {
+        RevampedArtworkLoader.attachSpringPress(b.showDetailBackBtn, 0.90f)
+        RevampedArtworkLoader.attachSpringPress(b.showDetailEditBtn, 0.90f)
+        RevampedArtworkLoader.attachSpringPress(b.showHeroPlayCta, 0.95f)
 
-        showBinding.showDetailBackBtn.setOnClickListener { closeDetail() }
-        showBinding.showDetailEditBtn.setOnClickListener {
+        b.showDetailBackBtn.setOnClickListener { closeDetail() }
+        b.showDetailEditBtn.setOnClickListener {
             activeShow?.let { onCustomizeShow?.invoke(it) }
         }
 
-        showBinding.showHeroPlayCta.setOnClickListener {
+        b.showHeroPlayCta.setOnClickListener {
             if (loadedEpisodes.isEmpty()) return@setOnClickListener
             val activeId = currentNowPlaying.mediaId
             val resumeTarget = loadedEpisodes.firstOrNull { it.mediaId == activeId } ?: loadedEpisodes.first()
@@ -248,16 +274,16 @@ class RevampedDetailPagesController(
             }
         }
 
-        showBinding.showDetailTabs.setTabs(
+        b.showDetailTabs.setTabs(
             labels = listOf("Episodes", "About the Show"),
             initialIndex = 0
         ) { idx ->
             val showEpisodes = (idx == 0)
-            showBinding.showEpisodesRecycler.visibility = if (showEpisodes) View.VISIBLE else View.GONE
-            showBinding.showAboutCard.visibility = if (showEpisodes) View.GONE else View.VISIBLE
+            b.showEpisodesRecycler.visibility = if (showEpisodes) View.VISIBLE else View.GONE
+            b.showAboutCard.visibility = if (showEpisodes) View.GONE else View.VISIBLE
         }
 
-        showBinding.showEpisodesRecycler.apply {
+        b.showEpisodesRecycler.apply {
             layoutManager = LinearLayoutManager(context)
             adapter = episodesAdapter
             (itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
@@ -334,7 +360,7 @@ class RevampedDetailPagesController(
         songsAdapter.submitList(emptyList())
         stationBinding.stationDetailLoading.visibility = View.VISIBLE
 
-        showBinding.root.visibility = View.GONE
+        _showBinding?.root?.visibility = View.GONE
         stationBinding.root.visibility = View.VISIBLE
         animateHostIn(anchorView)
 
@@ -429,7 +455,7 @@ class RevampedDetailPagesController(
 
         showBinding.showDetailLoading.visibility = View.VISIBLE
 
-        stationBinding.root.visibility = View.GONE
+        _stationBinding?.root?.visibility = View.GONE
         showBinding.root.visibility = View.VISIBLE
         animateHostIn(anchorView)
 
@@ -466,13 +492,15 @@ class RevampedDetailPagesController(
             overlay = detailHost,
             underlyingView = underlyingViewProvider()
         ) {
-            stationBinding.root.visibility = View.GONE
-            showBinding.root.visibility = View.GONE
+            _stationBinding?.root?.visibility = View.GONE
+            _showBinding?.root?.visibility = View.GONE
             episodesAdapter.submitList(null)
             songsAdapter.submitList(null)
-            RevampedArtworkLoader.clearViewTag(showBinding.showHeroArt)
-            showBinding.showHeroArt.setImageDrawable(null)
-            showBinding.showHeroBackdropArt.setImageDrawable(null)
+            _showBinding?.let { sb ->
+                RevampedArtworkLoader.clearViewTag(sb.showHeroArt)
+                sb.showHeroArt.setImageDrawable(null)
+                sb.showHeroBackdropArt.setImageDrawable(null)
+            }
             onVisibilityChanged(false)
         }
     }
@@ -496,8 +524,8 @@ class RevampedDetailPagesController(
         currentPlaybackState = state
         currentNowPlaying = nowPlaying
         currentShuffleEnabled = shuffleEnabled
-        stationBinding.stationDetailAurora.setPlaybackActive(state.isPlaying)
-        showBinding.showDetailAurora.setPlaybackActive(state.isPlaying)
+        _stationBinding?.stationDetailAurora?.setPlaybackActive(state.isPlaying)
+        _showBinding?.showDetailAurora?.setPlaybackActive(state.isPlaying)
         if (isMiniPlayerShown != miniPlayerShown) {
             isMiniPlayerShown = miniPlayerShown
             syncBottomPadding()
@@ -526,8 +554,8 @@ class RevampedDetailPagesController(
         val base = (28f * density).roundToInt()
         val miniExtra = if (isMiniPlayerShown) (92f * density).roundToInt() else 0
         val total = base + bottomInsetPx + miniExtra
-        stationBinding.stationDetailRecycler.updatePadding(bottom = total)
-        showBinding.showDetailScroll.updatePadding(bottom = total)
+        _stationBinding?.stationDetailRecycler?.updatePadding(bottom = total)
+        _showBinding?.showDetailScroll?.updatePadding(bottom = total)
     }
 
     private fun renderSongList() {

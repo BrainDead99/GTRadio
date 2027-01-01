@@ -918,6 +918,58 @@ object Rpf9TtpfIconLoader {
         archiveIconMaps.clear()
     }
 
+    /**
+     * Automatically prunes orphaned `filesDir/rpf9_icons_*` directories whose archive IDs do not
+     * belong to any currently active Gen4 group in [activeArchiveIds]. Never touches active
+     * icon caches or unrelated files/directories in `filesDir`.
+     */
+    fun pruneOrphanedIconCaches(context: Context, activeArchiveIds: Set<String>): Int {
+        val root = (context.applicationContext ?: context).filesDir ?: return 0
+        val prunedIds = pruneOrphanedIconCachesInRootDirInternal(root, activeArchiveIds)
+        for (id in prunedIds) {
+            archiveIconMaps.remove(id)
+        }
+        if (prunedIds.isNotEmpty()) {
+            GTRadioLogger.log(
+                "[RPF9-ICON] Pruned ${prunedIds.size} orphaned icon cache dir(s): ${prunedIds.joinToString(", ")}"
+            )
+        }
+        return prunedIds.size
+    }
+
+    /**
+     * Pure JVM-testable orphaned `rpf9_icons_*` directory pruning helper.
+     * Retains directories matching `rpf9_icons_<id>` for every non-blank `<id>` in
+     * [activeArchiveIds], deletes stale `rpf9_icons_*` directories, and never touches any
+     * unrelated directories or files in [rootDir].
+     */
+    fun pruneOrphanedIconCachesInRootDir(rootDir: File, activeArchiveIds: Set<String>): Int {
+        return pruneOrphanedIconCachesInRootDirInternal(rootDir, activeArchiveIds).size
+    }
+
+    private fun pruneOrphanedIconCachesInRootDirInternal(
+        rootDir: File,
+        activeArchiveIds: Set<String>
+    ): List<String> {
+        if (!rootDir.isDirectory) return emptyList()
+        val keepIds = activeArchiveIds.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        val dirs = rootDir.listFiles { f -> f.isDirectory && f.name.startsWith(CACHE_DIR_PREFIX) }
+            ?: return emptyList()
+        val pruned = ArrayList<String>()
+        for (dir in dirs) {
+            val archiveId = dir.name.removePrefix(CACHE_DIR_PREFIX)
+            if (archiveId !in keepIds) {
+                if (dir.deleteRecursively()) {
+                    pruned.add(archiveId)
+                }
+            }
+        }
+        return pruned
+    }
+
     // ── Internal Helpers ──
 
     internal fun buildDynamicChannelMappings(index: Rpf9SeriesIndex): LinkedHashMap<String, String> {

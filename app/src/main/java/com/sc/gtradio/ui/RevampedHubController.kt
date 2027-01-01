@@ -86,6 +86,23 @@ class RevampedHubController(
     private val scope: CoroutineScope,
     private val musicServiceConnection: MusicServiceConnection
 ) {
+    companion object {
+        private val sessionCacheLock = Any()
+        private var cachedSeriesOrder: List<String> = emptyList()
+        private var cachedSeriesMap: Map<String, RevampedSeriesCatalog> = emptyMap()
+        private var cachedLiveGroupIds: Set<String> = emptySet()
+        private var cachedTracklistGroupIds: Set<String> = emptySet()
+
+        fun invalidateSessionCache() {
+            synchronized(sessionCacheLock) {
+                cachedSeriesOrder = emptyList()
+                cachedSeriesMap = emptyMap()
+                cachedLiveGroupIds = emptySet()
+                cachedTracklistGroupIds = emptySet()
+            }
+        }
+    }
+
     private val density = context.resources.displayMetrics.density
     private val sessionDiscoverySeed = System.currentTimeMillis() xor 0x5EEDBEEFL
 
@@ -190,7 +207,42 @@ class RevampedHubController(
         setupRecyclers()
         setupMiniPlayerControls()
         updateHeaderTitle(animate = false)
+        restoreHydratedSessionCacheIfAvailable()
     }
+
+    private fun restoreHydratedSessionCacheIfAvailable() {
+        val (snapOrder, snapMap, snapLive, snapTl) = synchronized(sessionCacheLock) {
+            if (cachedSeriesOrder.isEmpty() || cachedSeriesMap.isEmpty()) return
+            Quad(
+                ArrayList(cachedSeriesOrder),
+                LinkedHashMap(cachedSeriesMap),
+                HashSet(cachedLiveGroupIds),
+                HashSet(cachedTracklistGroupIds)
+            )
+        }
+        seriesOrder.clear()
+        seriesOrder.addAll(snapOrder)
+        seriesMap.clear()
+        seriesMap.putAll(snapMap)
+        fetchedLiveGroups.clear()
+        fetchedLiveGroups.addAll(snapLive)
+        fetchedTracklistGroups.clear()
+        fetchedTracklistGroups.addAll(snapTl)
+        if (hasHydratedSeries()) {
+            renderVisibleSurfaceOnly()
+        }
+    }
+
+    private fun persistHydratedSessionCache() {
+        synchronized(sessionCacheLock) {
+            cachedSeriesOrder = ArrayList(seriesOrder)
+            cachedSeriesMap = LinkedHashMap(seriesMap)
+            cachedLiveGroupIds = HashSet(fetchedLiveGroups)
+            cachedTracklistGroupIds = HashSet(fetchedTracklistGroups)
+        }
+    }
+
+    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
     private fun setupInsets() {
         val padH = (20f * density).roundToInt()
@@ -534,6 +586,7 @@ class RevampedHubController(
             }
         }
 
+        persistHydratedSessionCache()
         scheduleRenderVisibleSurfaces()
     }
 
@@ -600,6 +653,7 @@ class RevampedHubController(
                         val byId = preservedStations.associateBy { it.mediaId }
                         sampledTuneIn = sampledTuneIn.map { old -> byId[old.mediaId] ?: old }
                     }
+                    persistHydratedSessionCache()
                     scheduleRenderVisibleSurfaces()
                 }
             }
@@ -744,6 +798,7 @@ class RevampedHubController(
                         val showsById = (podList + talkList).associateBy { it.showBrowseId }
                         sampledFeaturedShows = sampledFeaturedShows.map { old -> showsById[old.showBrowseId] ?: old }
                     }
+                    persistHydratedSessionCache()
                     scheduleRenderVisibleSurfaces()
                 }
             }
@@ -773,6 +828,22 @@ class RevampedHubController(
         if (openDrillDownGroupId != null && openDrillDownMode != null) {
             renderDrillDown(openDrillDownGroupId!!, openDrillDownMode!!)
         }
+    }
+
+    fun onPlaybackSnapshotUpdated(
+        state: GTRadioPlaybackState,
+        metadata: MediaMetadata,
+        extras: Bundle?
+    ) {
+        currentPlaybackState = state
+        currentNowPlaying = metadata
+        currentSessionExtras = extras
+        binding.hubAuroraBackground.setPlaybackActive(state.isPlaying)
+        binding.drillDownAuroraBackground.setPlaybackActive(state.isPlaying)
+        recordSyncOnTuneLiveBadgeIfApplicable()
+        updateMiniPlayerUi()
+        renderActiveHighlights()
+        syncProgressTicker()
     }
 
     fun onPlaybackStateUpdated(state: GTRadioPlaybackState) {
@@ -1698,14 +1769,17 @@ class RevampedHubController(
             rows.add(RevampedFeedRow.Eyebrow(context.getString(R.string.hub_eyebrow_series)))
             for ((idx, series) in musicSeries.withIndex()) {
                 if (idx > 0) rows.add(RevampedFeedRow.Divider("tlm_div_${series.groupId}"))
-                val combinedCount = series.musicStations.size + series.clubMixes.size + series.ambientCollections.size
-                val stationWord = if (combinedCount == 1) "Station" else "Stations"
+                val musicCount = series.musicStations.size
+                val collectionCount = series.clubMixes.size + series.ambientCollections.size
                 rows.add(
                     RevampedFeedRow.SeriesHeader(
                         groupId = series.groupId,
                         seriesName = series.seriesName,
                         subLeft = context.getString(R.string.hub_sub_stations),
-                        subRight = "$combinedCount $stationWord",
+                        subRight = RevampedHubLogic.formatTracklistMusicStationCountLabel(
+                            musicStationCount = musicCount,
+                            collectionCount = collectionCount
+                        ),
                         drillDownMode = RevampedDrillDownMode.TRACKLIST_MUSIC
                     )
                 )
@@ -1720,7 +1794,7 @@ class RevampedHubController(
                     )
                 }
                 appendPairs(rows, "tlm_${series.groupId}", preview)
-                if (combinedCount > 6 || series.clubMixes.isNotEmpty() || series.ambientCollections.isNotEmpty()) {
+                if (musicCount > 6 || collectionCount > 0) {
                     rows.add(RevampedFeedRow.MorePill(series.groupId, RevampedDrillDownMode.TRACKLIST_MUSIC))
                 }
             }
@@ -1947,8 +2021,13 @@ class RevampedHubController(
             }
 
             RevampedDrillDownMode.TRACKLIST_MUSIC -> {
-                val total = series.musicStations.size + series.clubMixes.size + series.ambientCollections.size
-                binding.drillDownSubtitle.text = "${tagPrefix}Tracklist • $total ${if (total == 1) "Station" else "Stations"}"
+                val musicCount = series.musicStations.size
+                val collectionCount = series.clubMixes.size + series.ambientCollections.size
+                binding.drillDownSubtitle.text = RevampedHubLogic.formatTracklistMusicDrillDownSubtitle(
+                    tagPrefix = tagPrefix,
+                    musicStationCount = musicCount,
+                    collectionCount = collectionCount
+                )
                 val activeStId = activeTracklistStationId()
                 if (series.musicStations.isNotEmpty()) {
                     val cards = series.musicStations.map { st ->
@@ -2308,6 +2387,7 @@ class RevampedHubController(
             fetchLiveStationsForSeries(activeGroupId, effectiveName)
             fetchTracklistForSeries(activeGroupId, effectiveName, force = true)
         }
+        persistHydratedSessionCache()
         scheduleRenderVisibleSurfaces()
     }
 
@@ -2500,21 +2580,57 @@ class RevampedHubController(
             )
         }
 
-        val cachedSongArt = if (isSong && !isTalk && !isPodcast && albumArtPref && artist.isNotBlank()) {
-            AlbumArtDownloader.getMemoryCachedAlbumArt(artist, title)
-                ?: RevampedArtworkLoader.getCached("song|${AlbumArtDownloader.cacheKey(artist, title)}")?.bitmap
+        val cachedSongEntry = if (isSong && !isTalk && !isPodcast && albumArtPref && artist.isNotBlank()) {
+            RevampedArtworkLoader.getCached("song|${AlbumArtDownloader.cacheKey(artist, title)}")
         } else null
-        val metaBmp = cachedSongArt ?: currentNowPlaying.iconBitmap?.takeIf { !isPlaceholder }
-        val cachedUriEntry = if (metaBmp == null) RevampedArtworkLoader.findCachedByUri(artUri) else null
+        val cachedSongArt = cachedSongEntry?.bitmap
+            ?: if (isSong && !isTalk && !isPodcast && albumArtPref && artist.isNotBlank()) {
+                AlbumArtDownloader.getMemoryCachedAlbumArt(artist, title)
+            } else null
+        val cachedUriEntry = if (cachedSongArt == null) RevampedArtworkLoader.findCachedByUri(artUri) else null
+        val rawMetaArtBytes = if (!isPlaceholder) currentNowPlaying.artworkData?.takeIf { it.isNotEmpty() } else null
+        val metaArtKey = if (rawMetaArtBytes != null) "meta_bytes|${rawMetaArtBytes.contentHashCode()}" else null
+        val cachedMetaEntry = if (cachedSongArt == null && cachedUriEntry == null && metaArtKey != null) {
+            RevampedArtworkLoader.getCached(metaArtKey)
+        } else null
 
         when {
-            metaBmp != null -> {
+            cachedSongArt != null -> {
                 RevampedArtworkLoader.clearViewTag(binding.miniPlayerArt)
-                applyMiniBitmap(metaBmp)
+                applyMiniBitmap(cachedSongArt, cachedSongEntry?.analysis)
+            }
+            cachedMetaEntry != null -> {
+                RevampedArtworkLoader.clearViewTag(binding.miniPlayerArt)
+                applyMiniBitmap(cachedMetaEntry.bitmap, cachedMetaEntry.analysis)
             }
             cachedUriEntry != null -> {
                 RevampedArtworkLoader.clearViewTag(binding.miniPlayerArt)
                 applyMiniBitmap(cachedUriEntry.bitmap, cachedUriEntry.analysis)
+            }
+            rawMetaArtBytes != null && metaArtKey != null -> {
+                // Decode embedded metadata JPEG off the Main thread to prevent ActivityThread$H msg 159 stalls
+                if (trackChanged) {
+                    RevampedArtworkLoader.clearViewTag(binding.miniPlayerArt)
+                    applyMiniFallback()
+                }
+                miniPlayerArtJob?.cancel()
+                val expectedKey = trackKey
+                val bytesRef = rawMetaArtBytes
+                miniPlayerArtJob = scope.launch(Dispatchers.IO) {
+                    val bmp = runCatching {
+                        android.graphics.BitmapFactory.decodeByteArray(bytesRef, 0, bytesRef.size)
+                    }.getOrNull()
+                    if (bmp != null && !bmp.isRecycled) {
+                        val analysis = RevampedArtworkLoader.analyzeBitmap(bmp)
+                        RevampedArtworkLoader.putCached(metaArtKey, bmp, analysis)
+                        withContext(Dispatchers.Main.immediate) {
+                            if (lastMiniPlayerTrackKey == expectedKey) {
+                                RevampedArtworkLoader.clearViewTag(binding.miniPlayerArt)
+                                applyMiniBitmap(bmp, analysis)
+                            }
+                        }
+                    }
+                }
             }
             artUri != null -> {
                 RevampedArtworkLoader.bindStationOrShowIcon(
@@ -2536,7 +2652,7 @@ class RevampedHubController(
         }
 
         // If Tracklist music song cover wasn't in RAM yet, check disk cache asynchronously without keeping old song art
-        if (isSong && !isTalk && !isPodcast && albumArtPref && cachedSongArt == null && artist.isNotBlank() && title.isNotBlank()) {
+        if (isSong && !isTalk && !isPodcast && albumArtPref && cachedSongArt == null && rawMetaArtBytes == null && artist.isNotBlank() && title.isNotBlank()) {
             miniPlayerArtJob?.cancel()
             val expectedKey = trackKey
             miniPlayerArtJob = scope.launch(Dispatchers.IO) {
