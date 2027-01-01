@@ -160,6 +160,50 @@ class Rpf3Archive(
             header[43] = ((pcmDataBytes ushr 24) and 0xFFL).toByte()
             return header
         }
+        fun isMultiCEntryCompressed(
+            wihSize: Int,
+            numStates: Int,
+            numSamplesInBytes: Int,
+            numSamples16Bit: Int
+        ): Boolean {
+            if (wihSize <= 32 || numStates <= 0) return false
+            if (numSamples16Bit > 0 && numSamplesInBytes >= numSamples16Bit * 2) return false
+            return true
+        }
+
+        fun decodePcm16MultiCBlock(
+            blockBytes: ByteArray,
+            bytesRead: Int,
+            ch0ByteOff: Int,
+            ch1ByteOff: Int,
+            samples: Int,
+            outChannels: Int,
+            expectedBytes: Int
+        ): ByteArray {
+            val out = ByteArray(expectedBytes)
+            if (samples <= 0 || expectedBytes <= 0 || ch0ByteOff < 0 || ch0ByteOff >= bytesRead) return out
+            if (outChannels == 2 && (ch1ByteOff < 0 || ch1ByteOff >= bytesRead)) return out
+            val maxLeftSamples = ((bytesRead - ch0ByteOff) / 2).coerceAtLeast(0)
+            val maxRightSamples = if (outChannels == 2) ((bytesRead - ch1ByteOff) / 2).coerceAtLeast(0) else maxLeftSamples
+            val frames = minOf(samples, maxLeftSamples, maxRightSamples, expectedBytes / (outChannels * 2))
+            if (frames > 0) {
+                if (outChannels == 1) {
+                    System.arraycopy(blockBytes, ch0ByteOff, out, 0, frames * 2)
+                } else {
+                    var outPos = 0
+                    for (i in 0 until frames) {
+                        val lOff = ch0ByteOff + i * 2
+                        val rOff = ch1ByteOff + i * 2
+                        out[outPos++] = blockBytes[lOff]
+                        out[outPos++] = blockBytes[lOff + 1]
+                        out[outPos++] = blockBytes[rOff]
+                        out[outPos++] = blockBytes[rOff + 1]
+                    }
+                }
+            }
+            return out
+        }
+
         private val prefetchExecutor = Executors.newSingleThreadExecutor()
         private val decodeLock = Any()
         @Volatile private var oldCachePurged = false
@@ -702,20 +746,23 @@ class Rpf3Archive(
                     val hdrBuf = ByteBuffer.wrap(headerBytes, 0, hdrGot).order(ByteOrder.LITTLE_ENDIAN)
 
                     val detailOffset = chTableOffset + (numChannels * 16)
-                    var sampleRate = if (detailOffset + 28 <= hdrGot) {
-                        hdrBuf.getShort(detailOffset + 24).toInt() and 0xFFFF
-                    } else 32000
-                    if (sampleRate !in 16000..48000) sampleRate = 32000
-                    val outChannels = if (numChannels >= 2) 2 else 1
-
                     val wihPos0 = chTableOffset
                     val wihOffset0 = if (wihPos0 + 16 <= hdrGot) hdrBuf.getLong(wihPos0).toInt() else 0
                     val wihSize0 = if (wihPos0 + 16 <= hdrGot) hdrBuf.getInt(wihPos0 + 12) else 0
                     val wiStart0 = detailOffset + wihOffset0
+                    val srBase = if (wiStart0 >= 0 && wiStart0 + 28 <= hdrGot) wiStart0 else detailOffset
+                    var sampleRate = if (srBase + 28 <= hdrGot) {
+                        hdrBuf.getShort(srBase + 24).toInt() and 0xFFFF
+                    } else 32000
+                    if (sampleRate !in 8000..48000) sampleRate = 32000
+                    val outChannels = if (numChannels >= 2) 2 else 1
+
+                    val wiBytes0 = if (wiStart0 >= 0 && wiStart0 + 20 <= hdrGot) hdrBuf.getInt(wiStart0 + 12) else 0
+                    val wiSamples0 = if (wiStart0 >= 0 && wiStart0 + 20 <= hdrGot) hdrBuf.getInt(wiStart0 + 16) else 0
                     val numStates0 = if (wihSize0 > 32 && wiStart0 >= 0 && wiStart0 + 56 <= hdrGot) {
                         hdrBuf.getInt(wiStart0 + 52)
                     } else 0
-                    val isCompressed = (wihSize0 > 32 && numStates0 > 0)
+                    val isCompressed = isMultiCEntryCompressed(wihSize0, numStates0, wiBytes0, wiSamples0)
 
                     val validIndicesList = ArrayList<Int>(rawNumBlocks)
                     val startSamplesList = ArrayList<Long>(rawNumBlocks)
@@ -842,26 +889,15 @@ class Rpf3Archive(
         if (outChannels == 2 && (ch1ByteOff < 2048 || ch1ByteOff >= bytesRead)) return ByteArray(expectedBytes)
 
         if (!index.isCompressed) {
-            val out = ByteArray(expectedBytes)
-            val maxLeftSamples = ((bytesRead - ch0ByteOff) / 2).coerceAtLeast(0)
-            val maxRightSamples = if (outChannels == 2) ((bytesRead - ch1ByteOff) / 2).coerceAtLeast(0) else maxLeftSamples
-            val frames = minOf(samples, maxLeftSamples, maxRightSamples, expectedBytes / (outChannels * 2))
-            if (frames > 0) {
-                if (outChannels == 1) {
-                    System.arraycopy(blockBytes, ch0ByteOff, out, 0, frames * 2)
-                } else {
-                    var outPos = 0
-                    for (i in 0 until frames) {
-                        val lOff = ch0ByteOff + i * 2
-                        val rOff = ch1ByteOff + i * 2
-                        out[outPos++] = blockBytes[lOff]
-                        out[outPos++] = blockBytes[lOff + 1]
-                        out[outPos++] = blockBytes[rOff]
-                        out[outPos++] = blockBytes[rOff + 1]
-                    }
-                }
-            }
-            return out
+            return decodePcm16MultiCBlock(
+                blockBytes = blockBytes,
+                bytesRead = bytesRead,
+                ch0ByteOff = ch0ByteOff,
+                ch1ByteOff = ch1ByteOff,
+                samples = samples,
+                outChannels = outChannels,
+                expectedBytes = expectedBytes
+            )
         }
 
         val hdrBuf = ByteBuffer.wrap(index.headerBytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -1122,8 +1158,16 @@ class Rpf3Archive(
         if (readFully(ch, hdrBuf, entry.offset) < 128) return
 
         val detailOffset = chTableOffset + (numChannels * 16)
-        var sampleRate = if (detailOffset + 28 <= hdrReadSize) (hdrBuf.getShort(detailOffset + 24).toInt() and 0xFFFF) else 32000
-        if (sampleRate !in 16000..48000) sampleRate = 32000
+        val wihOffset0 = if (chTableOffset + 16 <= hdrReadSize) hdrBuf.getLong(chTableOffset).toInt() else 0
+        val wihSize0 = if (chTableOffset + 16 <= hdrReadSize) hdrBuf.getInt(chTableOffset + 12) else 0
+        val wiStart0 = detailOffset + wihOffset0
+        val srBase = if (wiStart0 >= 0 && wiStart0 + 28 <= hdrReadSize) wiStart0 else detailOffset
+        var sampleRate = if (srBase + 28 <= hdrReadSize) (hdrBuf.getShort(srBase + 24).toInt() and 0xFFFF) else 32000
+        if (sampleRate !in 8000..48000) sampleRate = 32000
+        val wiBytes0 = if (wiStart0 >= 0 && wiStart0 + 20 <= hdrReadSize) hdrBuf.getInt(wiStart0 + 12) else 0
+        val wiSamples0 = if (wiStart0 >= 0 && wiStart0 + 20 <= hdrReadSize) hdrBuf.getInt(wiStart0 + 16) else 0
+        val numStates0 = if (wihSize0 > 32 && wiStart0 >= 0 && wiStart0 + 56 <= hdrReadSize) hdrBuf.getInt(wiStart0 + 52) else 0
+        val isCompressed = isMultiCEntryCompressed(wihSize0, numStates0, wiBytes0, wiSamples0)
 
         val firstBlock = startBlock.coerceIn(0, numBlocks - 1)
         val endBlockExclusive = if (maxBlocks == Int.MAX_VALUE) numBlocks else minOf(numBlocks, firstBlock + maxBlocks)
@@ -1188,6 +1232,23 @@ class Rpf3Archive(
                 val ch0ByteOff = 2048 + (ch0StartChunk * 2048)
                 val ch1StartChunk = if (outChannels == 2) bb.getInt(tblOff + 16) else 0
                 val ch1ByteOff = 2048 + (ch1StartChunk * 2048)
+
+                if (!isCompressed) {
+                    val expectedBlkBytes = ch0Samples * outChannels * 2
+                    val pcmBlk = decodePcm16MultiCBlock(
+                        blockBytes = blockBytes,
+                        bytesRead = blockSize,
+                        ch0ByteOff = ch0ByteOff,
+                        ch1ByteOff = ch1ByteOff,
+                        samples = ch0Samples,
+                        outChannels = outChannels,
+                        expectedBytes = expectedBlkBytes
+                    )
+                    if (pcmBlk.isNotEmpty()) {
+                        out.write(pcmBlk)
+                    }
+                    continue
+                }
 
                 val numBytesPerCh = (ch0Samples + 1) / 2
                 if (ch0ByteOff + numBytesPerCh > blockSize) continue

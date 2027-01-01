@@ -145,6 +145,7 @@ data class Rpf7ClipRef(
     private var activeDecodeJob: Job? = null
     private var seamlessPrepareJob: Job? = null
     private var activeCleanJob: Job? = null
+    private var activeCleanMixPollerJob: Job? = null
     private var activePollerJob: Job? = null
     private var activeMixMarkerLoadJob: Job? = null
     private var activeMetadataJob: Job? = null
@@ -414,10 +415,12 @@ data class Rpf7ClipRef(
                         "to_news" -> toNews.add(ref)
                     }
                 }
-                parent == "intro" || parent.endsWith("_intro") -> {
+                parent == "intro" || parent.endsWith("_intro") || parent == "intro_10y" || parent.endsWith("_intro_10y") -> {
                     val matchedSong = introHashMap[h29]
                     if (matchedSong != null) {
                         introMap.getOrPut(matchedSong) { ArrayList() }.add(sub.subKey)
+                    } else if (parent == "intro_10y" || parent.endsWith("_intro_10y")) {
+                        generals.add(ref)
                     }
                 }
                 parent == "general" || parent.endsWith("_general") -> generals.add(ref)
@@ -428,7 +431,7 @@ data class Rpf7ClipRef(
         for (entry in stationArchive.getFileEntries()) {
             val nameLower = entry.name.lowercase(Locale.ROOT)
             val stem = nameLower.removeSuffix(".awc")
-            if (isVoiceBankStem(stem) || isIgnoredSilenceStem(stem)) continue
+            if (isVoiceBankStem(stem) || isIgnoredSilenceStem(stem) || isExcludedNonRadioStem(stem)) continue
 
             val ref = Rpf7ClipRef(stationArchive, entry.name)
             when {
@@ -3117,6 +3120,10 @@ data class Rpf7ClipRef(
             Rpf7MetadataRepository.isContinuousMix(stationArchive.rpfName)
     }
 
+    private fun isMediaPlayerStation(): Boolean =
+        stationKey.contains("radio_36_audioplayer", ignoreCase = true) ||
+            stationArchive.rpfName.contains("radio_36_audioplayer", ignoreCase = true)
+
     private fun isMixStation(): Boolean {
         return isContinuousMixStation()
     }
@@ -3127,7 +3134,14 @@ data class Rpf7ClipRef(
 
     private fun getDiscreteSongItems(): List<Rpf7SongItem> {
         val pool = getTracklistSongPool()
-        if (isTalk() || isMixStation()) return emptyList()
+        if (isTalk()) return emptyList()
+        if (isMediaPlayerStation()) {
+            return pool.filter { item ->
+                val stem = item.trackName.lowercase(Locale.ROOT).removeSuffix(".awc")
+                !isNonSongStem(stem)
+            }.sortedWith(MIX_PART_COMPARATOR)
+        }
+        if (isMixStation()) return emptyList()
         return pool.filter { item ->
             val stem = item.trackName.lowercase(Locale.ROOT).removeSuffix(".awc")
             !isNonSongStem(stem) &&
@@ -3136,14 +3150,22 @@ data class Rpf7ClipRef(
     }
 
     override fun supportsTracklist(): Boolean {
-        if (isTalk() || isMixStation()) return false
+        if (isTalk()) return false
+        if (isMediaPlayerStation()) return getDiscreteSongItems().isNotEmpty()
+        if (isMixStation()) return false
         return getDiscreteSongItems().isNotEmpty()
     }
 
     override fun getCleanTracks(): List<TracklistTrack> {
         val items = getDiscreteSongItems()
-        return items.map { item ->
-            val meta = resolveDiscreteTrackMeta(item)
+        val isMediaPlayer = isMediaPlayerStation()
+        val mapped = items.map { item ->
+            val staticMeta = Rpf7MetadataRepository.getTrackMeta(item.trackName, stationTitle, context)
+            val meta = if (isMediaPlayer && staticMeta.isContinuousMix) {
+                staticMeta
+            } else {
+                resolveDiscreteTrackMeta(item)
+            }
             val title = meta.title
             val artist = meta.artist
             TracklistTrack(
@@ -3151,9 +3173,10 @@ data class Rpf7ClipRef(
                 title = title,
                 artist = artist,
                 stationName = stationTitle,
-                maxYear = 2021
+                maxYear = 2023
             )
-        }.distinctBy { it.id }.sortedBy { it.title.lowercase(Locale.ROOT) }
+        }.distinctBy { it.id }
+        return if (isMediaPlayer) mapped else mapped.sortedBy { it.title.lowercase(Locale.ROOT) }
     }
 
     override fun playCleanTrack(
@@ -3164,6 +3187,8 @@ data class Rpf7ClipRef(
     ) {
         val token = cleanPlayGeneration.incrementAndGet()
         activeCleanJob?.cancel()
+        activeCleanMixPollerJob?.cancel()
+        activeCleanMixPollerJob = null
         activeCleanJob = stationScope.launch(StationDispatchers.ioDispatcher) {
             try {
                 val items = getDiscreteSongItems()
@@ -3174,7 +3199,14 @@ data class Rpf7ClipRef(
                     }
                     return@launch
                 }
-                val meta = resolveDiscreteTrackMeta(targetItem)
+                val staticMeta = Rpf7MetadataRepository.getTrackMeta(targetItem.trackName, stationTitle, context)
+                val markers = targetItem.archive.readTrackMarkers(targetItem.trackName)
+                val validMarkers = markers.filter { it.trackId > 1 && it.trackId != 1687 && it.trackId != 2095 }
+                val meta = if (validMarkers.size > 1) {
+                    Rpf7MetadataRepository.getTrackById(validMarkers.first().trackId, context) ?: staticMeta
+                } else {
+                    resolveDiscreteTrackMeta(targetItem)
+                }
                 val title = meta.title
                 val artist = meta.artist
                 val album = Rpf7MetadataRepository.getCachedAlbumName(context, artist, title) ?: stationTitle
@@ -3188,12 +3220,39 @@ data class Rpf7ClipRef(
                     return@launch
                 }
                 val dur = getFileDurationMs(uri)
+                val sampleRate = targetItem.archive.getEntrySampleRate(targetItem.trackName).coerceAtLeast(1)
                 withContext(Dispatchers.Main.immediate) {
                     if (token != cleanPlayGeneration.get()) return@withContext
-                    onMetadataReady(title, artist, album, 2021)
+                    onMetadataReady(title, artist, album, 2023)
                     player.playCleanQueue(listOf(uri), listOf(dur)) {
                         if (token == cleanPlayGeneration.get()) {
+                            activeCleanMixPollerJob?.cancel()
+                            activeCleanMixPollerJob = null
                             onTrackFinished()
+                        }
+                    }
+                    if (validMarkers.size > 1) {
+                        activeCleanMixPollerJob = stationScope.launch(Dispatchers.Main.immediate) {
+                            var lastTid = -1
+                            while (isActive && token == cleanPlayGeneration.get()) {
+                                val posMs = player.exoPlayer.currentPosition.coerceAtLeast(0L)
+                                val samplePos = (posMs * sampleRate.toLong()) / 1000L
+                                var activeTid = validMarkers.first().trackId
+                                for (m in validMarkers) {
+                                    if (m.sampleOffset <= samplePos) {
+                                        activeTid = m.trackId
+                                    } else {
+                                        break
+                                    }
+                                }
+                                if (activeTid != lastTid) {
+                                    lastTid = activeTid
+                                    Rpf7MetadataRepository.getTrackById(activeTid, context)?.let { mMeta ->
+                                        onMetadataReady(mMeta.title, mMeta.artist, stationTitle, 2023)
+                                    }
+                                }
+                                delay(750L)
+                            }
                         }
                     }
                 }
@@ -3212,6 +3271,8 @@ data class Rpf7ClipRef(
         cleanPlayGeneration.incrementAndGet()
         activeCleanJob?.cancel()
         activeCleanJob = null
+        activeCleanMixPollerJob?.cancel()
+        activeCleanMixPollerJob = null
         player.stopCleanQueue()
     }
 
@@ -3295,6 +3356,7 @@ data class Rpf7ClipRef(
             stem == "time" || stem.endsWith("_time") ||
                 stem == "to" || stem.endsWith("_to") ||
                 stem == "intro" || stem.endsWith("_intro") ||
+                stem == "intro_10y" || stem.endsWith("_intro_10y") ||
                 stem == "general" || stem.endsWith("_general")
 
         private fun isStationIdStem(stem: String): Boolean =
@@ -3319,17 +3381,35 @@ data class Rpf7ClipRef(
         private fun isIgnoredSilenceStem(stem: String): Boolean =
             stem == "tuner_ap_nomix_silence"
 
-        private fun isNonSongStem(stem: String): Boolean =
+        /**
+         * Strictly excludes non-radio venue, theme, and arcade stems from live broadcast
+         * radio pools and car-radio station tracklists even when sliced `.awc` files sit inside
+         * shared DLC folders.
+         */
+        internal fun isExcludedNonRadioStem(stem: String): Boolean {
+            val s = stem.trim().lowercase(Locale.ROOT).removeSuffix(".awc")
+            return s.startsWith("arcade_") ||
+                s == "battle_mix_warmup" ||
+                s.startsWith("health_") ||
+                s == "casino_bossa" ||
+                s == "td_loading_music" ||
+                s.startsWith("mp_lndp_") ||
+                s == "mp_cr_co_track"
+        }
+
+        internal fun isNonSongStem(stem: String): Boolean =
             isVoiceBankStem(stem) ||
                 isStationIdStem(stem) ||
                 isDjSoloStem(stem) ||
                 isLocalAdvertStem(stem) ||
-                isIgnoredSilenceStem(stem)
+                isIgnoredSilenceStem(stem) ||
+                isExcludedNonRadioStem(stem)
 
         private fun mixSortTier(stem: String): Int = when {
             stem.contains("island_update") -> 1
             stem.startsWith("tuner_ap_mix") -> 0
             stem.startsWith("ap_dre_") || stem.startsWith("nez_") || stem.startsWith("schoolboy_") -> 1
+            stem.startsWith("ap_23_2_") -> 2
             else -> 0
         }
 

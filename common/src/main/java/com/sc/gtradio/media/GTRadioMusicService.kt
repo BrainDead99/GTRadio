@@ -2331,7 +2331,28 @@ open class GTRadioMusicService : MediaLibraryService() {
                     }
                 }
             },
-            onMetadataReady = { _, _, _, _ -> }
+            onMetadataReady = { dynTitle, dynArtist, _, dynMaxYear ->
+                if (dynTitle.isNotBlank() &&
+                    (dynTitle != track.title || dynArtist != track.artist) &&
+                    playbackMode == PlaybackMode.TRACKLIST &&
+                    tracklistRequestGen.get() == reqGen &&
+                    activeTracklistIndex == index
+                ) {
+                    val dynTrack = track.copy(
+                        title = dynTitle,
+                        artist = dynArtist.ifBlank { track.artist },
+                        maxYear = if (dynMaxYear > 0) dynMaxYear else track.maxYear
+                    )
+                    val dynArt = if (!dynTrack.skipAlbumArt &&
+                        PreferenceManager.getDefaultSharedPreferences(applicationContext)
+                            .getBoolean("download_album_art_enabled", true)
+                    ) {
+                        AlbumArtDownloader.getCachedAlbumArt(applicationContext, dynTrack.artist, dynTrack.title)
+                    } else null
+                    val curDur = radioPlayer.getDurationMs().takeIf { it > 0L } ?: 0L
+                    publishTracklistMetadata(dynTrack, index, dynArt, curDur)
+                }
+            }
         )
 
         persistPlaybackState()
@@ -3561,6 +3582,89 @@ open class GTRadioMusicService : MediaLibraryService() {
             }
         }
 
+        // Gen3.1 (RPF3) non-radio venue & score Tracklist collections (when optional archives exist)
+        if (group.isRpf3Group) {
+            if (!Rpf3KeyManager.isUnlocked(applicationContext)) {
+                Rpf3KeyManager.ensureKeyLoaded(applicationContext)
+            }
+            if (Rpf3KeyManager.isUnlocked(applicationContext)) {
+                val archivesByRole = group.getRpf3VenueArchivesByRole()
+                if (archivesByRole.values.any { it != null }) {
+                    val colDefs = Rpf3VenueCatalog.getCollections(applicationContext)
+                    for (colDef in colDefs) {
+                        val virtualStId = "${TracklistContract.RPF3_AMBIENT_STATION_PREFIX}$rawGroupId|${colDef.collectionId}"
+                        val station = Rpf3VenueCollectionStation.buildForCollection(
+                            stationGroupId = rawGroupId,
+                            virtualMediaId = virtualStId,
+                            collectionDef = colDef,
+                            archivesByRole = archivesByRole
+                        ) ?: continue
+                        val tracks = station.getCleanTracks()
+                        if (tracks.isEmpty()) continue
+                        val countLabel = if (tracks.size == 1) "1 track" else "${tracks.size} tracks"
+                        val subtitle = if (colDef.collectionSubtitle.isNotBlank()) {
+                            "${colDef.collectionSubtitle} • $countLabel"
+                        } else {
+                            countLabel
+                        }
+                        cachedVirtual.add(
+                            TracklistCatalogCache.CachedCatalogVirtualCollection(
+                                virtualMediaId = virtualStId,
+                                sectionKind = TracklistCatalogCache.VIRTUAL_KIND_AMBIENT,
+                                displayName = colDef.collectionTitle,
+                                subtitle = subtitle,
+                                iconUri = null,
+                                tracks = tracks
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        // Gen3.2/3.3 (RPF7) non-radio venue, arcade & score Tracklist collections (when optional packs exist)
+        if (group.isRpf7Group) {
+            if (!Rpf7KeyManager.isUnlocked(applicationContext)) {
+                Rpf7KeyManager.ensureKeysLoaded(applicationContext)
+            }
+            val venueArch = if (Rpf7KeyManager.isUnlocked(applicationContext)) {
+                group.getOrCreateRpf7VenueArchive()
+            } else {
+                null
+            }
+            if (venueArch != null) {
+                val colDefs = Rpf7VenueCatalog.getCollections(applicationContext)
+                for (colDef in colDefs) {
+                    val virtualStId = "${TracklistContract.RPF7_AMBIENT_STATION_PREFIX}$rawGroupId|${colDef.collectionId}"
+                    val station = Rpf7VenueCollectionStation.buildForCollection(
+                        context = applicationContext,
+                        stationGroupId = rawGroupId,
+                        virtualMediaId = virtualStId,
+                        collectionDef = colDef,
+                        venueArchive = venueArch
+                    ) ?: continue
+                    val tracks = station.getCleanTracks()
+                    if (tracks.isEmpty()) continue
+                    val countLabel = if (tracks.size == 1) "1 track" else "${tracks.size} tracks"
+                    val subtitle = if (colDef.collectionSubtitle.isNotBlank()) {
+                        "${colDef.collectionSubtitle} • $countLabel"
+                    } else {
+                        countLabel
+                    }
+                    cachedVirtual.add(
+                        TracklistCatalogCache.CachedCatalogVirtualCollection(
+                            virtualMediaId = virtualStId,
+                            sectionKind = TracklistCatalogCache.VIRTUAL_KIND_AMBIENT,
+                            displayName = colDef.collectionTitle,
+                            subtitle = subtitle,
+                            iconUri = null,
+                            tracks = tracks
+                        )
+                    )
+                }
+            }
+        }
+
         return TracklistCatalogCache.CatalogSnapshot(
             groupId = rawGroupId,
             groupName = group.groupName,
@@ -4012,14 +4116,16 @@ open class GTRadioMusicService : MediaLibraryService() {
         }
     }
 
-    private fun isVirtualRpf9TracklistStation(mediaId: String): Boolean =
+    private fun isVirtualTracklistStation(mediaId: String): Boolean =
         mediaId.startsWith(TracklistContract.RPF9_MIX_STATION_PREFIX) ||
-            mediaId.startsWith(TracklistContract.RPF9_AMBIENT_STATION_PREFIX)
+            mediaId.startsWith(TracklistContract.RPF9_AMBIENT_STATION_PREFIX) ||
+            mediaId.startsWith(TracklistContract.RPF3_AMBIENT_STATION_PREFIX) ||
+            mediaId.startsWith(TracklistContract.RPF7_AMBIENT_STATION_PREFIX)
 
     private fun getRadioStation(group: StationGroup, mediaId: String): RadioStation? {
         if (mediaId.isBlank()) return null
 
-        if (!isVirtualRpf9TracklistStation(mediaId) && !fullStationList.any { x -> x.mediaId == mediaId }) {
+        if (!isVirtualTracklistStation(mediaId) && !fullStationList.any { x -> x.mediaId == mediaId }) {
             return null
         }
 
@@ -4064,11 +4170,17 @@ open class GTRadioMusicService : MediaLibraryService() {
             sharedPref?.getString(Rpf7BroadcastEngineMode.PREF_KEY, Rpf7BroadcastEngineMode.ENHANCED_HYBRID.prefValue)
         )
 
-        if (group.isRpf9Group && isVirtualRpf9TracklistStation(mediaId)) {
+        if (group.isRpf9Group && (
+                mediaId.startsWith(TracklistContract.RPF9_MIX_STATION_PREFIX) ||
+                mediaId.startsWith(TracklistContract.RPF9_AMBIENT_STATION_PREFIX)
+            )
+        ) {
             val rpf9Index = ensureRpf9IndexOnIo(group) ?: return null
             if (mediaId.startsWith(TracklistContract.RPF9_MIX_STATION_PREFIX)) {
-                val channelId = mediaId.removePrefix(TracklistContract.RPF9_MIX_STATION_PREFIX)
-                    .substringAfter('|', "")
+                val (_, channelId) = TracklistContract.parseVirtualStationGroupAndCollection(
+                    mediaId,
+                    TracklistContract.RPF9_MIX_STATION_PREFIX
+                ) ?: return null
                 val mix = rpf9Index.getMixByChannelId(channelId) ?: return null
                 val iconUri = resolveSeriesItemIconUri(
                     group = group,
@@ -4085,8 +4197,10 @@ open class GTRadioMusicService : MediaLibraryService() {
                 )
             }
             if (mediaId.startsWith(TracklistContract.RPF9_AMBIENT_STATION_PREFIX)) {
-                val collectionId = mediaId.removePrefix(TracklistContract.RPF9_AMBIENT_STATION_PREFIX)
-                    .substringAfter('|', "")
+                val (_, collectionId) = TracklistContract.parseVirtualStationGroupAndCollection(
+                    mediaId,
+                    TracklistContract.RPF9_AMBIENT_STATION_PREFIX
+                ) ?: return null
                 val amb = rpf9Index.getAmbientById(collectionId) ?: return null
                 Rpf9VenueLabelRepository.ensureLoaded(applicationContext)
                 return Rpf9CollectionTracklistStation.forAmbientCollection(
@@ -4097,6 +4211,44 @@ open class GTRadioMusicService : MediaLibraryService() {
                 )
             }
             return null
+        }
+
+        if (group.isRpf3Group && mediaId.startsWith(TracklistContract.RPF3_AMBIENT_STATION_PREFIX)) {
+            if (!Rpf3KeyManager.isUnlocked(applicationContext)) {
+                Rpf3KeyManager.ensureKeyLoaded(applicationContext)
+            }
+            if (!Rpf3KeyManager.isUnlocked(applicationContext)) return null
+            val (_, collectionId) = TracklistContract.parseVirtualStationGroupAndCollection(
+                mediaId,
+                TracklistContract.RPF3_AMBIENT_STATION_PREFIX
+            ) ?: return null
+            val colDef = Rpf3VenueCatalog.getCollectionById(applicationContext, collectionId) ?: return null
+            return Rpf3VenueCollectionStation.buildForCollection(
+                stationGroupId = group.mediaItem.mediaId,
+                virtualMediaId = mediaId,
+                collectionDef = colDef,
+                archivesByRole = group.getRpf3VenueArchivesByRole()
+            )
+        }
+
+        if (group.isRpf7Group && mediaId.startsWith(TracklistContract.RPF7_AMBIENT_STATION_PREFIX)) {
+            if (!Rpf7KeyManager.isUnlocked(applicationContext)) {
+                Rpf7KeyManager.ensureKeysLoaded(applicationContext)
+            }
+            if (!Rpf7KeyManager.isUnlocked(applicationContext)) return null
+            val (_, collectionId) = TracklistContract.parseVirtualStationGroupAndCollection(
+                mediaId,
+                TracklistContract.RPF7_AMBIENT_STATION_PREFIX
+            ) ?: return null
+            val colDef = Rpf7VenueCatalog.getCollectionById(applicationContext, collectionId) ?: return null
+            val venueArch = group.getOrCreateRpf7VenueArchive() ?: return null
+            return Rpf7VenueCollectionStation.buildForCollection(
+                context = applicationContext,
+                stationGroupId = group.mediaItem.mediaId,
+                virtualMediaId = mediaId,
+                collectionDef = colDef,
+                venueArchive = venueArch
+            )
         }
 
         val stationMedia = group.stationList.find { x -> x.mediaId == mediaId } ?: return null
@@ -4223,13 +4375,17 @@ open class GTRadioMusicService : MediaLibraryService() {
     }
 
     private fun getStationGroupContainingMedia(mediaId: String): StationGroup? {
-        if (mediaId.startsWith(TracklistContract.RPF9_MIX_STATION_PREFIX)) {
-            val rawGroupId = mediaId.removePrefix(TracklistContract.RPF9_MIX_STATION_PREFIX).substringBefore('|')
-            return getStationGroup(rawGroupId)
+        TracklistContract.parseVirtualStationGroupAndCollection(mediaId, TracklistContract.RPF9_MIX_STATION_PREFIX)?.let {
+            return getStationGroup(it.first)
         }
-        if (mediaId.startsWith(TracklistContract.RPF9_AMBIENT_STATION_PREFIX)) {
-            val rawGroupId = mediaId.removePrefix(TracklistContract.RPF9_AMBIENT_STATION_PREFIX).substringBefore('|')
-            return getStationGroup(rawGroupId)
+        TracklistContract.parseVirtualStationGroupAndCollection(mediaId, TracklistContract.RPF9_AMBIENT_STATION_PREFIX)?.let {
+            return getStationGroup(it.first)
+        }
+        TracklistContract.parseVirtualStationGroupAndCollection(mediaId, TracklistContract.RPF3_AMBIENT_STATION_PREFIX)?.let {
+            return getStationGroup(it.first)
+        }
+        TracklistContract.parseVirtualStationGroupAndCollection(mediaId, TracklistContract.RPF7_AMBIENT_STATION_PREFIX)?.let {
+            return getStationGroup(it.first)
         }
         return stationGroups.find { x -> x.stationList.any { y -> y.mediaId == mediaId } }
     }

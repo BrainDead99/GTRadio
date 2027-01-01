@@ -126,7 +126,7 @@ object Rpf3MetadataRepository {
         "KNOCK_YOU_OUT", "STICKIN", "THE_BEST_THING", "YOU_NEVER_KNOW"
     )
 
-    val eflcVladivostokEp2Tracks = setOf("EUROBEAT_MIX")
+    val eflcVladivostokEp2Tracks = setOf("EUROBEAT_MIX", "JONATHAN_PETERS_MUSIC")
     val eflcSanJuanEp2Tracks = setOf("SANTIAGO_SOUNDS", "GUALLANDO")
 
     val trackIdMetaMap: Map<Int, Rpf3TrackMeta>

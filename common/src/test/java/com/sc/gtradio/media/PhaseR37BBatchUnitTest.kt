@@ -162,8 +162,8 @@ class PhaseR37BBatchUnitTest {
     }
 
     @Test
-    fun bufferedLibraryIndexCacheRoundTripKeepsVersion8() {
-        assertEquals(8, LibraryIndexCache.CACHE_VERSION)
+    fun bufferedLibraryIndexCacheRoundTripKeepsCurrentVersion() {
+        assertEquals(9, LibraryIndexCache.CACHE_VERSION)
         val tmpDir = Files.createTempDirectory("r37b_lib_test").toFile()
         try {
             val cacheFile = File(tmpDir, "library_index_cache.bin")
@@ -197,7 +197,7 @@ class PhaseR37BBatchUnitTest {
                 expectedKeyFingerprint = index.keyFingerprint
             )
             assertNotNull(readBack)
-            assertEquals(8, readBack!!.cacheVersion)
+            assertEquals(LibraryIndexCache.CACHE_VERSION, readBack!!.cacheVersion)
             assertEquals(1, readBack.groups.size)
             assertEquals("Signal FM", readBack.groups[0].stations[0].name)
         } finally {

@@ -83,6 +83,8 @@ class StationGroup private constructor(
     internal var rpf3ExtraTracksArchive: Rpf3Archive? = null
     internal var rpf3Ep1SfxArchive: Rpf3Archive? = null
     internal var rpf3Ep2SfxArchive: Rpf3Archive? = null
+    internal var rpf3AmbientStreamsArchive: Rpf3Archive? = null
+    internal var rpf3LoadingArchive: Rpf3Archive? = null
     internal var rpf3AdvertsArchive: Rpf3Archive? = null
     internal var rpf3NewsArchive: Rpf3Archive? = null
     internal var rpf3WeatherArchive: Rpf3Archive? = null
@@ -96,6 +98,8 @@ class StationGroup private constructor(
     internal val rpf7StationKeys = HashMap<String, String>()
     internal var rpf7AdvertsArchive: Rpf7Archive? = null
     internal var rpf7NewsArchive: Rpf7Archive? = null
+    internal var rpf7VenueSources: List<Rpf7ArchiveSource> = emptyList()
+    @Volatile internal var rpf7VenueArchive: Rpf7Archive? = null
 
     var isRpf9Group: Boolean = false
         internal set
@@ -341,6 +345,13 @@ class StationGroup private constructor(
                             "ap_dre_gospel.awc", "ap_dre_the_scenic_route.awc",
                             "nez_you_wanna.awc", "schoolboy_lets_get_it.awc"
                         )
+                    ),
+                    Rpf7DlcSourceSpec(
+                        looseFolderName = "dlc_23_2",
+                        packNames = listOf("mp2023_02"),
+                        rpfFileNames = listOf("dlc.rpf", "dlc1.rpf"),
+                        innerDirFilter = "x64/audio/sfx/dlc_23_2",
+                        allowedEntryNames = setOf("ap_23_2_df_mix_1.awc")
                     )
                 )
             ),
@@ -390,6 +401,14 @@ class StationGroup private constructor(
                     innerDirFilter = "x64/audio/sfx/dlc_security_music",
                     allowedEntryNames = WCC_EXPANSION_ALLOWED_ENTRIES,
                     entryNamePrefixOnCollision = "dlc_sec_"
+                ),
+                Rpf7DlcSourceSpec(
+                    looseFolderName = "dlc_23_2",
+                    packNames = listOf("mp2023_02"),
+                    rpfFileNames = listOf("dlc.rpf", "dlc1.rpf"),
+                    innerDirFilter = "x64/audio/sfx/dlc_23_2",
+                    allowedEntryNames = setOf("dj_mono_solo_dlc_23_2_01.awc", "intro_10y.awc"),
+                    entryNamePrefixOnCollision = "dlc_23_2_"
                 )
             ),
             "radio_03_hiphop_new.rpf" to listOf(
@@ -418,6 +437,18 @@ class StationGroup private constructor(
             return false
         }
         private val DLC_CONTAINER_DIRS = setOf("dlcpacks", "dlc_raw")
+        private val RPF7_KNOWN_DROPIN_SUBDIRS = setOf(
+            "dlc_heist3", "dlc_vinewood", "dlc_lp", "prologue",
+            "dlc_battle_music", "dlc_tuner_music", "dlc_23_2"
+        )
+        private val RPF7_VENUE_SUBFOLDER_PACKS: Map<String, Triple<List<String>, List<String>, String>> = linkedMapOf(
+            "dlc_heist3" to Triple(listOf("mpheist3"), listOf("dlc.rpf"), "x64/audio/sfx/dlc_heist3"),
+            "dlc_tuner_music" to Triple(listOf("mptuner"), listOf("dlc.rpf"), "x64/audio/sfx/dlc_tuner_music"),
+            "dlc_vinewood" to Triple(listOf("mpvinewood"), listOf("dlc.rpf"), "x64/audio/sfx/dlc_vinewood"),
+            "dlc_lp" to Triple(listOf("dlc_lp"), listOf("dlc.rpf", "dlc_lp.rpf"), "x64/audio/sfx/dlc_lp"),
+            "prologue" to Triple(listOf("prologue"), listOf("prologue.rpf"), ""),
+            "dlc_battle_music" to Triple(listOf("mpbattle"), listOf("dlc1.rpf", "dlc.rpf"), "x64/audio/sfx/dlc_battle_music")
+        )
         private val GEN2_STREAM_CODES = setOf("CH", "CO", "CR", "DS", "HC", "MH", "MR", "NJ", "RE", "RG", "TK", "ADVERTS")
         private val SKIP_DIRS = setOf(
             "SFX", "CONFIG", "ANIM", "TEXT", "MODELS", "DATA", "MOVIES",
@@ -1099,12 +1130,27 @@ class StationGroup private constructor(
                 desc.sharedUris["extra_tracks"]?.let { group.rpf3ExtraTracksArchive = Rpf3Archive(context, "radio_extratracks.rpf", Uri.parse(it)) }
                 desc.sharedUris["ep1_sfx"]?.let { group.rpf3Ep1SfxArchive = Rpf3Archive(context, "ep1_sfx.rpf", Uri.parse(it)) }
                 desc.sharedUris["ep2_sfx"]?.let { group.rpf3Ep2SfxArchive = Rpf3Archive(context, "ep2_sfx.rpf", Uri.parse(it)) }
+                desc.sharedUris["ambient_streams"]?.let { group.rpf3AmbientStreamsArchive = Rpf3Archive(context, "ambient_streams.rpf", Uri.parse(it)) }
+                desc.sharedUris["loading"]?.let { group.rpf3LoadingArchive = Rpf3Archive(context, "loading.rpf", Uri.parse(it)) }
                 desc.sharedUris["adverts"]?.let { group.rpf3AdvertsArchive = Rpf3Archive(context, "radio_adverts.rpf", Uri.parse(it)) }
                 desc.sharedUris["news"]?.let { group.rpf3NewsArchive = Rpf3Archive(context, "radio_news.rpf", Uri.parse(it)) }
                 desc.sharedUris["weather"]?.let { group.rpf3WeatherArchive = Rpf3Archive(context, "radio_weather.rpf", Uri.parse(it)) }
             } else if (group.isRpf7Group) {
                 desc.sharedUris["adverts"]?.let { group.rpf7AdvertsArchive = Rpf7Archive(context, "radio_adverts.rpf", Uri.parse(it)) }
                 desc.sharedUris["news"]?.let { group.rpf7NewsArchive = Rpf7Archive(context, "radio_news.rpf", Uri.parse(it)) }
+                if (desc.rpf7VenueSources.isNotEmpty()) {
+                    group.rpf7VenueSources = desc.rpf7VenueSources.map { src ->
+                        Rpf7ArchiveSource(
+                            rpfUri = Uri.parse(src.rpfUri),
+                            innerDirFilter = src.innerDirFilter,
+                            allowedEntryNames = src.allowedEntryNames?.takeIf { it.isNotEmpty() }?.toHashSet(),
+                            looseAwcFiles = src.looseAwcFiles?.map {
+                                SimpleFileInfo(Uri.parse(it.uri), it.name, it.id, it.isDirectory)
+                            },
+                            entryNamePrefixOnCollision = src.entryNamePrefixOnCollision
+                        )
+                    }
+                }
             }
 
             val resolvedGroupName = group.groupName
@@ -1299,6 +1345,8 @@ class StationGroup private constructor(
                 .filter { it !== virtualGroup.rpf3WeatherArchive }
             virtualGroup.rpf3Ep1SfxArchive = episodicGroup.rpf3Ep1SfxArchive ?: baseGroup.rpf3Ep1SfxArchive
             virtualGroup.rpf3Ep2SfxArchive = episodicGroup.rpf3Ep2SfxArchive ?: baseGroup.rpf3Ep2SfxArchive
+            virtualGroup.rpf3AmbientStreamsArchive = baseGroup.rpf3AmbientStreamsArchive ?: episodicGroup.rpf3AmbientStreamsArchive
+            virtualGroup.rpf3LoadingArchive = baseGroup.rpf3LoadingArchive ?: episodicGroup.rpf3LoadingArchive
             virtualGroup.rpf3ExtraTracksArchive = baseGroup.rpf3ExtraTracksArchive ?: episodicGroup.rpf3ExtraTracksArchive
 
             // Index Base and Episodic stations by canonical station key
@@ -3038,6 +3086,8 @@ init {
                 "radio_extratracks.rpf" -> rpf3ExtraTracksArchive = Rpf3Archive(context, f.name, f.uri)
                 "ep1_sfx.rpf" -> rpf3Ep1SfxArchive = Rpf3Archive(context, f.name, f.uri)
                 "ep2_sfx.rpf" -> rpf3Ep2SfxArchive = Rpf3Archive(context, f.name, f.uri)
+                "ambient_streams.rpf" -> rpf3AmbientStreamsArchive = Rpf3Archive(context, f.name, f.uri)
+                "loading.rpf" -> rpf3LoadingArchive = Rpf3Archive(context, f.name, f.uri)
                 "radio_adverts.rpf" -> rpf3AdvertsArchive = Rpf3Archive(context, f.name, f.uri)
                 "radio_news.rpf" -> rpf3NewsArchive = Rpf3Archive(context, f.name, f.uri)
                 "radio_weather.rpf" -> rpf3WeatherArchive = Rpf3Archive(context, f.name, f.uri)
@@ -3315,6 +3365,30 @@ init {
         return emptyList()
     }
 
+    fun getRpf3VenueArchivesByRole(): Map<String, Rpf3Archive?> = linkedMapOf(
+        Rpf3VenueCatalog.ROLE_AMBIENT_STREAMS to rpf3AmbientStreamsArchive,
+        Rpf3VenueCatalog.ROLE_LOADING to rpf3LoadingArchive,
+        Rpf3VenueCatalog.ROLE_EP1_SFX to rpf3Ep1SfxArchive,
+        Rpf3VenueCatalog.ROLE_EP2_SFX to rpf3Ep2SfxArchive
+    )
+
+    fun getOrCreateRpf7VenueArchive(): Rpf7Archive? {
+        rpf7VenueArchive?.let { return it }
+        val sources = rpf7VenueSources
+        if (sources.isEmpty()) return null
+        val first = sources.first()
+        val extra = sources.drop(1)
+        return Rpf7Archive(
+            context = context,
+            rpfName = "rpf7_venue_collections.rpf",
+            sourceUri = first.rpfUri,
+            innerDirFilter = first.innerDirFilter,
+            allowedEntryNames = first.allowedEntryNames,
+            looseAwcFiles = first.looseAwcFiles,
+            extraSources = extra
+        ).also { rpf7VenueArchive = it }
+    }
+
     private fun buildRpf7DirIndex(
         allFiles: Array<SimpleFileInfo>,
         sharedDirChildrenCache: HashMap<String, Array<SimpleFileInfo>> = HashMap()
@@ -3328,7 +3402,65 @@ init {
         val getChildren: (String, SimpleFileInfo) -> Array<SimpleFileInfo> = { cacheKey, dirInfo ->
             sharedDirChildrenCache.getOrPut(cacheKey) { listChildFilesForDoc(folderDoc, context, dirInfo) }
         }
+        // Support drop-in non-radio container subfolders (1 level deep) without hardcoding folder names
+        for (f in allFiles) {
+            if (!f.isDirectory) continue
+            val lower = f.name.lowercase(Locale.ROOT)
+            if (lower.startsWith(".") || lower.uppercase(Locale.ROOT) in SKIP_DIRS) continue
+            if (lower in DLC_CONTAINER_DIRS || lower.startsWith("dlc_") || lower.startsWith("radio_") || lower == "prologue") continue
+            val nested = getChildren("dropin:${f.id}", f)
+            for (sub in nested) {
+                if (!sub.isDirectory) continue
+                val subLower = sub.name.lowercase(Locale.ROOT)
+                if (subLower in RPF7_KNOWN_DROPIN_SUBDIRS && !directDirs.containsKey(subLower)) {
+                    directDirs[subLower] = sub
+                    GTRadioLogger.log("buildRpf7DirIndex: Discovered drop-in subfolder '${f.name}/${sub.name}'")
+                }
+            }
+        }
         return directDirs to getChildren
+    }
+
+    private fun resolveRpf7VenueSources(
+        allFiles: Array<SimpleFileInfo>,
+        sharedDirChildrenCache: HashMap<String, Array<SimpleFileInfo>> = HashMap()
+    ): List<Rpf7ArchiveSource> {
+        val allowedBySubfolder = Rpf7VenueCatalog.getAllowedStemsBySubfolder(context)
+        if (allowedBySubfolder.isEmpty()) return emptyList()
+        val (directDirs, getChildren) = buildRpf7DirIndex(allFiles, sharedDirChildrenCache)
+        val resolved = ArrayList<Rpf7ArchiveSource>()
+
+        for ((subfolder, allowedSet) in allowedBySubfolder) {
+            val packTriple = RPF7_VENUE_SUBFOLDER_PACKS[subfolder]
+            val spec = Rpf7DlcSourceSpec(
+                looseFolderName = subfolder,
+                packNames = packTriple?.first ?: listOf(subfolder),
+                rpfFileNames = packTriple?.second ?: listOf("dlc.rpf"),
+                innerDirFilter = packTriple?.third ?: "",
+                allowedEntryNames = allowedSet
+            )
+            val matched = resolveDlcSourceSpec("venue:$subfolder", spec, directDirs, getChildren)
+            if (matched.isNotEmpty()) {
+                resolved.addAll(matched)
+            } else if (subfolder == "prologue") {
+                // Option C fallback: root-level PROLOGUE.rpf directly in series directory
+                val rootPrologue = allFiles.firstOrNull {
+                    !it.isDirectory && it.name.equals("prologue.rpf", ignoreCase = true)
+                }
+                if (rootPrologue != null) {
+                    GTRadioLogger.log("resolveRpf7VenueSources: Resolved root '${rootPrologue.name}'")
+                    resolved.add(
+                        Rpf7ArchiveSource(
+                            rpfUri = rootPrologue.uri,
+                            innerDirFilter = null,
+                            allowedEntryNames = allowedSet,
+                            looseAwcFiles = null
+                        )
+                    )
+                }
+            }
+        }
+        return resolved
     }
 
     private fun detectRpf7DlcStations(
@@ -3441,6 +3573,8 @@ init {
         }
 
         val baseExpansions = resolveRpf7BaseExpansions(allFiles, stationRpfFiles, sharedDirChildrenCache)
+        rpf7VenueSources = resolveRpf7VenueSources(allFiles, sharedDirChildrenCache)
+        rpf7VenueArchive = null
 
         data class PendingRpf7Station(val order: Int, val stKey: String, val arch: Rpf7Archive)
         val seenKeys = HashSet<String>()
@@ -4031,11 +4165,33 @@ init {
         rpf3ExtraTracksArchive?.sourceUri?.let { shared["extra_tracks"] = it.toString() }
         rpf3Ep1SfxArchive?.sourceUri?.let { shared["ep1_sfx"] = it.toString() }
         rpf3Ep2SfxArchive?.sourceUri?.let { shared["ep2_sfx"] = it.toString() }
+        rpf3AmbientStreamsArchive?.sourceUri?.let { shared["ambient_streams"] = it.toString() }
+        rpf3LoadingArchive?.sourceUri?.let { shared["loading"] = it.toString() }
         rpf3AdvertsArchive?.sourceUri?.let { shared["adverts"] = it.toString() }
         rpf3NewsArchive?.sourceUri?.let { shared["news"] = it.toString() }
         rpf3WeatherArchive?.sourceUri?.let { shared["weather"] = it.toString() }
         rpf7AdvertsArchive?.sourceUri?.let { shared["adverts"] = it.toString() }
         rpf7NewsArchive?.sourceUri?.let { shared["news"] = it.toString() }
+        val cachedRpf7VenueSources = if (isRpf7Group && rpf7VenueSources.isNotEmpty()) {
+            rpf7VenueSources.map { src ->
+                LibraryIndexCache.CachedArchiveSource(
+                    rpfUri = src.rpfUri.toString(),
+                    innerDirFilter = src.innerDirFilter,
+                    allowedEntryNames = src.allowedEntryNames?.sorted(),
+                    looseAwcFiles = src.looseAwcFiles?.map { f ->
+                        LibraryIndexCache.CachedSimpleFile(
+                            uri = f.uri.toString(),
+                            name = f.name,
+                            id = f.id,
+                            isDirectory = f.isDirectory
+                        )
+                    },
+                    entryNamePrefixOnCollision = src.entryNamePrefixOnCollision
+                )
+            }
+        } else {
+            emptyList()
+        }
 
         val cachedStations = stationList.map { st ->
             val meta = st.mediaMetadata
@@ -4140,7 +4296,8 @@ init {
             seriesLogoUri = radioConfSeriesLogoUri?.toString(),
             customIconUris = radioConfIconUris.mapValues { it.value.toString() },
             radioConfUri = radioConfUri?.toString(),
-            radioConfIconFolder = radioConfIconFolder
+            radioConfIconFolder = radioConfIconFolder,
+            rpf7VenueSources = cachedRpf7VenueSources
         )
     }
 }

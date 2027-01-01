@@ -74,6 +74,8 @@ object TracklistContract {
     // Pipe-delimited virtual Tracklist station IDs (never contain "::" so SONG_PREFIX splitting stays exact)
     const val RPF9_MIX_STATION_PREFIX = "rpf9_mix|"
     const val RPF9_AMBIENT_STATION_PREFIX = "rpf9_ambient|"
+    const val RPF3_AMBIENT_STATION_PREFIX = "rpf3_ambient|"
+    const val RPF7_AMBIENT_STATION_PREFIX = "rpf7_ambient|"
     const val ACTION_TOGGLE_SHUFFLE = "com.sc.gtradio.ACTION_TOGGLE_SHUFFLE"
     const val ACTION_CYCLE_REPEAT = "com.sc.gtradio.ACTION_CYCLE_REPEAT"
     const val ACTION_SEEK_BACK_15 = "com.sc.gtradio.ACTION_SEEK_BACK_15"
@@ -114,6 +116,20 @@ object TracklistContract {
     const val EXTRA_SYNC_TRACK_TITLE = "gtradio_sync_track_title"
     const val EXTRA_SYNC_TRACK_ARTIST = "gtradio_sync_track_artist"
     const val EXTRA_SYNC_OFFSET_MS = "gtradio_sync_offset_ms"
+
+    /**
+     * Parses `<prefix><groupId>|<collectionId>` safely by splitting on the LAST `|` so virtual
+     * group IDs that themselves contain `|` (such as combined Gen3.1 groups) round-trip cleanly.
+     */
+    fun parseVirtualStationGroupAndCollection(mediaId: String?, prefix: String): Pair<String, String>? {
+        if (mediaId.isNullOrBlank() || !mediaId.startsWith(prefix)) return null
+        val payload = mediaId.removePrefix(prefix)
+        val sep = payload.lastIndexOf('|')
+        if (sep <= 0 || sep + 1 >= payload.length) return null
+        val groupId = payload.substring(0, sep)
+        val collectionId = payload.substring(sep + 1)
+        return if (groupId.isNotBlank() && collectionId.isNotBlank()) groupId to collectionId else null
+    }
 
     fun buildSongMediaId(stationId: String, trackId: String): String =
         "$SONG_PREFIX$stationId::$trackId"

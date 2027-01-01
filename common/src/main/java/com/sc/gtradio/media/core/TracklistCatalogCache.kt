@@ -24,7 +24,7 @@ import java.util.concurrent.ConcurrentHashMap
 object TracklistCatalogCache {
 
     internal const val CACHE_MAGIC = 0x544C4343 // "TLCC"
-    internal const val CACHE_VERSION = 1
+    internal const val CACHE_VERSION = 2
 
     const val VIRTUAL_KIND_MIX = "MIX"
     const val VIRTUAL_KIND_AMBIENT = "AMBIENT"
@@ -108,8 +108,19 @@ object TracklistCatalogCache {
             .map { "${it.mediaId.trim().lowercase(Locale.ROOT)}:${it.mediaMetadata.title?.toString().orEmpty().trim().lowercase(Locale.ROOT)}" }
             .sorted()
             .joinToString(",")
+        val extrasSig = buildString {
+            if (group.isRpf3Group) {
+                append("|r3v=")
+                append(if (group.rpf3AmbientStreamsArchive != null) "a" else "-")
+                append(if (group.rpf3LoadingArchive != null) "l" else "-")
+                append(if (group.rpf3Ep1SfxArchive != null) "1" else "-")
+                append(if (group.rpf3Ep2SfxArchive != null) "2" else "-")
+            } else if (group.isRpf7Group) {
+                append("|r7v=").append(group.rpf7VenueSources.size)
+            }
+        }
         return "v=$CACHE_VERSION|id=${group.mediaItem.mediaId}|gen=${group.generation}|name=${group.groupName}|" +
-            "fp=${group.cachedFolderFingerprint}|keys=$keyFp|n=${group.stationList.size}|st=$stationIds"
+            "fp=${group.cachedFolderFingerprint}|keys=$keyFp|n=${group.stationList.size}|st=$stationIds$extrasSig"
     }
 
     fun getMemorySnapshot(groupId: String, expectedFingerprint: String): CatalogSnapshot? {

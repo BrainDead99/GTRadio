@@ -30,7 +30,7 @@ object LibraryIndexCache {
     private const val CACHE_FILE_NAME = "library_index_cache.bin"
     private const val LEGACY_JSON_FILE_NAME = "library_index_cache.json"
     internal const val CACHE_MAGIC = 0x4C494243 // "LIBC"
-    const val CACHE_VERSION = 8
+    const val CACHE_VERSION = 9
 
     // ── Data classes ────────────────────────────────────────────────────
 
@@ -86,7 +86,8 @@ object LibraryIndexCache {
         val seriesLogoUri: String? = null,
         val customIconUris: Map<String, String> = emptyMap(),
         val radioConfUri: String? = null,
-        val radioConfIconFolder: String = RadioConfIni.DEFAULT_ICON_FOLDER
+        val radioConfIconFolder: String = RadioConfIni.DEFAULT_ICON_FOLDER,
+        val rpf7VenueSources: List<CachedArchiveSource> = emptyList()
     )
 
     data class CachedStationDescriptor(
@@ -605,6 +606,15 @@ object LibraryIndexCache {
         for (st in g.stations) {
             writeStation(w, st)
         }
+
+        w.writeInt(g.rpf7VenueSources.size)
+        for (src in g.rpf7VenueSources) {
+            w.writeString(src.rpfUri)
+            w.writeNullableString(src.innerDirFilter)
+            w.writeNullableString(src.entryNamePrefixOnCollision)
+            w.writeStringList(src.allowedEntryNames)
+            writeSimpleFileList(w, src.looseAwcFiles)
+        }
     }
 
     private fun readGroup(r: BinReader): CachedGroupDescriptor {
@@ -659,6 +669,25 @@ object LibraryIndexCache {
             stations.add(readStation(r))
         }
 
+        val venueSourceCount = r.readInt()
+        if (venueSourceCount < 0 || venueSourceCount > 1_000) throw EOFException("Invalid venueSourceCount=$venueSourceCount")
+        val rpf7VenueSources = if (venueSourceCount == 0) {
+            emptyList()
+        } else {
+            ArrayList<CachedArchiveSource>(venueSourceCount).apply {
+                for (i in 0 until venueSourceCount) {
+                    val rpfUri = r.readString()
+                    val innerDir = r.readNullableString()
+                    val prefix = r.readNullableString()
+                    val allowed = r.readStringList()
+                    val loose = readSimpleFileList(r)
+                    if (rpfUri.isNotEmpty() || !loose.isNullOrEmpty()) {
+                        add(CachedArchiveSource(rpfUri, innerDir, allowed, loose, prefix))
+                    }
+                }
+            }
+        }
+
         return CachedGroupDescriptor(
             groupId = groupId,
             groupName = groupName,
@@ -680,7 +709,8 @@ object LibraryIndexCache {
             seriesLogoUri = seriesLogoUri,
             customIconUris = customIconUris,
             radioConfUri = radioConfUri,
-            radioConfIconFolder = radioConfIconFolder
+            radioConfIconFolder = radioConfIconFolder,
+            rpf7VenueSources = rpf7VenueSources
         )
     }
 
